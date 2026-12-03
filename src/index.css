@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: dark;
   --bg-sidebar: #0f0f10;
   --bg-app: #141415;
   --bg-surface: #19191b;
@@ -26,6 +27,7 @@
 }
 
 html.light {
+  color-scheme: light;
   --bg-sidebar: #f4f4f5;
   --bg-app: #fafafa;
   --bg-surface: #ffffff;
@@ -50,6 +52,7 @@ html.light {
 }
 
 html.black {
+  color-scheme: dark;
   --bg-sidebar: #000000;
   --bg-app: #000000;
   --bg-surface: #0c0c0d;
@@ -113,6 +116,12 @@ body {
 .surface-input:focus {
   border-color: var(--border-strong);
   outline: none;
+}
+
+select,
+select option {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
 }
 
 .btn-primary {
