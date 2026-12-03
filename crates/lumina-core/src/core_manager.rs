@@ -282,13 +282,18 @@ pub async fn download_core_binary(
     app_data_dir: &Path,
     settings: &AppSettings,
     core_type: CoreType,
+    tag: Option<String>,
     core: &SharedCore,
     events: &EventSender,
 ) -> Result<CoreInfo, String> {
     let label = core_label(&core_type);
-    let repo_url = match core_type {
-        CoreType::SingBox => "https://api.github.com/repos/SagerNet/sing-box/releases/latest",
-        CoreType::Xray => "https://api.github.com/repos/XTLS/Xray-core/releases/latest",
+    let repo = match core_type {
+        CoreType::SingBox => "SagerNet/sing-box",
+        CoreType::Xray => "XTLS/Xray-core",
+    };
+    let repo_url = match tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => format!("https://api.github.com/repos/{repo}/releases/tags/{t}"),
+        None => format!("https://api.github.com/repos/{repo}/releases/latest"),
     };
 
     {
@@ -298,7 +303,10 @@ pub async fn download_core_binary(
             Some(events),
             LogLevel::Info,
             "core",
-            format!("Fetching latest {label} release metadata from GitHub..."),
+            format!(
+                "Fetching {label} release metadata ({}) from GitHub...",
+                tag.as_deref().unwrap_or("latest")
+            ),
         );
     }
 
@@ -309,7 +317,7 @@ pub async fn download_core_binary(
         .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
     let release: GitHubRelease = client
-        .get(repo_url)
+        .get(&repo_url)
         .send()
         .await
         .map_err(|e| format!("Failed to fetch {label} releases: {e}"))?

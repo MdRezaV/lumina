@@ -114,10 +114,10 @@ export function SettingsPage() {
     }
   };
 
-  const handleDownloadCore = async (coreType: CoreType) => {
+  const handleDownloadCore = async (coreType: CoreType, tag?: string) => {
     setDownloadingCore(coreType);
     try {
-      await downloadCore(coreType);
+      await downloadCore(coreType, tag);
     } finally {
       setDownloadingCore(null);
     }
@@ -1074,6 +1074,18 @@ export function SettingsPage() {
                     {item.info?.installed ? `Update ${item.label}` : `Download ${item.label}`}
                   </span>
                 </button>
+                {item.id === "xray" && (
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadCore("xray", "v26.6.27")}
+                    disabled={downloadingCore !== null}
+                    title="Xray 26.7+ blocks VLESS without TLS. Install v26.6.27 to allow plaintext VLESS."
+                    className="btn-secondary w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-lg text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" strokeWidth={1.5} aria-hidden="true" />
+                    <span>Install v26.6.27 (no-TLS VLESS)</span>
+                  </button>
+                )}
               </div>
             ))}
           </div>

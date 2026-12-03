@@ -22,34 +22,8 @@ fn xray_dns_query_strategy(mode: &Ipv6Mode) -> &'static str {
     }
 }
 
-fn is_private_host(host: &str) -> bool {
-    let h = host.trim().to_ascii_lowercase();
-    if h == "localhost" || h.ends_with(".local") || h.ends_with(".internal") {
-        return true;
-    }
-    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => {
-                v4.is_loopback() || v4.is_private() || v4.is_link_local()
-            }
-            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local(),
-        };
-    }
-    false
-}
-
 fn is_xray_supported(node: &ProxyNode) -> bool {
-    if matches!(node.protocol, ProxyProtocol::Hysteria2 | ProxyProtocol::Tuic) {
-        return false;
-    }
-    if node.protocol == ProxyProtocol::Vless
-        && !node.tls.enabled
-        && node.method.as_deref().unwrap_or("none") == "none"
-        && !is_private_host(&node.server)
-    {
-        return false;
-    }
-    true
+    !matches!(node.protocol, ProxyProtocol::Hysteria2 | ProxyProtocol::Tuic)
 }
 
 fn build_xray_stream_settings(
@@ -355,7 +329,7 @@ pub fn generate_xray_config(
         .filter(|n| is_xray_supported(n))
         .or_else(|| profile.nodes.iter().find(|n| is_xray_supported(n)))
         .ok_or_else(|| {
-            "No Xray-compatible nodes found in active profile (Hysteria2/TUIC and unencrypted public VLESS require sing-box)."
+            "No Xray-compatible nodes found in active profile (Hysteria2/TUIC require sing-box)."
                 .to_string()
         })?;
 
@@ -364,12 +338,6 @@ pub fn generate_xray_config(
         if let Some(selected_id) = &profile.active_node_id {
             if let Some(selected) = profile.nodes.iter().find(|n| &n.id == selected_id) {
                 if !is_xray_supported(selected) {
-                    if selected.protocol == ProxyProtocol::Vless && !selected.tls.enabled {
-                        return Err(format!(
-                            "Node '{}' is VLESS without TLS or encryption, which Xray-core v26+ prohibits on public servers. Switch to sing-box core or select a TLS/Reality node.",
-                            selected.name
-                        ));
-                    }
                     return Err(format!(
                         "Node '{}' uses {:?}, which is not supported by Xray core. Switch to sing-box core or select another node.",
                         selected.name, selected.protocol

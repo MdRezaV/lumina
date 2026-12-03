@@ -212,7 +212,7 @@ interface LuminaContextValue {
   saveSettings: (next: AppSettings) => Promise<void>;
   saveRouteRules: (next: RouteRule[]) => Promise<void>;
   clearLogs: () => Promise<void>;
-  downloadCore: (coreType?: CoreType) => Promise<void>;
+  downloadCore: (coreType?: CoreType, tag?: string) => Promise<void>;
   registerWarpAccount: () => Promise<WarpConfig>;
   addModalOpen: boolean;
   setAddModalOpen: (open: boolean) => void;
@@ -964,12 +964,15 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const downloadCore = useCallback(
-    async (coreType?: CoreType) => {
+    async (coreType?: CoreType, tag?: string) => {
       const target = coreType ?? settings.coreType;
       const label = target === "xray" ? "xray" : "sing-box";
       try {
-        showToast(`Downloading ${label} core...`, "info");
-        const info = await api.downloadCore(target);
+        showToast(
+          `Downloading ${label} ${tag ?? "core"}...`,
+          "info"
+        );
+        const info = await api.downloadCore(target, tag);
         setCoreInfo(info);
         const ver =
           target === "xray" ? info.xray?.version : info.singbox?.version;

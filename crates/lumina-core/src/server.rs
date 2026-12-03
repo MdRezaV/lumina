@@ -409,7 +409,11 @@ async fn handle_command(
                 .get("coreType")
                 .cloned()
                 .and_then(|v| serde_json::from_value(v).ok());
-            rt.download_core(core_type)
+            let tag: Option<String> = args
+                .get("tag")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            rt.download_core(core_type, tag)
                 .await
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
         }

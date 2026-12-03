@@ -1439,10 +1439,22 @@ impl LuminaRuntime {
         query_core_info(&self.app_data_dir(), &settings)
     }
 
-    pub async fn download_core(&self, core_type: Option<CoreType>) -> Result<CoreInfo, String> {
+    pub async fn download_core(
+        &self,
+        core_type: Option<CoreType>,
+        tag: Option<String>,
+    ) -> Result<CoreInfo, String> {
         let settings = self.settings.lock().await.clone();
         let target = core_type.unwrap_or_else(|| settings.core_type.clone());
-        download_core_binary(&self.app_data_dir(), &settings, target, &self.core, &self.events).await
+        download_core_binary(
+            &self.app_data_dir(),
+            &settings,
+            target,
+            tag,
+            &self.core,
+            &self.events,
+        )
+        .await
     }
 
     pub async fn export_active_singbox_config(&self) -> Result<String, String> {

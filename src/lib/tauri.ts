@@ -276,8 +276,11 @@ export const api = {
     callCommand<RouteRule[]>("save_route_rules", { rules }),
   clearLogs: () => callCommand<void>("clear_logs"),
   getCoreInfo: () => callCommand<CoreInfo>("get_core_info"),
-  downloadCore: (coreType?: CoreType) =>
-    callCommand<CoreInfo>("download_core", coreType ? { coreType } : {}),
+  downloadCore: (coreType?: CoreType, tag?: string) =>
+    callCommand<CoreInfo>("download_core", {
+      ...(coreType ? { coreType } : {}),
+      ...(tag ? { tag } : {}),
+    }),
   exportActiveSingboxConfig: () =>
     callCommand<string>("export_active_singbox_config"),
   registerWarpAccount: () => callCommand<WarpConfig>("register_warp_account"),
