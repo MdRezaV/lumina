@@ -308,65 +308,18 @@ export function HomePage() {
           )}
         </div>
 
-        {/* Bottom: Chain Protection, Proxy Mode & Local Endpoints */}
-        <div className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {(
-              [
-                {
-                  id: "extraSecurity" as const,
-                  label: "Extra security",
-                  mode: settings.extraSecurityMode,
-                  dot: "bg-[var(--positive)]",
-                },
-                {
-                  id: "unblocker" as const,
-                  label: "Proxy unblocker",
-                  mode: settings.unblockerMode,
-                  dot: "bg-[var(--warning)]",
-                },
-              ] as const
-            ).map((item) => {
-              const active = settings.chainStatus === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => handleQuickChain(item.id)}
-                  className={`h-11 px-4 rounded-xl flex items-center justify-between text-sm cursor-pointer transition-colors duration-150 ${
-                    active
-                      ? "surface-raised border-[var(--border-strong)] font-medium text-[var(--text-primary)]"
-                      : "surface-card text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
-                  }`}
-                >
-                  <span className="flex items-center gap-2">
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        active ? item.dot : "bg-[var(--text-muted)]"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span>{item.label}</span>
-                  </span>
-                  <span className=" text-xs text-[var(--text-muted)] uppercase">
-                    {active ? item.mode : "off"}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
+        {/* Bottom: Minimal Control Dock */}
+        <div className="max-w-md w-full mx-auto space-y-2.5 pb-1">
           <div
             role="group"
             aria-label="Proxy mode"
-            className="surface-card rounded-xl p-1 grid grid-cols-3 gap-1"
+            className="surface-card rounded-full p-1 grid grid-cols-3 gap-1"
           >
             {(
               [
-                { id: "systemProxy", label: "System proxy" },
-                { id: "proxyOnly", label: "Proxy only" },
-                { id: "tun", label: "TUN mode" },
+                { id: "systemProxy", label: "System" },
+                { id: "proxyOnly", label: "Proxy" },
+                { id: "tun", label: "TUN" },
               ] as const
             ).map((m) => {
               const active = settings.proxyMode === m.id;
@@ -376,10 +329,10 @@ export function HomePage() {
                   type="button"
                   aria-pressed={active}
                   onClick={() => handleModeChange(m.id)}
-                  className={`h-10 rounded-lg text-sm cursor-pointer ${
+                  className={`h-8 rounded-full text-xs tracking-wide transition-all duration-150 cursor-pointer ${
                     active
-                      ? "surface-raised font-medium text-[var(--text-primary)]"
-                      : "font-normal text-[var(--text-secondary)] interactive-hover hover:text-[var(--text-primary)]"
+                      ? "surface-raised font-medium text-[var(--text-primary)] shadow-xs"
+                      : "font-normal text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   {m.label}
@@ -388,40 +341,98 @@ export function HomePage() {
             })}
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 font-mono text-[12px] sm:text-[13px] text-[var(--text-muted)]">
-            <button
-              type="button"
-              onClick={() => copyEndpoint("socks", settings.mixedPort)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md interactive-hover tabular-nums cursor-pointer"
-            >
-              <span>SOCKS 127.0.0.1:{settings.mixedPort}</span>
-              {copiedPort === "socks" ? (
-                <Check
-                  className="w-3.5 h-3.5 text-[var(--positive)]"
-                  strokeWidth={1.5}
-                  aria-hidden="true"
-                />
-              ) : (
-                <Copy className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-              )}
-            </button>
-            <span aria-hidden="true">/</span>
-            <button
-              type="button"
-              onClick={() => copyEndpoint("http", settings.httpPort)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md interactive-hover tabular-nums cursor-pointer"
-            >
-              <span>HTTP 127.0.0.1:{settings.httpPort}</span>
-              {copiedPort === "http" ? (
-                <Check
-                  className="w-3.5 h-3.5 text-[var(--positive)]"
-                  strokeWidth={1.5}
-                  aria-hidden="true"
-                />
-              ) : (
-                <Copy className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-              )}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  {
+                    id: "extraSecurity" as const,
+                    label: "Security",
+                    mode: settings.extraSecurityMode,
+                    dot: "bg-[var(--positive)]",
+                  },
+                  {
+                    id: "unblocker" as const,
+                    label: "Unblocker",
+                    mode: settings.unblockerMode,
+                    dot: "bg-[var(--warning)]",
+                  },
+                ] as const
+              ).map((item) => {
+                const active = settings.chainStatus === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleQuickChain(item.id)}
+                    title={
+                      active
+                        ? `${item.label}: ${item.mode.toUpperCase()}`
+                        : `Enable ${item.label.toLowerCase()}`
+                    }
+                    className={`h-7 px-2.5 rounded-full border text-xs flex items-center gap-1.5 transition-colors duration-150 cursor-pointer ${
+                      active
+                        ? "border-[var(--border-strong)] bg-[var(--bg-raised)] text-[var(--text-primary)] font-medium"
+                        : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        active ? item.dot : "bg-[var(--text-muted)]/50"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{item.label}</span>
+                    {active && (
+                      <span className="text-[10px] uppercase text-[var(--text-muted)]">
+                        {item.mode}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1 font-mono text-[11px] text-[var(--text-muted)]">
+              <button
+                type="button"
+                onClick={() => copyEndpoint("socks", settings.mixedPort)}
+                title={`Copy 127.0.0.1:${settings.mixedPort}`}
+                className="h-7 px-2 rounded-full flex items-center gap-1 interactive-hover tabular-nums cursor-pointer"
+              >
+                <span>SOCKS :{settings.mixedPort}</span>
+                {copiedPort === "socks" ? (
+                  <Check
+                    className="w-3 h-3 text-[var(--positive)]"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Copy className="w-3 h-3 opacity-60" strokeWidth={1.5} aria-hidden="true" />
+                )}
+              </button>
+              <span className="opacity-30" aria-hidden="true">
+                ·
+              </span>
+              <button
+                type="button"
+                onClick={() => copyEndpoint("http", settings.httpPort)}
+                title={`Copy 127.0.0.1:${settings.httpPort}`}
+                className="h-7 px-2 rounded-full flex items-center gap-1 interactive-hover tabular-nums cursor-pointer"
+              >
+                <span>HTTP :{settings.httpPort}</span>
+                {copiedPort === "http" ? (
+                  <Check
+                    className="w-3 h-3 text-[var(--positive)]"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Copy className="w-3 h-3 opacity-60" strokeWidth={1.5} aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </div>
