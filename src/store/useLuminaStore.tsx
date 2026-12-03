@@ -39,6 +39,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoConnect: false,
   minimizeToTray: true,
   customCorePath: null,
+  allowInsecure: true,
   chainStatus: "none",
   extraSecurityMode: "warp",
   extraSecurityProfileId: null,

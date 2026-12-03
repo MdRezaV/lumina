@@ -188,6 +188,10 @@ fn default_warp_mtu() -> u16 {
     1280
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WarpConfig {
@@ -226,6 +230,8 @@ pub struct AppSettings {
     pub auto_connect: bool,
     pub minimize_to_tray: bool,
     pub custom_core_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub allow_insecure: bool,
     #[serde(default)]
     pub chain_status: ChainStatus,
     #[serde(default)]
@@ -260,6 +266,7 @@ impl Default for AppSettings {
             auto_connect: false,
             minimize_to_tray: true,
             custom_core_path: None,
+            allow_insecure: true,
             chain_status: ChainStatus::None,
             extra_security_mode: ChainMode::Warp,
             extra_security_profile_id: None,

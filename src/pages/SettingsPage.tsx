@@ -290,6 +290,13 @@ export function SettingsPage() {
           </div>
 
           <ToggleSwitch
+            checked={draft.allowInsecure}
+            onChange={(val) => update("allowInsecure", val)}
+            label="Allow insecure"
+            description="Skip TLS certificate verification on proxy servers"
+          />
+
+          <ToggleSwitch
             checked={draft.tlsFragment}
             onChange={(val) => update("tlsFragment", val)}
             label="TLS fragment"

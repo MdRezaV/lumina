@@ -58,7 +58,7 @@ fn build_tls(node: &ProxyNode, settings: &AppSettings) -> Option<Value> {
     }
     let mut tls = json!({
         "enabled": true,
-        "insecure": node.tls.insecure,
+        "insecure": node.tls.insecure || settings.allow_insecure,
     });
     if let Some(sni) = &node.tls.server_name {
         if !sni.is_empty() {
@@ -663,6 +663,7 @@ mod tests {
         assert_eq!(outbounds[0]["tag"], "proxy");
         assert_eq!(outbounds[0]["default"], "node-n1");
         assert_eq!(outbounds[2]["type"], "vless");
+        assert_eq!(outbounds[2]["tls"]["insecure"], true);
         assert_eq!(outbounds[2]["tls"]["reality"]["public_key"], "pbk123");
         assert_eq!(outbounds[3]["type"], "hysteria2");
         assert_eq!(outbounds[3]["obfs"]["type"], "salamander");

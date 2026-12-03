@@ -113,6 +113,7 @@ export interface AppSettings {
   autoConnect: boolean;
   minimizeToTray: boolean;
   customCorePath?: string | null;
+  allowInsecure: boolean;
   chainStatus: ChainStatus;
   extraSecurityMode: ChainMode;
   extraSecurityProfileId?: string | null;
