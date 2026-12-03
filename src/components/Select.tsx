@@ -104,7 +104,7 @@ export function Select<T extends string>({
         <div
           role="listbox"
           aria-label={ariaLabel}
-          className="absolute left-0 top-full mt-1 z-40 min-w-full w-max max-w-[260px] rounded-xl p-1 bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-lg"
+          className="absolute left-0 top-full mt-1 z-40 min-w-full w-max max-w-[calc(100vw-2rem)] sm:max-w-[260px] rounded-xl p-1 bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-lg"
         >
           {options.map((opt, idx) => {
             const isSelected = opt.value === value;

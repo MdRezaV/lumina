@@ -64,7 +64,7 @@ export function RoutingPage() {
   };
 
   return (
-    <div className="h-full flex flex-col p-6 gap-6 overflow-y-auto">
+    <div className="h-full flex flex-col p-4 sm:p-6 gap-6 overflow-y-auto">
       <div>
         <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
           Routing
@@ -186,7 +186,7 @@ export function RoutingPage() {
             rules.map((rule) => (
               <div
                 key={rule.id}
-                className="flex items-center justify-between gap-3 px-4 py-3.5 text-sm"
+                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3 px-4 py-3.5 text-sm"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <ToggleSwitch

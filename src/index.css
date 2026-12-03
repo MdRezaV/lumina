@@ -77,6 +77,12 @@ html.black {
   --highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
+html,
+body,
+#root {
+  height: 100%;
+}
+
 body {
   background-color: var(--bg-app);
   color: var(--text-primary);
@@ -86,6 +92,14 @@ body {
   overflow: hidden;
   user-select: none;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+a,
+input,
+select {
+  touch-action: manipulation;
 }
 
 code,

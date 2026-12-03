@@ -37,7 +37,7 @@ export function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen w-full flex items-center justify-center bg-[var(--bg-app)] text-[var(--text-primary)] p-6">
+    <div className="min-h-[100dvh] w-full flex items-center justify-center bg-[var(--bg-app)] text-[var(--text-primary)] p-4 sm:p-6">
       <div className="surface-card w-full max-w-[420px] rounded-2xl p-6 space-y-5">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-[var(--bg-raised)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--positive)]">
@@ -136,7 +136,7 @@ export function LoginPage() {
           </button>
 
           {showServerConfig && (
-            <div className="mt-3 flex gap-2">
+            <div className="mt-3 flex flex-col sm:flex-row gap-2">
               <input
                 type="url"
                 value={serverInput}

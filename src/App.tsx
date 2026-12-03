@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Loader2, Play, RotateCw, ServerCrash, X } from "lucide-react";
 import { AddProfileModal } from "./components/AddProfileModal";
-import { Sidebar } from "./components/Sidebar";
+import { MobileBottomNav, MobileHeader, Sidebar } from "./components/Sidebar";
 import { localService } from "./lib/tauri";
 import { ChainPage } from "./pages/ChainPage";
 import { HomePage } from "./pages/HomePage";
@@ -33,7 +33,7 @@ function ServiceOfflineScreen() {
   };
 
   return (
-    <div className="min-h-screen w-screen flex items-center justify-center bg-[var(--bg-app)] text-[var(--text-primary)] p-6">
+    <div className="min-h-[100dvh] w-full flex items-center justify-center bg-[var(--bg-app)] text-[var(--text-primary)] p-4 sm:p-6">
       <div className="surface-card w-full max-w-[440px] rounded-2xl p-6 space-y-5">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-[var(--bg-raised)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--negative)]">
@@ -123,7 +123,7 @@ function LuminaShell() {
 
   if (loading) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[var(--bg-app)] text-[var(--text-secondary)]">
+      <div className="h-[100dvh] w-full flex items-center justify-center bg-[var(--bg-app)] text-[var(--text-secondary)]">
         <div className="flex items-center gap-2.5 text-sm">
           <Loader2
             className="w-4 h-4 animate-spin text-[var(--text-primary)]"
@@ -145,10 +145,11 @@ function LuminaShell() {
   }
 
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div className="h-[100dvh] w-full flex flex-col md:flex-row overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+      <MobileHeader />
       <Sidebar />
 
-      <main className="flex-1 h-full overflow-hidden relative">
+      <main className="flex-1 min-w-0 min-h-0 overflow-hidden relative">
         {activeTab === "home" && <HomePage />}
         {activeTab === "proxies" && <ProxiesPage />}
         {activeTab === "profiles" && <ProfilesPage />}
@@ -161,7 +162,7 @@ function LuminaShell() {
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-5 right-5 z-50 surface-raised flex items-center gap-2.5 pl-3.5 pr-2.5 py-2 rounded-xl text-xs font-medium text-[var(--text-primary)]"
+            className="fixed bottom-16 md:bottom-5 left-3 right-3 md:left-auto md:right-5 z-50 surface-raised flex items-center justify-between md:justify-start gap-2.5 pl-3.5 pr-2.5 py-2 rounded-xl text-xs font-medium text-[var(--text-primary)]"
           >
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -186,6 +187,7 @@ function LuminaShell() {
         )}
       </main>
 
+      <MobileBottomNav />
       <AddProfileModal />
     </div>
   );

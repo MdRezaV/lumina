@@ -44,7 +44,7 @@ export function Sidebar() {
         : "Proxy";
 
   return (
-    <aside className="w-60 shrink-0 h-full flex flex-col justify-between border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
+    <aside className="hidden md:flex w-60 shrink-0 h-full flex-col justify-between border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
       <div>
         <div className="flex h-14 items-center gap-2.5 border-b border-[var(--border-hairline)] px-4">
           <span
@@ -155,5 +155,104 @@ export function Sidebar() {
         </div>
       </div>
     </aside>
+  );
+}
+
+export function MobileHeader() {
+  const { connection, stats, speedTestProgress, setActiveTab } = useLumina();
+  const isConnected = connection.status === "connected";
+  const isTransitioning =
+    connection.status === "connecting" || connection.status === "disconnecting";
+
+  return (
+    <header className="md:hidden h-12 px-4 shrink-0 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
+      <div className="flex items-center gap-2.5 min-w-0">
+        <span
+          className={`w-2 h-2 rounded-full shrink-0 ${
+            isConnected
+              ? "bg-[var(--positive)]"
+              : isTransitioning
+                ? "bg-[var(--warning)]"
+                : connection.status === "error"
+                  ? "bg-[var(--negative)]"
+                  : "bg-[var(--text-primary)]"
+          }`}
+          aria-hidden="true"
+        />
+        <span className="text-[15px] font-medium tracking-tight text-[var(--text-primary)]">
+          Lumina
+        </span>
+      </div>
+
+      <div className="flex items-center gap-3 text-xs tabular-nums shrink-0">
+        {speedTestProgress?.running && (
+          <button
+            type="button"
+            onClick={() => setActiveTab("proxies")}
+            className="text-[var(--positive)] font-medium cursor-pointer"
+          >
+            {speedTestProgress.completed}/{speedTestProgress.total}
+          </button>
+        )}
+        {isConnected ? (
+          <div className="flex items-center gap-2.5 text-[var(--text-secondary)]">
+            <span className="inline-flex items-center gap-1">
+              <ArrowDown className="w-3 h-3 text-[var(--positive)]" strokeWidth={1.75} aria-hidden="true" />
+              <span>{formatSpeed(stats.downSpeed)}</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <ArrowUp className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
+              <span>{formatSpeed(stats.upSpeed)}</span>
+            </span>
+          </div>
+        ) : (
+          <span className="text-[var(--text-muted)] capitalize">
+            {connection.status}
+          </span>
+        )}
+      </div>
+    </header>
+  );
+}
+
+export function MobileBottomNav() {
+  const { activeTab, setActiveTab } = useLumina();
+
+  return (
+    <nav
+      className="md:hidden shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-sidebar)] pb-[env(safe-area-inset-bottom)]"
+      aria-label="Mobile navigation"
+    >
+      <div className="flex items-center justify-around px-1">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => setActiveTab(item.id)}
+              className={`min-h-[54px] flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 text-[10px] cursor-pointer ${
+                active
+                  ? "text-[var(--text-primary)] font-medium"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+              }`}
+            >
+              <Icon
+                className={`w-[18px] h-[18px] shrink-0 ${
+                  active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+                }`}
+                strokeWidth={active ? 1.85 : 1.5}
+                aria-hidden="true"
+              />
+              <span className="w-full truncate text-center leading-tight">
+                {item.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </nav>
   );
 }

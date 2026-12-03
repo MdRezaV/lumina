@@ -15,8 +15,8 @@
         "title": "Lumina",
         "width": 1040,
         "height": 720,
-        "minWidth": 820,
-        "minHeight": 600,
+        "minWidth": 340,
+        "minHeight": 500,
         "center": true
       }
     ],

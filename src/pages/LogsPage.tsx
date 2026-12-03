@@ -65,7 +65,7 @@ export function LogsPage() {
   };
 
   return (
-    <div className="h-full flex flex-col p-6 gap-4 overflow-hidden">
+    <div className="h-full flex flex-col p-4 sm:p-6 gap-4 overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
@@ -76,7 +76,7 @@ export function LogsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setPaused((p) => !p)}
@@ -109,7 +109,7 @@ export function LogsPage() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-[200px]">
+        <div className="relative flex-1 min-w-0 basis-[160px]">
           <Search
             className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
             strokeWidth={1.5}
@@ -125,7 +125,7 @@ export function LogsPage() {
           />
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg surface-card">
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg surface-card">
           {LEVEL_TABS.map((t) => {
             const active = filter === t.id;
             return (

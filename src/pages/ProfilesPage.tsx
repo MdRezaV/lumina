@@ -77,8 +77,8 @@ export function ProfilesPage() {
   };
 
   return (
-    <div className="h-full flex flex-col p-6 gap-5 overflow-y-auto">
-      <div className="flex items-center justify-between">
+    <div className="h-full flex flex-col p-4 sm:p-6 gap-5 overflow-y-auto">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
             Profiles
@@ -171,9 +171,9 @@ export function ProfilesPage() {
                       )}
                     </div>
                     {profile.url && (
-                      <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)] truncate max-w-[260px]">
+                      <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)] min-w-0">
                         <Link2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                        <span className="truncate">{profile.url}</span>
+                        <span className="truncate min-w-0 flex-1">{profile.url}</span>
                       </div>
                     )}
                   </div>

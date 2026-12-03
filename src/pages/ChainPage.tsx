@@ -57,7 +57,7 @@ export function ChainPage() {
 
   const renderWarpControls = () => (
     <div className="pt-3 border-t border-[var(--border-hairline)] space-y-3">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-0.5">
           <div className="text-xs font-medium text-[var(--text-primary)]">
             Cloudflare WARP
@@ -84,8 +84,8 @@ export function ChainPage() {
       </div>
 
       {settings.warpConfig && (
-        <div className="grid grid-cols-3 gap-2">
-          <div className="col-span-2 space-y-1">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="sm:col-span-2 space-y-1">
             <label
               htmlFor="warp-host"
               className="block text-xs text-[var(--text-muted)]"
@@ -185,7 +185,7 @@ export function ChainPage() {
   );
 
   return (
-    <div className="h-full flex flex-col p-6 gap-5 overflow-y-auto">
+    <div className="h-full flex flex-col p-4 sm:p-6 gap-5 overflow-y-auto">
       <div>
         <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
           Connection chain

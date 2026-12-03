@@ -134,8 +134,8 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="h-full flex flex-col p-6 gap-5 overflow-y-auto">
-      <div className="flex items-center justify-between">
+    <div className="h-full flex flex-col p-4 sm:p-6 gap-5 overflow-y-auto">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
             Settings
@@ -171,7 +171,7 @@ export function SettingsPage() {
 
           <div className="space-y-2">
             <div className="text-xs text-[var(--text-secondary)]">Theme</div>
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {THEME_OPTIONS.map((t) => {
                 const active = draft.theme === t.id;
                 return (
@@ -249,7 +249,7 @@ export function SettingsPage() {
             </div>
           )}
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1.5">
               <label
                 htmlFor="mixed-port"
@@ -306,7 +306,7 @@ export function SettingsPage() {
             DNS and TLS
           </h2>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <label
                 htmlFor="remote-dns"
@@ -517,7 +517,7 @@ export function SettingsPage() {
             >
               Service endpoint URL
             </label>
-            <div className="flex gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               <input
                 id="service-url"
                 type="url"
@@ -687,7 +687,7 @@ export function SettingsPage() {
                 <div className="text-xs font-medium text-[var(--text-primary)]">
                   Disable login protection
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="password"
                     value={disablePassword}

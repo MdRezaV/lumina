@@ -111,7 +111,7 @@ export function HomePage() {
 
   return (
     <div className="h-full flex flex-col overflow-y-auto bg-[var(--bg-app)]">
-      <div className="flex-1 flex flex-col max-w-2xl w-full mx-auto p-6 justify-between gap-6">
+      <div className="flex-1 flex flex-col max-w-2xl w-full mx-auto p-4 sm:p-6 justify-between gap-4 sm:gap-6">
         {/* Top: Core notice + Active profile */}
         <div className="space-y-3">
           {!coreInfo.installed && (
@@ -258,7 +258,7 @@ export function HomePage() {
                 onClick={() => setActiveTab("proxies")}
                 className="h-11 flex items-center gap-2.5 px-4 text-sm leading-none text-[var(--text-primary)] interactive-hover cursor-pointer"
               >
-                <span className="font-medium max-w-[220px] truncate leading-none">
+                <span className="font-medium max-w-[160px] sm:max-w-[220px] truncate leading-none">
                   {settings.autoSelect
                     ? resolvedAutoNodeName
                       ? `Auto · ${resolvedAutoNodeName}`
@@ -297,7 +297,7 @@ export function HomePage() {
 
         {/* Bottom: Chain Protection, Proxy Mode & Local Endpoints */}
         <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {(
               [
                 {
@@ -375,7 +375,7 @@ export function HomePage() {
             })}
           </div>
 
-          <div className="flex items-center justify-center gap-3 font-mono text-[13px] text-[var(--text-muted)]">
+          <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 font-mono text-[12px] sm:text-[13px] text-[var(--text-muted)]">
             <button
               type="button"
               onClick={() => copyEndpoint("socks", settings.mixedPort)}

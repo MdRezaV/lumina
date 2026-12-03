@@ -310,7 +310,7 @@ export function ProxiesPage() {
   };
 
   return (
-    <div className="h-full flex flex-col p-6 gap-4 overflow-hidden">
+    <div className="h-full flex flex-col p-4 sm:p-6 gap-4 overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
@@ -321,7 +321,7 @@ export function ProxiesPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handlePickFastest}
@@ -366,7 +366,7 @@ export function ProxiesPage() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-[180px]">
+        <div className="relative flex-1 min-w-0 basis-[160px]">
           <Search
             className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
             strokeWidth={1.5}
@@ -388,7 +388,7 @@ export function ProxiesPage() {
           onChange={(cc) =>
             saveSettings({ ...settings, preferredCountry: cc || null })
           }
-          className="w-48"
+          className="w-full sm:w-48"
           options={countryOptions}
         />
 
@@ -398,7 +398,7 @@ export function ProxiesPage() {
           onChange={(v) =>
             saveSettings({ ...settings, maxActiveServers: Number(v) })
           }
-          className="w-40"
+          className="w-full sm:w-40"
           options={[
             { value: "0", label: "Limit: All" },
             { value: "5", label: "Keep top 5" },
@@ -482,14 +482,14 @@ export function ProxiesPage() {
               selectProxyNode(activeProfile.id, "auto");
             }
           }}
-          className={`rounded-xl p-4 flex items-center justify-between gap-4 cursor-pointer transition-colors duration-150 ${
+          className={`rounded-xl p-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 cursor-pointer transition-colors duration-150 ${
             settings.autoSelect
               ? "surface-raised border-[var(--border-strong)]"
               : "surface-card hover:border-[var(--border-strong)]"
           }`}
         >
           <div className="min-w-0 space-y-0.5">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-base font-medium text-[var(--text-primary)]">
                 Auto (Best)
               </span>
