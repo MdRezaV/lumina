@@ -1,8 +1,15 @@
 use lumina_core::models::ServiceStatus;
 use lumina_core::service;
+use lumina_core::storage::Storage;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::Manager;
+use tauri::{Manager, WindowEvent};
+
+fn should_minimize_to_tray() -> bool {
+    Storage::new(service::default_data_dir())
+        .map(|s| s.load_settings().minimize_to_tray)
+        .unwrap_or(true)
+}
 
 #[tauri::command]
 fn get_local_service_status() -> ServiceStatus {
@@ -76,6 +83,7 @@ pub fn run() {
                     "show" => {
                         if let Some(win) = app_handle.get_webview_window("main") {
                             let _ = win.show();
+                            let _ = win.unminimize();
                             let _ = win.set_focus();
                         }
                     }
@@ -94,6 +102,7 @@ pub fn run() {
                         let app_handle = tray.app_handle();
                         if let Some(win) = app_handle.get_webview_window("main") {
                             let _ = win.show();
+                            let _ = win.unminimize();
                             let _ = win.set_focus();
                         }
                     }
@@ -105,6 +114,14 @@ pub fn run() {
             let _ = tray_builder.build(app)?;
 
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if should_minimize_to_tray() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_local_service_status,
