@@ -54,7 +54,7 @@ fn is_xray_supported(node: &ProxyNode) -> bool {
 
 fn build_xray_stream_settings(
     node: &ProxyNode,
-    settings: &AppSettings,
+    _settings: &AppSettings,
     dialer_proxy: Option<&str>,
 ) -> Value {
     let network = match node.transport.network.as_str() {
@@ -138,9 +138,7 @@ fn build_xray_stream_settings(
             stream["realitySettings"] = reality;
         } else {
             stream["security"] = json!("tls");
-            let mut tls = json!({
-                "allowInsecure": node.tls.insecure || settings.allow_insecure,
-            });
+            let mut tls = json!({});
             if let Some(sni) = node.tls.server_name.as_deref().filter(|s| !s.is_empty()) {
                 tls["serverName"] = json!(sni);
             }
