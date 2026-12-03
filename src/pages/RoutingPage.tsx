@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Check, Plus, Trash2 } from "lucide-react";
+import { Select } from "../components/Select";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { useLumina } from "../store/useLuminaStore";
 import type {
@@ -122,18 +123,19 @@ export function RoutingPage() {
           onSubmit={handleAddRule}
           className="surface-card rounded-xl p-3 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
         >
-          <select
-            aria-label="Match type"
+          <Select<RuleMatchType>
+            ariaLabel="Match type"
             value={matchType}
-            onChange={(e) => setMatchType(e.target.value as RuleMatchType)}
-            className="surface-input sm:col-span-3 h-9 px-3 rounded-lg text-xs"
-          >
-            <option value="domainSuffix">Domain suffix</option>
-            <option value="domain">Exact domain</option>
-            <option value="domainKeyword">Domain keyword</option>
-            <option value="ipCidr">IP CIDR</option>
-            <option value="port">Port</option>
-          </select>
+            onChange={setMatchType}
+            className="sm:col-span-3"
+            options={[
+              { value: "domainSuffix", label: "Domain suffix" },
+              { value: "domain", label: "Exact domain" },
+              { value: "domainKeyword", label: "Domain keyword" },
+              { value: "ipCidr", label: "IP CIDR" },
+              { value: "port", label: "Port" },
+            ]}
+          />
 
           <input
             type="text"
@@ -145,16 +147,17 @@ export function RoutingPage() {
             className="surface-input sm:col-span-4 h-9 px-3 rounded-lg text-xs font-mono placeholder:text-[var(--text-muted)]"
           />
 
-          <select
-            aria-label="Rule action"
+          <Select<RuleAction>
+            ariaLabel="Rule action"
             value={action}
-            onChange={(e) => setAction(e.target.value as RuleAction)}
-            className="surface-input sm:col-span-2 h-9 px-3 rounded-lg text-xs"
-          >
-            <option value="direct">Direct</option>
-            <option value="proxy">Proxy</option>
-            <option value="block">Block</option>
-          </select>
+            onChange={setAction}
+            className="sm:col-span-2"
+            options={[
+              { value: "direct", label: "Direct" },
+              { value: "proxy", label: "Proxy" },
+              { value: "block", label: "Block" },
+            ]}
+          />
 
           <input
             type="text"

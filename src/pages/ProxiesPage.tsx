@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Activity, Check, Loader2, Search, Zap } from "lucide-react";
+import { Select } from "../components/Select";
 import { SignalBars } from "../components/SignalBars";
 import { latencyTone } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
@@ -153,16 +154,17 @@ export function ProxiesPage() {
           />
         </div>
 
-        <select
-          aria-label="Sort proxies"
+        <Select<SortBy>
+          ariaLabel="Sort proxies"
           value={sortBy}
-          onChange={(e) => setSortBy(e.target.value as SortBy)}
-          className="surface-input h-9 px-3 rounded-lg text-xs"
-        >
-          <option value="default">Sort: Default</option>
-          <option value="latency">Sort: Latency</option>
-          <option value="name">Sort: Name</option>
-        </select>
+          onChange={setSortBy}
+          className="w-36"
+          options={[
+            { value: "default", label: "Sort: Default" },
+            { value: "latency", label: "Sort: Latency" },
+            { value: "name", label: "Sort: Name" },
+          ]}
+        />
       </div>
 
       {availableProtocols.length > 1 && (

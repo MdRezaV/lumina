@@ -9,6 +9,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { EclipseButton } from "../components/EclipseButton";
+import { Select } from "../components/Select";
 import { SignalBars } from "../components/SignalBars";
 import {
   formatBytes,
@@ -120,22 +121,16 @@ export function HomePage() {
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0 flex items-center gap-3 flex-wrap">
                   {profiles.length > 1 ? (
-                    <select
-                      aria-label="Active profile"
+                    <Select
+                      variant="ghost"
+                      ariaLabel="Active profile"
                       value={activeProfile.id}
-                      onChange={(e) => setActiveProfile(e.target.value)}
-                      className="text-sm font-medium text-[var(--text-primary)] bg-transparent border-none focus:outline-none cursor-pointer pr-1"
-                    >
-                      {profiles.map((p) => (
-                        <option
-                          key={p.id}
-                          value={p.id}
-                          className="bg-[var(--bg-surface)] text-[var(--text-primary)]"
-                        >
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(id) => setActiveProfile(id)}
+                      options={profiles.map((p) => ({
+                        value: p.id,
+                        label: p.name,
+                      }))}
+                    />
                   ) : (
                     <span className="text-sm font-medium text-[var(--text-primary)] truncate">
                       {activeProfile.name}
