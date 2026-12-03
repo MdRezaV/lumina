@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -13,10 +14,12 @@ use crate::core_manager::{
     download_singbox_core, emit_status, find_core_binary, get_core_info as query_core_info,
     push_log, start_core, stop_core, switch_active_proxy, SharedCore,
 };
-use crate::latency::{get_clash_group_now, test_all_nodes, test_speed_via_http_proxy};
+use crate::latency::{
+    get_clash_group_now, test_all_nodes, test_speed_via_http_proxy, test_upload_via_http_proxy,
+};
 use crate::models::{
     AppSettings, BootstrapState, ConnectionStatus, CoreInfo, LogLevel, PersistedState, Profile,
-    ProxyMode, RouteRule, SubscriptionInfo, WarpConfig,
+    ProxyMode, RouteRule, SpeedTestDirection, SpeedTestProgress, SubscriptionInfo, WarpConfig,
 };
 use crate::parser::{decode_profile_title, parse_content, parse_subscription_userinfo};
 use crate::storage::Storage;
@@ -30,6 +33,8 @@ pub struct AppState {
     pub active_profile_id: Arc<Mutex<Option<String>>>,
     pub settings: Arc<Mutex<AppSettings>>,
     pub rules: Arc<Mutex<Vec<RouteRule>>>,
+    pub speed_test_cancel: Arc<AtomicBool>,
+    pub speed_test_running: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -584,8 +589,8 @@ pub async fn test_node_speed(
     state: State<'_, AppState>,
     profile_id: String,
     node_id: String,
-) -> Result<Option<f64>, String> {
-    let (clash_port, http_port, prev_tag) = {
+) -> Result<(Option<f64>, Option<f64>), String> {
+    let (clash_port, http_port, prev_tag, direction, size_bytes) = {
         let guard = state.core.lock().await;
         if guard.connection.status != ConnectionStatus::Connected {
             return Err("Connect first to run speed test through the tunnel.".to_string());
@@ -598,7 +603,14 @@ pub async fn test_node_speed(
         } else {
             "auto".to_string()
         };
-        (guard.clash_api_port, settings.http_port, prev)
+        let bytes = (settings.speed_test_size_mb.clamp(1, 50) as usize) * 1_000_000;
+        (
+            guard.clash_api_port,
+            settings.http_port,
+            prev,
+            settings.speed_test_direction.clone(),
+            bytes,
+        )
     };
 
     let target_tag = if node_id == "auto" {
@@ -607,34 +619,63 @@ pub async fn test_node_speed(
         format!("node-{node_id}")
     };
     let _ = switch_active_proxy(clash_port, &target_tag).await;
-    let speed = test_speed_via_http_proxy(http_port, 2_000_000).await;
+
+    let down = if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
+        test_speed_via_http_proxy(http_port, size_bytes).await
+    } else {
+        None
+    };
+    let up = if matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both) {
+        test_upload_via_http_proxy(http_port, size_bytes).await
+    } else {
+        None
+    };
+
     let _ = switch_active_proxy(clash_port, &prev_tag).await;
 
     if node_id != "auto" {
         let mut profiles = state.profiles.lock().await;
         if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
             if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node_id) {
-                n.speed_mbps = speed;
+                if down.is_some() {
+                    n.speed_mbps = down;
+                }
+                if up.is_some() {
+                    n.upload_mbps = up;
+                }
             }
             let _ = state.storage.save_profiles(&profiles);
         }
     }
 
-    Ok(speed)
+    Ok((down, up))
 }
 
 #[tauri::command]
-pub async fn test_all_speeds(
+pub async fn start_speed_test(
     state: State<'_, AppState>,
+    app: AppHandle,
     profile_id: String,
     node_ids: Vec<String>,
-) -> Result<HashMap<String, Option<f64>>, String> {
+    direction: SpeedTestDirection,
+    size_mb: u32,
+    limit: u32,
+) -> Result<(), String> {
+    if state.speed_test_running.load(Ordering::SeqCst) {
+        return Err("A speed test is already running.".to_string());
+    }
+
     let (clash_port, http_port, prev_tag) = {
         let guard = state.core.lock().await;
         if guard.connection.status != ConnectionStatus::Connected {
             return Err("Connect first to run speed test through the tunnel.".to_string());
         }
-        let settings = state.settings.lock().await;
+        let mut settings = state.settings.lock().await;
+        settings.speed_test_direction = direction.clone();
+        settings.speed_test_size_mb = size_mb.clamp(1, 50);
+        settings.speed_test_limit = limit;
+        state.storage.save_settings(&settings)?;
+
         let prev = if settings.auto_select {
             "auto".to_string()
         } else if let Some(ref aid) = guard.connection.active_node_id {
@@ -645,26 +686,128 @@ pub async fn test_all_speeds(
         (guard.clash_api_port, settings.http_port, prev)
     };
 
-    let mut results = HashMap::new();
-    for nid in node_ids.into_iter().take(10) {
-        let tag = format!("node-{nid}");
-        let _ = switch_active_proxy(clash_port, &tag).await;
-        let speed = test_speed_via_http_proxy(http_port, 1_000_000).await;
-        results.insert(nid, speed);
+    let targets: Vec<String> = if limit > 0 {
+        node_ids.into_iter().take(limit as usize).collect()
+    } else {
+        node_ids
+    };
+    let total = targets.len();
+    if total == 0 {
+        return Err("No servers selected for speed test.".to_string());
     }
-    let _ = switch_active_proxy(clash_port, &prev_tag).await;
 
-    let mut profiles = state.profiles.lock().await;
-    if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
-        for n in &mut profile.nodes {
-            if let Some(s) = results.get(&n.id) {
-                n.speed_mbps = *s;
+    state.speed_test_cancel.store(false, Ordering::SeqCst);
+    state.speed_test_running.store(true, Ordering::SeqCst);
+
+    let cancel_flag = Arc::clone(&state.speed_test_cancel);
+    let running_flag = Arc::clone(&state.speed_test_running);
+    let profiles_arc = Arc::clone(&state.profiles);
+    let storage_arc = Arc::clone(&state.storage);
+    let core_arc = Arc::clone(&state.core);
+    let size_bytes = (size_mb.clamp(1, 50) as usize) * 1_000_000;
+
+    tokio::spawn(async move {
+        let _ = app.emit(
+            "lumina://speed-progress",
+            SpeedTestProgress {
+                running: true,
+                profile_id: profile_id.clone(),
+                completed: 0,
+                total,
+                current_node_id: targets.first().cloned(),
+                last_node_id: None,
+                download_mbps: None,
+                upload_mbps: None,
+            },
+        );
+
+        let mut completed = 0usize;
+        for (idx, nid) in targets.iter().enumerate() {
+            if cancel_flag.load(Ordering::SeqCst) {
+                break;
             }
-        }
-        let _ = state.storage.save_profiles(&profiles);
-    }
+            let still_connected = {
+                let g = core_arc.lock().await;
+                g.connection.status == ConnectionStatus::Connected
+            };
+            if !still_connected {
+                break;
+            }
 
-    Ok(results)
+            let tag = format!("node-{nid}");
+            let _ = switch_active_proxy(clash_port, &tag).await;
+
+            let down =
+                if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
+                    test_speed_via_http_proxy(http_port, size_bytes).await
+                } else {
+                    None
+                };
+
+            let up = if !cancel_flag.load(Ordering::SeqCst)
+                && matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both)
+            {
+                test_upload_via_http_proxy(http_port, size_bytes).await
+            } else {
+                None
+            };
+
+            {
+                let mut profiles = profiles_arc.lock().await;
+                if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+                    if let Some(n) = profile.nodes.iter_mut().find(|n| &n.id == nid) {
+                        if down.is_some() {
+                            n.speed_mbps = down;
+                        }
+                        if up.is_some() {
+                            n.upload_mbps = up;
+                        }
+                    }
+                    let _ = storage_arc.save_profiles(&profiles);
+                }
+            }
+
+            completed += 1;
+            let next_node = targets.get(idx + 1).cloned();
+            let _ = app.emit(
+                "lumina://speed-progress",
+                SpeedTestProgress {
+                    running: true,
+                    profile_id: profile_id.clone(),
+                    completed,
+                    total,
+                    current_node_id: next_node,
+                    last_node_id: Some(nid.clone()),
+                    download_mbps: down,
+                    upload_mbps: up,
+                },
+            );
+        }
+
+        let _ = switch_active_proxy(clash_port, &prev_tag).await;
+        running_flag.store(false, Ordering::SeqCst);
+        let _ = app.emit(
+            "lumina://speed-progress",
+            SpeedTestProgress {
+                running: false,
+                profile_id,
+                completed,
+                total,
+                current_node_id: None,
+                last_node_id: None,
+                download_mbps: None,
+                upload_mbps: None,
+            },
+        );
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cancel_speed_test(state: State<'_, AppState>) -> Result<(), String> {
+    state.speed_test_cancel.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 #[tauri::command]

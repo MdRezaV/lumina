@@ -6,10 +6,12 @@ import {
   Gauge,
   Loader2,
   Search,
+  Square,
   Zap,
 } from "lucide-react";
 import { Select } from "../components/Select";
 import { SignalBars } from "../components/SignalBars";
+import { SpeedTestModal } from "../components/SpeedTestModal";
 import { latencyTone } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
 
@@ -51,11 +53,14 @@ export function ProxiesPage() {
     settings,
     connection,
     resolvedAutoNodeName,
+    pingingAll,
+    speedTestProgress,
     selectProxyNode,
     testNodeLatency,
     testAllLatencies,
     testNodeSpeed,
-    testAllSpeeds,
+    startSpeedTest,
+    cancelSpeedTest,
     saveSettings,
     setAddModalOpen,
     showToast,
@@ -64,11 +69,10 @@ export function ProxiesPage() {
   const [query, setQuery] = useState("");
   const [protocolFilter, setProtocolFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<SortBy>("default");
-  const [testingAll, setTestingAll] = useState(false);
-  const [testingSpeedAll, setTestingSpeedAll] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testingSpeedId, setTestingSpeedId] = useState<string | null>(null);
   const [showResting, setShowResting] = useState(false);
+  const [speedModalOpen, setSpeedModalOpen] = useState(false);
 
   const availableProtocols = useMemo(() => {
     if (!activeProfile) return [];
@@ -165,30 +169,15 @@ export function ProxiesPage() {
   }
 
   const handleTestAll = async () => {
-    if (testingAll) return;
-    setTestingAll(true);
-    try {
-      await testAllLatencies(activeProfile.id);
-    } finally {
-      setTestingAll(false);
-    }
+    await testAllLatencies(activeProfile.id);
   };
 
-  const handleSpeedTestAll = async () => {
-    if (testingSpeedAll) return;
+  const handleOpenSpeedTest = () => {
     if (connection.status !== "connected") {
       showToast("Connect first to run speed test", "info");
       return;
     }
-    setTestingSpeedAll(true);
-    try {
-      const ids = activeList.slice(0, 10).map((n) => n.id);
-      await testAllSpeeds(activeProfile.id, ids);
-    } catch (err) {
-      showToast(String(err), "error");
-    } finally {
-      setTestingSpeedAll(false);
-    }
+    setSpeedModalOpen(true);
   };
 
   const handlePickFastest = async () => {
@@ -202,11 +191,18 @@ export function ProxiesPage() {
     }
   };
 
+  const isSpeedRunning = speedTestProgress?.running ?? false;
+
   const renderNodeCard = (node: (typeof activeList)[number]) => {
     const isSelected = !settings.autoSelect && activeNode?.id === node.id;
+    const isCurrentSpeedTarget =
+      isSpeedRunning && speedTestProgress?.currentNodeId === node.id;
     const lat = latencyTone(node.latencyMs);
     const isTesting = testingId === node.id;
-    const isSpeedTesting = testingSpeedId === node.id;
+    const isSpeedTesting = testingSpeedId === node.id || isCurrentSpeedTarget;
+    const hasDown = node.speedMbps !== undefined && node.speedMbps !== null;
+    const hasUp = node.uploadMbps !== undefined && node.uploadMbps !== null;
+
     return (
       <div
         key={node.id}
@@ -221,7 +217,7 @@ export function ProxiesPage() {
           }
         }}
         className={`rounded-xl p-4 flex flex-col justify-between gap-3 cursor-pointer transition-colors duration-150 ${
-          isSelected
+          isSelected || isCurrentSpeedTarget
             ? "surface-raised border-[var(--border-strong)]"
             : "surface-card hover:border-[var(--border-strong)]"
         }`}
@@ -284,9 +280,8 @@ export function ProxiesPage() {
                 strokeWidth={1.5}
                 aria-hidden="true"
               />
-              {node.speedMbps !== undefined && node.speedMbps !== null && (
-                <span>{node.speedMbps.toFixed(1)}</span>
-              )}
+              {hasDown && <span>↓{node.speedMbps!.toFixed(1)}</span>}
+              {hasUp && <span>↑{node.uploadMbps!.toFixed(1)}</span>}
             </button>
 
             <button
@@ -335,31 +330,37 @@ export function ProxiesPage() {
             <Zap className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
             <span>Fastest</span>
           </button>
-          <button
-            type="button"
-            onClick={handleSpeedTestAll}
-            disabled={testingSpeedAll}
-            className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium disabled:opacity-60 cursor-pointer"
-          >
-            {testingSpeedAll ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
-            ) : (
+          {isSpeedRunning ? (
+            <button
+              type="button"
+              onClick={cancelSpeedTest}
+              className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium text-[var(--negative)] cursor-pointer"
+            >
+              <Square className="w-3 h-3" strokeWidth={1.5} aria-hidden="true" />
+              <span>Stop ({speedTestProgress?.completed}/{speedTestProgress?.total})</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleOpenSpeedTest}
+              className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
+            >
               <Gauge className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-            )}
-            <span>{testingSpeedAll ? "Testing" : "Speed test"}</span>
-          </button>
+              <span>Speed test</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleTestAll}
-            disabled={testingAll}
+            disabled={pingingAll}
             className="btn-primary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium disabled:opacity-60 cursor-pointer"
           >
-            {testingAll ? (
+            {pingingAll ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
             ) : (
               <Activity className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
             )}
-            <span>{testingAll ? "Pinging" : "Ping all"}</span>
+            <span>{pingingAll ? "Pinging" : "Ping all"}</span>
           </button>
         </div>
       </div>
@@ -420,6 +421,31 @@ export function ProxiesPage() {
           ]}
         />
       </div>
+
+      {isSpeedRunning && speedTestProgress && (
+        <div className="surface-card rounded-xl px-4 py-2.5 space-y-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-[var(--text-secondary)]">
+              Running background speed test
+            </span>
+            <span className="font-mono text-[var(--text-primary)] tabular-nums">
+              {speedTestProgress.completed} / {speedTestProgress.total}
+            </span>
+          </div>
+          <div className="h-1 w-full rounded-full bg-[var(--bg-raised)] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-[var(--positive)] transition-[width] duration-200"
+              style={{
+                width: `${
+                  speedTestProgress.total > 0
+                    ? (speedTestProgress.completed / speedTestProgress.total) * 100
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {availableProtocols.length > 1 && (
         <div className="flex flex-wrap items-center gap-1">
@@ -524,6 +550,28 @@ export function ProxiesPage() {
           </div>
         )}
       </div>
+
+      <SpeedTestModal
+        open={speedModalOpen}
+        totalAvailable={activeList.length}
+        initialDirection={settings.speedTestDirection}
+        initialSizeMb={settings.speedTestSizeMb}
+        initialLimit={settings.speedTestLimit}
+        onClose={() => setSpeedModalOpen(false)}
+        onStart={async (dir, sizeMb, lim) => {
+          try {
+            await startSpeedTest(
+              activeProfile.id,
+              activeList.map((n) => n.id),
+              dir,
+              sizeMb,
+              lim
+            );
+          } catch (err) {
+            showToast(String(err), "error");
+          }
+        }}
+      />
     </div>
   );
 }

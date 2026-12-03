@@ -24,7 +24,14 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: typeof Home }[] = [
 ];
 
 export function Sidebar() {
-  const { activeTab, setActiveTab, connection, stats, settings } = useLumina();
+  const {
+    activeTab,
+    setActiveTab,
+    connection,
+    stats,
+    settings,
+    speedTestProgress,
+  } = useLumina();
   const isConnected = connection.status === "connected";
   const isTransitioning =
     connection.status === "connecting" || connection.status === "disconnecting";
@@ -134,6 +141,19 @@ export function Sidebar() {
           <span>{formatBytes(stats.totalDown + stats.totalUp)}</span>
           <span>{formatDuration(stats.uptimeSecs)}</span>
         </div>
+
+        {speedTestProgress?.running && (
+          <button
+            type="button"
+            onClick={() => setActiveTab("proxies")}
+            className="w-full pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <span>Speed test</span>
+            <span className="font-mono tabular-nums text-[var(--positive)]">
+              {speedTestProgress.completed}/{speedTestProgress.total}
+            </span>
+          </button>
+        )}
       </div>
     </aside>
   );

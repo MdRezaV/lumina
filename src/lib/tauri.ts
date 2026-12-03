@@ -8,6 +8,8 @@ import type {
   LogEntry,
   Profile,
   RouteRule,
+  SpeedTestDirection,
+  SpeedTestProgress,
   TrafficStats,
   WarpConfig,
 } from "../types/lumina";
@@ -33,12 +35,25 @@ export const api = {
   testAllLatencies: (profileId: string) =>
     invoke<Record<string, number | null>>("test_all_latencies", { profileId }),
   testNodeSpeed: (profileId: string, nodeId: string) =>
-    invoke<number | null>("test_node_speed", { profileId, nodeId }),
-  testAllSpeeds: (profileId: string, nodeIds: string[]) =>
-    invoke<Record<string, number | null>>("test_all_speeds", {
+    invoke<[number | null, number | null]>("test_node_speed", {
+      profileId,
+      nodeId,
+    }),
+  startSpeedTest: (
+    profileId: string,
+    nodeIds: string[],
+    direction: SpeedTestDirection,
+    sizeMb: number,
+    limit: number
+  ) =>
+    invoke<void>("start_speed_test", {
       profileId,
       nodeIds,
+      direction,
+      sizeMb,
+      limit,
     }),
+  cancelSpeedTest: () => invoke<void>("cancel_speed_test"),
   getActiveAutoNode: () => invoke<string | null>("get_active_auto_node"),
   connect: () => invoke<void>("connect"),
   disconnect: () => invoke<void>("disconnect"),
@@ -68,4 +83,12 @@ export function onStatsEvent(
 
 export function onLogEvent(cb: (entry: LogEntry) => void): Promise<UnlistenFn> {
   return listen<LogEntry>("lumina://log", (e) => cb(e.payload));
+}
+
+export function onSpeedProgressEvent(
+  cb: (progress: SpeedTestProgress) => void
+): Promise<UnlistenFn> {
+  return listen<SpeedTestProgress>("lumina://speed-progress", (e) =>
+    cb(e.payload)
+  );
 }

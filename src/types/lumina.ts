@@ -41,6 +41,7 @@ export interface ProxyNode {
   rawUri: string;
   latencyMs?: number | null;
   speedMbps?: number | null;
+  uploadMbps?: number | null;
   countryCode?: string | null;
 }
 
@@ -84,6 +85,18 @@ export interface RouteRule {
 
 export type ChainStatus = "none" | "extraSecurity" | "unblocker";
 export type ChainMode = "warp" | "profile";
+export type SpeedTestDirection = "download" | "upload" | "both";
+
+export interface SpeedTestProgress {
+  running: boolean;
+  profileId: string;
+  completed: number;
+  total: number;
+  currentNodeId?: string | null;
+  lastNodeId?: string | null;
+  downloadMbps?: number | null;
+  uploadMbps?: number | null;
+}
 
 export interface WarpConfig {
   privateKey: string;
@@ -119,6 +132,9 @@ export interface AppSettings {
   autoSelect: boolean;
   maxActiveServers: number;
   preferredCountry?: string | null;
+  speedTestDirection: SpeedTestDirection;
+  speedTestSizeMb: number;
+  speedTestLimit: number;
   chainStatus: ChainStatus;
   extraSecurityMode: ChainMode;
   extraSecurityProfileId?: string | null;

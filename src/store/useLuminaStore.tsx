@@ -6,7 +6,13 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import { api, onLogEvent, onStatsEvent, onStatusEvent } from "../lib/tauri";
+import {
+  api,
+  onLogEvent,
+  onSpeedProgressEvent,
+  onStatsEvent,
+  onStatusEvent,
+} from "../lib/tauri";
 import type {
   AppSettings,
   ConnectionSnapshot,
@@ -16,6 +22,8 @@ import type {
   Profile,
   ProxyNode,
   RouteRule,
+  SpeedTestDirection,
+  SpeedTestProgress,
   ThemeMode,
   TrafficStats,
   WarpConfig,
@@ -43,6 +51,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoSelect: true,
   maxActiveServers: 0,
   preferredCountry: null,
+  speedTestDirection: "download",
+  speedTestSizeMb: 5,
+  speedTestLimit: 10,
   chainStatus: "none",
   extraSecurityMode: "warp",
   extraSecurityProfileId: null,
@@ -64,6 +75,8 @@ interface LuminaContextValue {
   connection: ConnectionSnapshot;
   stats: TrafficStats;
   resolvedAutoNodeName: string | null;
+  pingingAll: boolean;
+  speedTestProgress: SpeedTestProgress | null;
   logs: LogEntry[];
   coreInfo: CoreInfo;
   toast: { message: string; kind: "info" | "error" | "success" } | null;
@@ -85,8 +98,18 @@ interface LuminaContextValue {
   selectProxyNode: (profileId: string, nodeId: string) => Promise<void>;
   testNodeLatency: (profileId: string, nodeId: string) => Promise<number | null>;
   testAllLatencies: (profileId: string) => Promise<void>;
-  testNodeSpeed: (profileId: string, nodeId: string) => Promise<number | null>;
-  testAllSpeeds: (profileId: string, nodeIds: string[]) => Promise<void>;
+  testNodeSpeed: (
+    profileId: string,
+    nodeId: string
+  ) => Promise<[number | null, number | null]>;
+  startSpeedTest: (
+    profileId: string,
+    nodeIds: string[],
+    direction: SpeedTestDirection,
+    sizeMb: number,
+    limit: number
+  ) => Promise<void>;
+  cancelSpeedTest: () => Promise<void>;
   saveSettings: (next: AppSettings) => Promise<void>;
   saveRouteRules: (next: RouteRule[]) => Promise<void>;
   clearLogs: () => Promise<void>;
@@ -131,6 +154,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [coreInfo, setCoreInfo] = useState<CoreInfo>({ installed: false });
   const [resolvedAutoNodeName, setResolvedAutoNodeName] = useState<string | null>(null);
+  const [pingingAll, setPingingAll] = useState(false);
+  const [speedTestProgress, setSpeedTestProgress] =
+    useState<SpeedTestProgress | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [toast, setToast] = useState<{
     message: string;
@@ -179,6 +205,43 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       onLogEvent((entry) =>
         setLogs((prev) => [...prev.slice(-599), entry])
       ),
+      onSpeedProgressEvent((prog) => {
+        setSpeedTestProgress(prog.running ? prog : null);
+        if (prog.lastNodeId) {
+          setProfiles((prev) =>
+            prev.map((p) =>
+              p.id === prog.profileId
+                ? {
+                    ...p,
+                    nodes: p.nodes.map((n) =>
+                      n.id === prog.lastNodeId
+                        ? {
+                            ...n,
+                            speedMbps:
+                              prog.downloadMbps !== undefined &&
+                              prog.downloadMbps !== null
+                                ? prog.downloadMbps
+                                : n.speedMbps,
+                            uploadMbps:
+                              prog.uploadMbps !== undefined &&
+                              prog.uploadMbps !== null
+                                ? prog.uploadMbps
+                                : n.uploadMbps,
+                          }
+                        : n
+                    ),
+                  }
+                : p
+            )
+          );
+        }
+        if (!prog.running) {
+          showToast(
+            `Speed test finished (${prog.completed}/${prog.total})`,
+            "success"
+          );
+        }
+      }),
     ];
     return () => {
       unlisteners.forEach((p) => p.then((unlisten) => unlisten()));
@@ -346,27 +409,33 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
 
   const testAllLatencies = useCallback(
     async (profileId: string) => {
-      const results = await api.testAllLatencies(profileId);
-      setProfiles((prev) =>
-        prev.map((p) =>
-          p.id === profileId
-            ? {
-                ...p,
-                nodes: p.nodes.map((n) =>
-                  n.id in results ? { ...n, latencyMs: results[n.id] } : n
-                ),
-              }
-            : p
-        )
-      );
-      showToast("Latency test complete", "success");
+      if (pingingAll) return;
+      setPingingAll(true);
+      try {
+        const results = await api.testAllLatencies(profileId);
+        setProfiles((prev) =>
+          prev.map((p) =>
+            p.id === profileId
+              ? {
+                  ...p,
+                  nodes: p.nodes.map((n) =>
+                    n.id in results ? { ...n, latencyMs: results[n.id] } : n
+                  ),
+                }
+              : p
+          )
+        );
+        showToast("Latency test complete", "success");
+      } finally {
+        setPingingAll(false);
+      }
     },
-    [showToast]
+    [pingingAll, showToast]
   );
 
   const testNodeSpeed = useCallback(
     async (profileId: string, nodeId: string) => {
-      const mbps = await api.testNodeSpeed(profileId, nodeId);
+      const [down, up] = await api.testNodeSpeed(profileId, nodeId);
       if (nodeId !== "auto") {
         setProfiles((prev) =>
           prev.map((p) =>
@@ -374,37 +443,46 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
               ? {
                   ...p,
                   nodes: p.nodes.map((n) =>
-                    n.id === nodeId ? { ...n, speedMbps: mbps } : n
+                    n.id === nodeId
+                      ? {
+                          ...n,
+                          speedMbps: down !== null ? down : n.speedMbps,
+                          uploadMbps: up !== null ? up : n.uploadMbps,
+                        }
+                      : n
                   ),
                 }
               : p
           )
         );
       }
-      return mbps;
+      return [down, up] as [number | null, number | null];
     },
     []
   );
 
-  const testAllSpeeds = useCallback(
-    async (profileId: string, nodeIds: string[]) => {
-      const results = await api.testAllSpeeds(profileId, nodeIds);
-      setProfiles((prev) =>
-        prev.map((p) =>
-          p.id === profileId
-            ? {
-                ...p,
-                nodes: p.nodes.map((n) =>
-                  n.id in results ? { ...n, speedMbps: results[n.id] } : n
-                ),
-              }
-            : p
-        )
-      );
-      showToast("Speed test complete", "success");
+  const startSpeedTest = useCallback(
+    async (
+      profileId: string,
+      nodeIds: string[],
+      direction: SpeedTestDirection,
+      sizeMb: number,
+      limit: number
+    ) => {
+      setSettings((prev) => ({
+        ...prev,
+        speedTestDirection: direction,
+        speedTestSizeMb: sizeMb,
+        speedTestLimit: limit,
+      }));
+      await api.startSpeedTest(profileId, nodeIds, direction, sizeMb, limit);
     },
-    [showToast]
+    []
   );
+
+  const cancelSpeedTest = useCallback(async () => {
+    await api.cancelSpeedTest();
+  }, []);
 
   const saveSettings = useCallback(async (next: AppSettings) => {
     const saved = await api.saveSettings(next);
@@ -453,6 +531,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     connection,
     stats,
     resolvedAutoNodeName,
+    pingingAll,
+    speedTestProgress,
     logs,
     coreInfo,
     toast,
@@ -471,7 +551,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     testNodeLatency,
     testAllLatencies,
     testNodeSpeed,
-    testAllSpeeds,
+    startSpeedTest,
+    cancelSpeedTest,
     saveSettings,
     saveRouteRules,
     clearLogs,

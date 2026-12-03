@@ -8,6 +8,7 @@ mod storage;
 mod system_proxy;
 mod warp;
 
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use tauri::menu::{Menu, MenuItem};
@@ -16,11 +17,12 @@ use tauri::{Manager, RunEvent, WindowEvent};
 use tokio::sync::Mutex;
 
 use commands::{
-    add_profile_from_content, add_profile_from_url, clear_logs, connect, connect_internal,
-    delete_profile, disconnect, download_core, export_active_singbox_config, get_active_auto_node,
-    get_bootstrap_state, get_core_info, register_warp_account, save_route_rules, save_settings,
-    select_proxy_node, set_active_profile, test_all_latencies, test_all_speeds, test_node_latency,
-    test_node_speed, update_profile_meta, update_profile_subscription, AppState,
+    add_profile_from_content, add_profile_from_url, cancel_speed_test, clear_logs, connect,
+    connect_internal, delete_profile, disconnect, download_core, export_active_singbox_config,
+    get_active_auto_node, get_bootstrap_state, get_core_info, register_warp_account,
+    save_route_rules, save_settings, select_proxy_node, set_active_profile, start_speed_test,
+    test_all_latencies, test_node_latency, test_node_speed, update_profile_meta,
+    update_profile_subscription, AppState,
 };
 use core_manager::{stop_core, CoreState};
 use models::ConnectionStatus;
@@ -59,6 +61,8 @@ pub fn run() {
                 active_profile_id: Arc::new(Mutex::new(persisted_state.active_profile_id)),
                 settings: Arc::new(Mutex::new(settings)),
                 rules: Arc::new(Mutex::new(rules)),
+                speed_test_cancel: Arc::new(AtomicBool::new(false)),
+                speed_test_running: Arc::new(AtomicBool::new(false)),
             };
             app.manage(app_state);
 
@@ -150,7 +154,8 @@ pub fn run() {
             test_node_latency,
             test_all_latencies,
             test_node_speed,
-            test_all_speeds,
+            start_speed_test,
+            cancel_speed_test,
             get_active_auto_node,
             connect,
             disconnect,

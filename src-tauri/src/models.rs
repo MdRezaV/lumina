@@ -54,6 +54,8 @@ pub struct ProxyNode {
     #[serde(default)]
     pub speed_mbps: Option<f64>,
     #[serde(default)]
+    pub upload_mbps: Option<f64>,
+    #[serde(default)]
     pub country_code: Option<String>,
 }
 
@@ -196,6 +198,41 @@ fn default_true() -> bool {
     true
 }
 
+fn default_speed_test_size() -> u32 {
+    5
+}
+
+fn default_speed_test_limit() -> u32 {
+    10
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SpeedTestDirection {
+    Download,
+    Upload,
+    Both,
+}
+
+impl Default for SpeedTestDirection {
+    fn default() -> Self {
+        Self::Download
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedTestProgress {
+    pub running: bool,
+    pub profile_id: String,
+    pub completed: usize,
+    pub total: usize,
+    pub current_node_id: Option<String>,
+    pub last_node_id: Option<String>,
+    pub download_mbps: Option<f64>,
+    pub upload_mbps: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WarpConfig {
@@ -243,6 +280,12 @@ pub struct AppSettings {
     #[serde(default)]
     pub preferred_country: Option<String>,
     #[serde(default)]
+    pub speed_test_direction: SpeedTestDirection,
+    #[serde(default = "default_speed_test_size")]
+    pub speed_test_size_mb: u32,
+    #[serde(default = "default_speed_test_limit")]
+    pub speed_test_limit: u32,
+    #[serde(default)]
     pub chain_status: ChainStatus,
     #[serde(default)]
     pub extra_security_mode: ChainMode,
@@ -280,6 +323,9 @@ impl Default for AppSettings {
             auto_select: true,
             max_active_servers: 0,
             preferred_country: None,
+            speed_test_direction: SpeedTestDirection::Download,
+            speed_test_size_mb: 5,
+            speed_test_limit: 10,
             chain_status: ChainStatus::None,
             extra_security_mode: ChainMode::Warp,
             extra_security_profile_id: None,

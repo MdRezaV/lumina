@@ -630,6 +630,7 @@ mod tests {
                     raw_uri: "vless://...".into(),
                     latency_ms: None,
                     speed_mbps: None,
+                    upload_mbps: None,
                     country_code: Some("DE".into()),
                 },
                 ProxyNode {
@@ -657,6 +658,7 @@ mod tests {
                     raw_uri: "hy2://...".into(),
                     latency_ms: None,
                     speed_mbps: None,
+                    upload_mbps: None,
                     country_code: Some("NL".into()),
                 },
             ],

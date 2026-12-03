@@ -61,10 +61,11 @@ pub async fn get_clash_group_now(clash_port: u16, group: &str) -> Option<String>
 }
 
 pub async fn test_speed_via_http_proxy(http_port: u16, download_bytes: usize) -> Option<f64> {
+    let timeout_secs = (15 + (download_bytes / 1_000_000) * 2).clamp(15, 120) as u64;
     let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{http_port}")).ok()?;
     let client = reqwest::Client::builder()
         .proxy(proxy)
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(timeout_secs))
         .build()
         .ok()?;
     let url = format!("https://speed.cloudflare.com/__down?bytes={download_bytes}");
@@ -79,6 +80,33 @@ pub async fn test_speed_via_http_proxy(http_port: u16, download_bytes: usize) ->
         return None;
     }
     let mbps = (bytes.len() as f64 * 8.0) / secs / 1_000_000.0;
+    Some((mbps * 100.0).round() / 100.0)
+}
+
+pub async fn test_upload_via_http_proxy(http_port: u16, upload_bytes: usize) -> Option<f64> {
+    let timeout_secs = (15 + (upload_bytes / 1_000_000) * 2).clamp(15, 120) as u64;
+    let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{http_port}")).ok()?;
+    let client = reqwest::Client::builder()
+        .proxy(proxy)
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .ok()?;
+    let payload = vec![0u8; upload_bytes];
+    let start = Instant::now();
+    let resp = client
+        .post("https://speed.cloudflare.com/__up")
+        .body(payload)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let secs = start.elapsed().as_secs_f64();
+    if secs <= 0.0 {
+        return None;
+    }
+    let mbps = (upload_bytes as f64 * 8.0) / secs / 1_000_000.0;
     Some((mbps * 100.0).round() / 100.0)
 }
 
