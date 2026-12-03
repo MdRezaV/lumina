@@ -149,6 +149,63 @@ impl Default for ThemeMode {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ChainStatus {
+    None,
+    ExtraSecurity,
+    Unblocker,
+}
+
+impl Default for ChainStatus {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ChainMode {
+    Warp,
+    Profile,
+}
+
+impl Default for ChainMode {
+    fn default() -> Self {
+        Self::Warp
+    }
+}
+
+fn default_warp_host() -> String {
+    "162.159.192.1".to_string()
+}
+
+fn default_warp_port() -> u16 {
+    2408
+}
+
+fn default_warp_mtu() -> u16 {
+    1280
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WarpConfig {
+    pub private_key: String,
+    pub public_key: String,
+    pub peer_public_key: String,
+    pub address_v4: String,
+    pub address_v6: String,
+    #[serde(default = "default_warp_host")]
+    pub endpoint_host: String,
+    #[serde(default = "default_warp_port")]
+    pub endpoint_port: u16,
+    #[serde(default)]
+    pub reserved: Vec<u8>,
+    #[serde(default = "default_warp_mtu")]
+    pub mtu: u16,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -169,6 +226,18 @@ pub struct AppSettings {
     pub auto_connect: bool,
     pub minimize_to_tray: bool,
     pub custom_core_path: Option<String>,
+    #[serde(default)]
+    pub chain_status: ChainStatus,
+    #[serde(default)]
+    pub extra_security_mode: ChainMode,
+    #[serde(default)]
+    pub extra_security_profile_id: Option<String>,
+    #[serde(default)]
+    pub unblocker_mode: ChainMode,
+    #[serde(default)]
+    pub unblocker_profile_id: Option<String>,
+    #[serde(default)]
+    pub warp_config: Option<WarpConfig>,
 }
 
 impl Default for AppSettings {
@@ -191,6 +260,12 @@ impl Default for AppSettings {
             auto_connect: false,
             minimize_to_tray: true,
             custom_core_path: None,
+            chain_status: ChainStatus::None,
+            extra_security_mode: ChainMode::Warp,
+            extra_security_profile_id: None,
+            unblocker_mode: ChainMode::Warp,
+            unblocker_profile_id: None,
+            warp_config: None,
         }
     }
 }

@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 
 use crate::models::{
-    AppSettings, Profile, ProxyMode, ProxyNode, ProxyProtocol, RegionPreset, RouteRule, RuleAction,
-    RuleMatchType,
+    AppSettings, ChainMode, ChainStatus, Profile, ProxyMode, ProxyNode, ProxyProtocol,
+    RegionPreset, RouteRule, RuleAction, RuleMatchType, WarpConfig,
 };
 
 pub fn node_tag(node: &ProxyNode) -> String {
@@ -293,8 +293,50 @@ fn build_dns_server(tag: &str, raw: &str, detour: Option<&str>) -> Value {
     obj
 }
 
+fn build_warp_endpoint(tag: &str, warp: &WarpConfig, detour: Option<&str>) -> Value {
+    let mut peer = json!({
+        "address": warp.endpoint_host,
+        "port": warp.endpoint_port,
+        "public_key": warp.peer_public_key,
+        "allowed_ips": ["0.0.0.0/0", "::/0"]
+    });
+    if !warp.reserved.is_empty() {
+        peer["reserved"] = json!(warp.reserved);
+    }
+
+    let mut endpoint = json!({
+        "type": "wireguard",
+        "tag": tag,
+        "address": [warp.address_v4, warp.address_v6],
+        "private_key": warp.private_key,
+        "peers": [peer],
+        "mtu": warp.mtu
+    });
+    if let Some(d) = detour {
+        endpoint["detour"] = json!(d);
+    }
+    endpoint
+}
+
+fn resolve_chain_profile_node<'a>(
+    all_profiles: &'a [Profile],
+    profile_id: Option<&String>,
+    main_profile_id: &str,
+) -> Option<&'a ProxyNode> {
+    let pid = profile_id?;
+    if pid == main_profile_id {
+        return None;
+    }
+    let p = all_profiles.iter().find(|p| &p.id == pid)?;
+    p.active_node_id
+        .as_ref()
+        .and_then(|nid| p.nodes.iter().find(|n| &n.id == nid))
+        .or_else(|| p.nodes.first())
+}
+
 pub fn generate_singbox_config(
     profile: &Profile,
+    all_profiles: &[Profile],
     settings: &AppSettings,
     rules: &[RouteRule],
 ) -> Value {
@@ -361,8 +403,65 @@ pub fn generate_singbox_config(
         }),
     ];
 
+    let mut endpoints: Vec<Value> = Vec::new();
+    let mut route_final = "proxy".to_string();
+    let mut main_detour: Option<String> = None;
+
+    match settings.chain_status {
+        ChainStatus::Unblocker => match settings.unblocker_mode {
+            ChainMode::Warp => {
+                if let Some(warp) = &settings.warp_config {
+                    endpoints.push(build_warp_endpoint("unblocker-out", warp, None));
+                    main_detour = Some("unblocker-out".to_string());
+                }
+            }
+            ChainMode::Profile => {
+                if let Some(node) = resolve_chain_profile_node(
+                    all_profiles,
+                    settings.unblocker_profile_id.as_ref(),
+                    &profile.id,
+                ) {
+                    let mut ob = build_node_outbound(node, settings);
+                    ob["tag"] = json!("unblocker-out");
+                    outbounds.push(ob);
+                    main_detour = Some("unblocker-out".to_string());
+                }
+            }
+        },
+        ChainStatus::ExtraSecurity => match settings.extra_security_mode {
+            ChainMode::Warp => {
+                if let Some(warp) = &settings.warp_config {
+                    endpoints.push(build_warp_endpoint(
+                        "extra-security-out",
+                        warp,
+                        Some("proxy"),
+                    ));
+                    route_final = "extra-security-out".to_string();
+                }
+            }
+            ChainMode::Profile => {
+                if let Some(node) = resolve_chain_profile_node(
+                    all_profiles,
+                    settings.extra_security_profile_id.as_ref(),
+                    &profile.id,
+                ) {
+                    let mut ob = build_node_outbound(node, settings);
+                    ob["tag"] = json!("extra-security-out");
+                    ob["detour"] = json!("proxy");
+                    outbounds.push(ob);
+                    route_final = "extra-security-out".to_string();
+                }
+            }
+        },
+        ChainStatus::None => {}
+    }
+
     for node in &profile.nodes {
-        outbounds.push(build_node_outbound(node, settings));
+        let mut ob = build_node_outbound(node, settings);
+        if let Some(ref d) = main_detour {
+            ob["detour"] = json!(d);
+        }
+        outbounds.push(ob);
     }
 
     outbounds.push(json!({ "type": "direct", "tag": "direct" }));
@@ -437,7 +536,7 @@ pub fn generate_singbox_config(
         "final": "remote-dns"
     });
 
-    json!({
+    let mut cfg = json!({
         "log": {
             "level": "info",
             "timestamp": true
@@ -449,14 +548,20 @@ pub fn generate_singbox_config(
             "rules": route_rules,
             "auto_detect_interface": true,
             "default_domain_resolver": "direct-dns",
-            "final": "proxy"
+            "final": route_final
         },
         "experimental": {
             "clash_api": {
                 "external_controller": format!("127.0.0.1:{}", settings.clash_api_port)
             }
         }
-    })
+    });
+
+    if !endpoints.is_empty() {
+        cfg["endpoints"] = json!(endpoints);
+    }
+
+    cfg
 }
 
 #[cfg(test)]
@@ -547,7 +652,7 @@ mod tests {
             note: None,
         }];
 
-        let cfg = generate_singbox_config(&profile, &settings, &rules);
+        let cfg = generate_singbox_config(&profile, std::slice::from_ref(&profile), &settings, &rules);
         assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 2);
         assert_eq!(cfg["dns"]["servers"][0]["type"], "https");
         assert_eq!(cfg["dns"]["servers"][1]["type"], "udp");
@@ -565,5 +670,44 @@ mod tests {
             cfg["experimental"]["clash_api"]["external_controller"],
             "127.0.0.1:16756"
         );
+    }
+
+    #[test]
+    fn generates_extra_security_and_unblocker_warp_chains() {
+        let profile = sample_profile();
+        let warp = WarpConfig {
+            private_key: "priv".into(),
+            public_key: "pub".into(),
+            peer_public_key: "peer".into(),
+            address_v4: "172.16.0.2/32".into(),
+            address_v6: "2606:4700::1/128".into(),
+            endpoint_host: "162.159.192.1".into(),
+            endpoint_port: 2408,
+            reserved: vec![1, 2, 3],
+            mtu: 1280,
+        };
+
+        let extra_settings = AppSettings {
+            chain_status: ChainStatus::ExtraSecurity,
+            extra_security_mode: ChainMode::Warp,
+            warp_config: Some(warp.clone()),
+            ..Default::default()
+        };
+        let extra_cfg = generate_singbox_config(&profile, &[], &extra_settings, &[]);
+        assert_eq!(extra_cfg["route"]["final"], "extra-security-out");
+        assert_eq!(extra_cfg["endpoints"][0]["tag"], "extra-security-out");
+        assert_eq!(extra_cfg["endpoints"][0]["detour"], "proxy");
+
+        let unblocker_settings = AppSettings {
+            chain_status: ChainStatus::Unblocker,
+            unblocker_mode: ChainMode::Warp,
+            warp_config: Some(warp),
+            ..Default::default()
+        };
+        let unblocker_cfg = generate_singbox_config(&profile, &[], &unblocker_settings, &[]);
+        assert_eq!(unblocker_cfg["route"]["final"], "proxy");
+        assert_eq!(unblocker_cfg["endpoints"][0]["tag"], "unblocker-out");
+        assert!(unblocker_cfg["endpoints"][0].get("detour").is_none());
+        assert_eq!(unblocker_cfg["outbounds"][2]["detour"], "unblocker-out");
     }
 }

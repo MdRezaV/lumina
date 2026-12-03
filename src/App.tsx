@@ -1,6 +1,7 @@
 import { Loader2, X } from "lucide-react";
 import { AddProfileModal } from "./components/AddProfileModal";
 import { Sidebar } from "./components/Sidebar";
+import { ChainPage } from "./pages/ChainPage";
 import { HomePage } from "./pages/HomePage";
 import { LogsPage } from "./pages/LogsPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
@@ -35,6 +36,7 @@ function LuminaShell() {
         {activeTab === "home" && <HomePage />}
         {activeTab === "proxies" && <ProxiesPage />}
         {activeTab === "profiles" && <ProfilesPage />}
+        {activeTab === "chain" && <ChainPage />}
         {activeTab === "routing" && <RoutingPage />}
         {activeTab === "logs" && <LogsPage />}
         {activeTab === "settings" && <SettingsPage />}

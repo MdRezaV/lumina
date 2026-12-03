@@ -18,6 +18,7 @@ import type {
   RouteRule,
   ThemeMode,
   TrafficStats,
+  WarpConfig,
 } from "../types/lumina";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -38,6 +39,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoConnect: false,
   minimizeToTray: true,
   customCorePath: null,
+  chainStatus: "none",
+  extraSecurityMode: "warp",
+  extraSecurityProfileId: null,
+  unblockerMode: "warp",
+  unblockerProfileId: null,
+  warpConfig: null,
 };
 
 interface LuminaContextValue {
@@ -77,6 +84,7 @@ interface LuminaContextValue {
   saveRouteRules: (next: RouteRule[]) => Promise<void>;
   clearLogs: () => Promise<void>;
   downloadCore: () => Promise<void>;
+  registerWarpAccount: () => Promise<WarpConfig>;
   addModalOpen: boolean;
   setAddModalOpen: (open: boolean) => void;
 }
@@ -349,6 +357,13 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     }
   }, [showToast]);
 
+  const registerWarpAccount = useCallback(async () => {
+    const warpCfg = await api.registerWarpAccount();
+    setSettings((prev) => ({ ...prev, warpConfig: warpCfg }));
+    showToast("WARP account registered", "success");
+    return warpCfg;
+  }, [showToast]);
+
   const value: LuminaContextValue = {
     loading,
     activeTab,
@@ -382,6 +397,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     saveRouteRules,
     clearLogs,
     downloadCore,
+    registerWarpAccount,
     addModalOpen,
     setAddModalOpen,
   };

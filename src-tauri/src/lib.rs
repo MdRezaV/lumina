@@ -6,6 +6,7 @@ mod models;
 mod parser;
 mod storage;
 mod system_proxy;
+mod warp;
 
 use std::sync::Arc;
 
@@ -17,9 +18,9 @@ use tokio::sync::Mutex;
 use commands::{
     add_profile_from_content, add_profile_from_url, clear_logs, connect, connect_internal,
     delete_profile, disconnect, download_core, export_active_singbox_config, get_bootstrap_state,
-    get_core_info, save_route_rules, save_settings, select_proxy_node, set_active_profile,
-    test_all_latencies, test_node_latency, update_profile_meta, update_profile_subscription,
-    AppState,
+    get_core_info, register_warp_account, save_route_rules, save_settings, select_proxy_node,
+    set_active_profile, test_all_latencies, test_node_latency, update_profile_meta,
+    update_profile_subscription, AppState,
 };
 use core_manager::{stop_core, CoreState};
 use models::ConnectionStatus;
@@ -149,6 +150,7 @@ pub fn run() {
             get_core_info,
             download_core,
             export_active_singbox_config,
+            register_warp_account,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Lumina application");

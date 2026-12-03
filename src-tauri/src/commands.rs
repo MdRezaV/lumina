@@ -10,17 +10,18 @@ use uuid::Uuid;
 
 use crate::config_gen::{generate_singbox_config, node_tag};
 use crate::core_manager::{
-    download_singbox_core, emit_status, get_core_info as query_core_info, push_log, start_core,
-    stop_core, switch_active_proxy, SharedCore,
+    download_singbox_core, emit_status, find_core_binary, get_core_info as query_core_info,
+    push_log, start_core, stop_core, switch_active_proxy, SharedCore,
 };
 use crate::latency::test_all_nodes;
 use crate::models::{
     AppSettings, BootstrapState, ConnectionStatus, CoreInfo, LogLevel, PersistedState, Profile,
-    ProxyMode, RouteRule, SubscriptionInfo,
+    ProxyMode, RouteRule, SubscriptionInfo, WarpConfig,
 };
 use crate::parser::{decode_profile_title, parse_content, parse_subscription_userinfo};
 use crate::storage::Storage;
 use crate::system_proxy::{apply_system_proxy, clear_system_proxy};
+use crate::warp::register_warp;
 
 pub struct AppState {
     pub storage: Arc<Storage>,
@@ -428,13 +429,14 @@ pub async fn connect_internal(state: &AppState, app: &AppHandle) -> Result<(), S
         .clone()
         .ok_or_else(|| "No active profile selected. Add or select a profile first.".to_string())?;
 
-    let profile = {
+    let (profile, all_profiles) = {
         let profiles = state.profiles.lock().await;
-        profiles
+        let p = profiles
             .iter()
             .find(|p| p.id == active_id)
             .cloned()
-            .ok_or_else(|| "Active profile not found.".to_string())?
+            .ok_or_else(|| "Active profile not found.".to_string())?;
+        (p, profiles.clone())
     };
 
     if profile.nodes.is_empty() {
@@ -452,7 +454,7 @@ pub async fn connect_internal(state: &AppState, app: &AppHandle) -> Result<(), S
 
     let settings = state.settings.lock().await.clone();
     let rules = state.rules.lock().await.clone();
-    let config = generate_singbox_config(&profile, &settings, &rules);
+    let config = generate_singbox_config(&profile, &all_profiles, &settings, &rules);
 
     start_core(
         &state.core,
@@ -549,8 +551,21 @@ pub async fn export_active_singbox_config(state: State<'_, AppState>) -> Result<
         .ok_or_else(|| "Active profile not found.".to_string())?;
     let settings = state.settings.lock().await.clone();
     let rules = state.rules.lock().await.clone();
-    let cfg = generate_singbox_config(profile, &settings, &rules);
+    let cfg = generate_singbox_config(profile, &profiles, &settings, &rules);
     serde_json::to_string_pretty(&cfg).map_err(|e| format!("Serialization failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn register_warp_account(state: State<'_, AppState>) -> Result<WarpConfig, String> {
+    let settings_snapshot = state.settings.lock().await.clone();
+    let bin = find_core_binary(&state.app_data_dir(), &settings_snapshot).ok_or_else(|| {
+        "sing-box core is not installed. Download it first to generate WARP keys.".to_string()
+    })?;
+    let warp_cfg = register_warp(&bin).await?;
+    let mut guard = state.settings.lock().await;
+    guard.warp_config = Some(warp_cfg.clone());
+    state.storage.save_settings(&guard)?;
+    Ok(warp_cfg)
 }
 
 #[allow(dead_code)]

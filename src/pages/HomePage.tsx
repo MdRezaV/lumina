@@ -17,7 +17,7 @@ import {
   latencyTone,
 } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
-import type { ProxyMode } from "../types/lumina";
+import type { ChainStatus, ProxyMode } from "../types/lumina";
 
 export function HomePage() {
   const {
@@ -74,6 +74,26 @@ export function HomePage() {
   const handleModeChange = async (mode: ProxyMode) => {
     try {
       await saveSettings({ ...settings, proxyMode: mode });
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  };
+
+  const handleQuickChain = async (target: ChainStatus) => {
+    const next = settings.chainStatus === target ? "none" : target;
+    const needsWarp =
+      (next === "extraSecurity" && settings.extraSecurityMode === "warp") ||
+      (next === "unblocker" && settings.unblockerMode === "warp");
+
+    if (next !== "none" && needsWarp && !settings.warpConfig) {
+      await saveSettings({ ...settings, chainStatus: next });
+      setActiveTab("chain");
+      showToast("Register free WARP in Chain to activate this hop", "info");
+      return;
+    }
+
+    try {
+      await saveSettings({ ...settings, chainStatus: next });
     } catch (err) {
       showToast(String(err), "error");
     }
@@ -266,8 +286,55 @@ export function HomePage() {
           )}
         </div>
 
-        {/* Bottom: Proxy Mode & Local Endpoints */}
+        {/* Bottom: Chain Protection, Proxy Mode & Local Endpoints */}
         <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                {
+                  id: "extraSecurity" as const,
+                  label: "Extra security",
+                  mode: settings.extraSecurityMode,
+                  dot: "bg-[var(--positive)]",
+                },
+                {
+                  id: "unblocker" as const,
+                  label: "Proxy unblocker",
+                  mode: settings.unblockerMode,
+                  dot: "bg-[var(--warning)]",
+                },
+              ] as const
+            ).map((item) => {
+              const active = settings.chainStatus === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleQuickChain(item.id)}
+                  className={`h-9 px-3 rounded-xl flex items-center justify-between text-xs cursor-pointer transition-colors duration-150 ${
+                    active
+                      ? "surface-raised border-[var(--border-strong)] font-medium text-[var(--text-primary)]"
+                      : "surface-card text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        active ? item.dot : "bg-[var(--text-muted)]"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{item.label}</span>
+                  </span>
+                  <span className="font-mono text-xs text-[var(--text-muted)] uppercase">
+                    {active ? item.mode : "off"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
           <div
             role="group"
             aria-label="Proxy mode"

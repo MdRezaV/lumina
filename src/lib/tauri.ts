@@ -9,6 +9,7 @@ import type {
   Profile,
   RouteRule,
   TrafficStats,
+  WarpConfig,
 } from "../types/lumina";
 
 export const api = {
@@ -42,6 +43,7 @@ export const api = {
   downloadCore: () => invoke<CoreInfo>("download_core"),
   exportActiveSingboxConfig: () =>
     invoke<string>("export_active_singbox_config"),
+  registerWarpAccount: () => invoke<WarpConfig>("register_warp_account"),
 };
 
 export function onStatusEvent(

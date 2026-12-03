@@ -80,6 +80,21 @@ export interface RouteRule {
   note?: string | null;
 }
 
+export type ChainStatus = "none" | "extraSecurity" | "unblocker";
+export type ChainMode = "warp" | "profile";
+
+export interface WarpConfig {
+  privateKey: string;
+  publicKey: string;
+  peerPublicKey: string;
+  addressV4: string;
+  addressV6: string;
+  endpointHost: string;
+  endpointPort: number;
+  reserved: number[];
+  mtu: number;
+}
+
 export interface AppSettings {
   theme: ThemeMode;
   proxyMode: ProxyMode;
@@ -98,6 +113,12 @@ export interface AppSettings {
   autoConnect: boolean;
   minimizeToTray: boolean;
   customCorePath?: string | null;
+  chainStatus: ChainStatus;
+  extraSecurityMode: ChainMode;
+  extraSecurityProfileId?: string | null;
+  unblockerMode: ChainMode;
+  unblockerProfileId?: string | null;
+  warpConfig?: WarpConfig | null;
 }
 
 export type ConnectionStatus =
@@ -153,6 +174,7 @@ export type NavTab =
   | "home"
   | "proxies"
   | "profiles"
+  | "chain"
   | "routing"
   | "logs"
   | "settings";
