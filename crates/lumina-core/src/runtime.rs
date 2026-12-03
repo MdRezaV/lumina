@@ -15,12 +15,13 @@ use crate::core_manager::{
     push_log, start_core, stop_core, switch_active_proxy, CoreState, EventSender, SharedCore,
 };
 use crate::latency::{
-    get_clash_group_now, test_all_nodes, test_speed_via_http_proxy, test_upload_via_http_proxy,
+    classify_error, get_clash_group_now, test_all_nodes, test_speed_via_http_proxy,
+    test_upload_via_http_proxy,
 };
 use crate::models::{
-    AppSettings, BootstrapState, ConnectionStatus, CoreInfo, LogLevel, LuminaEvent,
-    PersistedState, Profile, ProxyMode, ProxyNode, RouteRule, ServiceStatus, SpeedTestDirection,
-    SpeedTestProgress, SubscriptionInfo, WarpConfig,
+    AppSettings, BootstrapState, ConnectionStatus, CoreInfo, LatencyTestResult, LogLevel,
+    LuminaEvent, PersistedState, Profile, ProxyMode, ProxyNode, RouteRule, ServiceStatus,
+    SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
 };
 use crate::parser::{
     decode_profile_title, detect_country_code, parse_content, parse_subscription_userinfo,
@@ -383,7 +384,7 @@ impl LuminaRuntime {
         &self,
         profile_id: String,
         node_id: String,
-    ) -> Result<Option<u32>, String> {
+    ) -> Result<LatencyTestResult, String> {
         let (node, clash_port) = {
             let profiles = self.profiles.lock().await;
             let profile = profiles
@@ -405,23 +406,40 @@ impl LuminaRuntime {
             (node, port)
         };
 
+        let node_name = node.name.clone();
         let result = test_all_nodes(&[node], clash_port, 3500).await;
-        let latency = result.get(&node_id).copied().flatten();
+        let res = result.get(&node_id).cloned().unwrap_or(LatencyTestResult {
+            latency_ms: None,
+            error: Some("No test result".to_string()),
+        });
 
         let mut profiles = self.profiles.lock().await;
         if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
             if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node_id) {
-                n.latency_ms = latency;
+                n.latency_ms = res.latency_ms;
+                n.last_error = res.error.clone();
             }
             let _ = self.storage.save_profiles(&profiles);
         }
-        Ok(latency)
+
+        if let Some(ref err) = res.error {
+            let mut guard = self.core.lock().await;
+            push_log(
+                &mut guard,
+                Some(&self.events),
+                LogLevel::Warn,
+                "test",
+                format!("Ping failed for {node_name}: {err}"),
+            );
+        }
+
+        Ok(res)
     }
 
     pub async fn test_all_latencies(
         &self,
         profile_id: String,
-    ) -> Result<HashMap<String, Option<u32>>, String> {
+    ) -> Result<HashMap<String, LatencyTestResult>, String> {
         let (nodes, clash_port) = {
             let profiles = self.profiles.lock().await;
             let profile = profiles
@@ -439,15 +457,37 @@ impl LuminaRuntime {
 
         let results = test_all_nodes(&nodes, clash_port, 3500).await;
 
+        let mut fail_count = 0usize;
+        let mut first_error: Option<String> = None;
         let mut profiles = self.profiles.lock().await;
         if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
             for n in &mut profile.nodes {
-                if let Some(lat) = results.get(&n.id) {
-                    n.latency_ms = *lat;
+                if let Some(res) = results.get(&n.id) {
+                    n.latency_ms = res.latency_ms;
+                    n.last_error = res.error.clone();
+                    if let Some(ref err) = res.error {
+                        fail_count += 1;
+                        if first_error.is_none() {
+                            first_error = Some(format!("{}: {}", n.name, err));
+                        }
+                    }
                 }
             }
             let _ = self.storage.save_profiles(&profiles);
         }
+
+        if fail_count > 0 {
+            let mut guard = self.core.lock().await;
+            let sample = first_error.unwrap_or_default();
+            push_log(
+                &mut guard,
+                Some(&self.events),
+                LogLevel::Warn,
+                "test",
+                format!("Latency test: {fail_count} server(s) failed ({sample})"),
+            );
+        }
+
         Ok(results)
     }
 
@@ -455,7 +495,7 @@ impl LuminaRuntime {
         &self,
         profile_id: String,
         node_id: String,
-    ) -> Result<(Option<f64>, Option<f64>), String> {
+    ) -> Result<SpeedTestNodeResult, String> {
         let (clash_port, http_port, prev_tag, direction, size_bytes) = {
             let guard = self.core.lock().await;
             if guard.connection.status != ConnectionStatus::Connected {
@@ -484,20 +524,63 @@ impl LuminaRuntime {
         } else {
             format!("node-{node_id}")
         };
-        let _ = switch_active_proxy(clash_port, &target_tag).await;
 
+        if let Err(raw) = switch_active_proxy(clash_port, &target_tag).await {
+            let err = classify_error(&raw);
+            if node_id != "auto" {
+                let mut profiles = self.profiles.lock().await;
+                if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+                    if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node_id) {
+                        n.last_error = Some(err.clone());
+                    }
+                    let _ = self.storage.save_profiles(&profiles);
+                }
+            }
+            let mut guard = self.core.lock().await;
+            push_log(
+                &mut guard,
+                Some(&self.events),
+                LogLevel::Warn,
+                "test",
+                format!("Speed test failed for {target_tag}: {err}"),
+            );
+            return Ok(SpeedTestNodeResult {
+                download_mbps: None,
+                upload_mbps: None,
+                error: Some(err),
+            });
+        }
+
+        let mut errors: Vec<String> = Vec::new();
         let down = if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
-            test_speed_via_http_proxy(http_port, size_bytes).await
+            match test_speed_via_http_proxy(http_port, size_bytes).await {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    errors.push(e);
+                    None
+                }
+            }
         } else {
             None
         };
         let up = if matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both) {
-            test_upload_via_http_proxy(http_port, size_bytes).await
+            match test_upload_via_http_proxy(http_port, size_bytes).await {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    errors.push(e);
+                    None
+                }
+            }
         } else {
             None
         };
 
         let _ = switch_active_proxy(clash_port, &prev_tag).await;
+        let combined_error = if errors.is_empty() {
+            None
+        } else {
+            Some(errors.join("; "))
+        };
 
         if node_id != "auto" {
             let mut profiles = self.profiles.lock().await;
@@ -509,11 +592,32 @@ impl LuminaRuntime {
                     if up.is_some() {
                         n.upload_mbps = up;
                     }
+                    if combined_error.is_some() {
+                        n.last_error = combined_error.clone();
+                    } else if down.is_some() || up.is_some() {
+                        n.last_error = None;
+                    }
                 }
                 let _ = self.storage.save_profiles(&profiles);
             }
         }
-        Ok((down, up))
+
+        if let Some(ref err) = combined_error {
+            let mut guard = self.core.lock().await;
+            push_log(
+                &mut guard,
+                Some(&self.events),
+                LogLevel::Warn,
+                "test",
+                format!("Speed test failed for {target_tag}: {err}"),
+            );
+        }
+
+        Ok(SpeedTestNodeResult {
+            download_mbps: down,
+            upload_mbps: up,
+            error: combined_error,
+        })
     }
 
     pub async fn start_speed_test(
@@ -580,6 +684,7 @@ impl LuminaRuntime {
                 last_node_id: None,
                 download_mbps: None,
                 upload_mbps: None,
+                last_error: None,
             }));
 
             let mut completed = 0usize;
@@ -596,26 +701,38 @@ impl LuminaRuntime {
                 }
 
                 let tag = format!("node-{nid}");
-                let _ = switch_active_proxy(clash_port, &tag).await;
+                let mut down = None;
+                let mut up = None;
+                let mut node_error: Option<String> = None;
 
-                let down = if matches!(
-                    direction,
-                    SpeedTestDirection::Download | SpeedTestDirection::Both
-                ) {
-                    test_speed_via_http_proxy(http_port, size_bytes).await
+                if let Err(raw) = switch_active_proxy(clash_port, &tag).await {
+                    node_error = Some(classify_error(&raw));
                 } else {
-                    None
-                };
-
-                let up = if !cancel_flag.load(Ordering::SeqCst)
-                    && matches!(
+                    let mut errs: Vec<String> = Vec::new();
+                    if matches!(
                         direction,
-                        SpeedTestDirection::Upload | SpeedTestDirection::Both
+                        SpeedTestDirection::Download | SpeedTestDirection::Both
                     ) {
-                    test_upload_via_http_proxy(http_port, size_bytes).await
-                } else {
-                    None
-                };
+                        match test_speed_via_http_proxy(http_port, size_bytes).await {
+                            Ok(v) => down = Some(v),
+                            Err(e) => errs.push(e),
+                        }
+                    }
+                    if !cancel_flag.load(Ordering::SeqCst)
+                        && matches!(
+                            direction,
+                            SpeedTestDirection::Upload | SpeedTestDirection::Both
+                        )
+                    {
+                        match test_upload_via_http_proxy(http_port, size_bytes).await {
+                            Ok(v) => up = Some(v),
+                            Err(e) => errs.push(e),
+                        }
+                    }
+                    if !errs.is_empty() {
+                        node_error = Some(errs.join("; "));
+                    }
+                }
 
                 {
                     let mut profiles = profiles_arc.lock().await;
@@ -627,9 +744,25 @@ impl LuminaRuntime {
                             if up.is_some() {
                                 n.upload_mbps = up;
                             }
+                            if node_error.is_some() {
+                                n.last_error = node_error.clone();
+                            } else if down.is_some() || up.is_some() {
+                                n.last_error = None;
+                            }
                         }
                         let _ = storage_arc.save_profiles(&profiles);
                     }
+                }
+
+                if let Some(ref err) = node_error {
+                    let mut g = core_arc.lock().await;
+                    push_log(
+                        &mut g,
+                        Some(&events_tx),
+                        LogLevel::Warn,
+                        "test",
+                        format!("Speed test failed for {tag}: {err}"),
+                    );
                 }
 
                 completed += 1;
@@ -643,6 +776,7 @@ impl LuminaRuntime {
                     last_node_id: Some(nid.clone()),
                     download_mbps: down,
                     upload_mbps: up,
+                    last_error: node_error,
                 }));
             }
 
@@ -657,6 +791,7 @@ impl LuminaRuntime {
                 last_node_id: None,
                 download_mbps: None,
                 upload_mbps: None,
+                last_error: None,
             }));
         });
 

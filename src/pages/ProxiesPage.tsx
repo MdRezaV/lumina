@@ -245,6 +245,16 @@ export function ProxiesPage() {
           <div className=" text-xs text-[var(--text-muted)] truncate tabular-nums">
             {node.server}:{node.port}
           </div>
+          {node.lastError && (
+            <div
+              title={node.lastError}
+              className="text-[11px] font-medium text-[var(--negative)] truncate"
+            >
+              {node.lastError.startsWith("NOT Secure")
+                ? "NOT Secure"
+                : node.lastError}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-between gap-2">
@@ -292,6 +302,8 @@ export function ProxiesPage() {
                 setTestingId(node.id);
                 try {
                   await testNodeLatency(activeProfile.id, node.id);
+                } catch (err) {
+                  showToast(String(err), "error");
                 } finally {
                   setTestingId(null);
                 }

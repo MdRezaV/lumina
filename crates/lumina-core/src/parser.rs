@@ -141,6 +141,7 @@ fn parse_vless(line: &str) -> Option<ProxyNode> {
         latency_ms: None,
         speed_mbps: None,
         upload_mbps: None,
+        last_error: None,
         country_code: None,
     })
 }
@@ -255,6 +256,7 @@ fn parse_vmess(line: &str) -> Option<ProxyNode> {
         latency_ms: None,
         speed_mbps: None,
         upload_mbps: None,
+        last_error: None,
         country_code: None,
     })
 }
@@ -319,6 +321,7 @@ fn parse_trojan(line: &str) -> Option<ProxyNode> {
         latency_ms: None,
         speed_mbps: None,
         upload_mbps: None,
+        last_error: None,
         country_code: None,
     })
 }
@@ -391,6 +394,7 @@ fn parse_shadowsocks(line: &str) -> Option<ProxyNode> {
         latency_ms: None,
         speed_mbps: None,
         upload_mbps: None,
+        last_error: None,
         country_code: None,
     })
 }
@@ -441,6 +445,7 @@ fn parse_hysteria2(line: &str) -> Option<ProxyNode> {
         latency_ms: None,
         speed_mbps: None,
         upload_mbps: None,
+        last_error: None,
         country_code: None,
     })
 }
@@ -496,6 +501,7 @@ fn parse_tuic(line: &str) -> Option<ProxyNode> {
         latency_ms: None,
         speed_mbps: None,
         upload_mbps: None,
+        last_error: None,
         country_code: None,
     })
 }
@@ -806,6 +812,7 @@ fn parse_singbox_outbound(obj: &Value) -> Option<ProxyNode> {
         latency_ms: None,
         speed_mbps: None,
         upload_mbps: None,
+        last_error: None,
         country_code,
     })
 }

@@ -632,6 +632,7 @@ mod tests {
                     latency_ms: None,
                     speed_mbps: None,
                     upload_mbps: None,
+                    last_error: None,
                     country_code: Some("DE".into()),
                 },
                 ProxyNode {
@@ -660,6 +661,7 @@ mod tests {
                     latency_ms: None,
                     speed_mbps: None,
                     upload_mbps: None,
+                    last_error: None,
                     country_code: Some("NL".into()),
                 },
             ],

@@ -7,7 +7,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::config_gen::node_tag;
-use crate::models::ProxyNode;
+use crate::models::{LatencyTestResult, ProxyNode};
 
 #[derive(Deserialize)]
 struct ClashDelayResponse {
@@ -15,34 +15,116 @@ struct ClashDelayResponse {
 }
 
 #[derive(Deserialize)]
+struct ClashErrorResponse {
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct ClashGroupResponse {
     now: Option<String>,
 }
 
-pub async fn test_node_tcp(server: &str, port: u16, timeout_ms: u64) -> Option<u32> {
-    let addr = format!("{server}:{port}");
-    let start = Instant::now();
-    match timeout(Duration::from_millis(timeout_ms), TcpStream::connect(&addr)).await {
-        Ok(Ok(_stream)) => Some(start.elapsed().as_millis().max(1) as u32),
-        _ => None,
+/// Convert raw sing-box / TLS / network error messages into concise user-facing diagnostics.
+pub fn classify_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("x509")
+        || lower.contains("certificate")
+        || lower.contains("unknown authority")
+        || lower.contains("bad certificate")
+        || lower.contains("tls:")
+        || lower.contains("handshake failure")
+        || lower.contains("insecure")
+        || lower.contains("verify")
+    {
+        return "NOT Secure (TLS cert error — enable Allow Insecure in Settings)".to_string();
+    }
+    if lower.contains("timeout") || lower.contains("timed out") || lower.contains("deadline exceeded") {
+        return "Timeout".to_string();
+    }
+    if lower.contains("connection refused") || lower.contains("refused") {
+        return "Connection refused".to_string();
+    }
+    if lower.contains("no such host")
+        || lower.contains("dns")
+        || lower.contains("lookup")
+        || lower.contains("name or service not known")
+        || lower.contains("failed to lookup")
+    {
+        return "DNS error".to_string();
+    }
+    if lower.contains("reset by peer")
+        || lower.contains("eof")
+        || lower.contains("broken pipe")
+        || lower.contains("connection closed")
+    {
+        return "Connection reset".to_string();
+    }
+    if lower.contains("not found") || lower.contains("404") {
+        return "Node not in active config (reconnect to apply)".to_string();
+    }
+
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return "Unknown error".to_string();
+    }
+    if collapsed.chars().count() > 120 {
+        let truncated: String = collapsed.chars().take(117).collect();
+        format!("{truncated}...")
+    } else {
+        collapsed
     }
 }
 
-pub async fn test_node_clash_api(clash_port: u16, tag: &str, timeout_ms: u64) -> Option<u32> {
+pub async fn test_node_tcp(server: &str, port: u16, timeout_ms: u64) -> Result<u32, String> {
+    let addr = format!("{server}:{port}");
+    let start = Instant::now();
+    match timeout(Duration::from_millis(timeout_ms), TcpStream::connect(&addr)).await {
+        Ok(Ok(_stream)) => Ok(start.elapsed().as_millis().max(1) as u32),
+        Ok(Err(e)) => Err(classify_error(&e.to_string())),
+        Err(_) => Err("Timeout".to_string()),
+    }
+}
+
+pub async fn test_node_clash_api(
+    clash_port: u16,
+    tag: &str,
+    timeout_ms: u64,
+) -> Result<u32, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(timeout_ms + 500))
         .build()
-        .ok()?;
+        .map_err(|e| classify_error(&e.to_string()))?;
     let encoded_tag = url::form_urlencoded::byte_serialize(tag.as_bytes()).collect::<String>();
     let url = format!(
         "http://127.0.0.1:{clash_port}/proxies/{encoded_tag}/delay?timeout={timeout_ms}&url=http://www.gstatic.com/generate_204"
     );
-    let resp = client.get(url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| classify_error(&e.to_string()))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        let msg = serde_json::from_str::<ClashErrorResponse>(&text)
+            .ok()
+            .and_then(|e| e.message)
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| {
+                if text.trim().is_empty() {
+                    format!("HTTP {status}")
+                } else {
+                    text
+                }
+            });
+        return Err(classify_error(&msg));
     }
-    let body: ClashDelayResponse = resp.json().await.ok()?;
+    let body: ClashDelayResponse = resp
+        .json()
+        .await
+        .map_err(|e| classify_error(&e.to_string()))?;
     body.delay
+        .ok_or_else(|| "No latency returned by core".to_string())
 }
 
 pub async fn get_clash_group_now(clash_port: u16, group: &str) -> Option<String> {
@@ -60,37 +142,52 @@ pub async fn get_clash_group_now(clash_port: u16, group: &str) -> Option<String>
     body.now
 }
 
-pub async fn test_speed_via_http_proxy(http_port: u16, download_bytes: usize) -> Option<f64> {
+pub async fn test_speed_via_http_proxy(
+    http_port: u16,
+    download_bytes: usize,
+) -> Result<f64, String> {
     let timeout_secs = (15 + (download_bytes / 1_000_000) * 2).clamp(15, 120) as u64;
-    let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{http_port}")).ok()?;
+    let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{http_port}"))
+        .map_err(|e| classify_error(&e.to_string()))?;
     let client = reqwest::Client::builder()
         .proxy(proxy)
         .timeout(Duration::from_secs(timeout_secs))
         .build()
-        .ok()?;
+        .map_err(|e| classify_error(&e.to_string()))?;
     let url = format!("https://speed.cloudflare.com/__down?bytes={download_bytes}");
     let start = Instant::now();
-    let resp = client.get(url).send().await.ok()?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| classify_error(&e.to_string()))?;
     if !resp.status().is_success() {
-        return None;
+        return Err(format!("Speed test server returned HTTP {}", resp.status()));
     }
-    let bytes = resp.bytes().await.ok()?;
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| classify_error(&e.to_string()))?;
     let secs = start.elapsed().as_secs_f64();
     if secs <= 0.0 || bytes.is_empty() {
-        return None;
+        return Err("Empty speed test response".to_string());
     }
     let mbps = (bytes.len() as f64 * 8.0) / secs / 1_000_000.0;
-    Some((mbps * 100.0).round() / 100.0)
+    Ok((mbps * 100.0).round() / 100.0)
 }
 
-pub async fn test_upload_via_http_proxy(http_port: u16, upload_bytes: usize) -> Option<f64> {
+pub async fn test_upload_via_http_proxy(
+    http_port: u16,
+    upload_bytes: usize,
+) -> Result<f64, String> {
     let timeout_secs = (15 + (upload_bytes / 1_000_000) * 2).clamp(15, 120) as u64;
-    let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{http_port}")).ok()?;
+    let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{http_port}"))
+        .map_err(|e| classify_error(&e.to_string()))?;
     let client = reqwest::Client::builder()
         .proxy(proxy)
         .timeout(Duration::from_secs(timeout_secs))
         .build()
-        .ok()?;
+        .map_err(|e| classify_error(&e.to_string()))?;
     let payload = vec![0u8; upload_bytes];
     let start = Instant::now();
     let resp = client
@@ -98,43 +195,74 @@ pub async fn test_upload_via_http_proxy(http_port: u16, upload_bytes: usize) -> 
         .body(payload)
         .send()
         .await
-        .ok()?;
+        .map_err(|e| classify_error(&e.to_string()))?;
     if !resp.status().is_success() {
-        return None;
+        return Err(format!("Upload test server returned HTTP {}", resp.status()));
     }
     let secs = start.elapsed().as_secs_f64();
     if secs <= 0.0 {
-        return None;
+        return Err("Upload test elapsed time was zero".to_string());
     }
     let mbps = (upload_bytes as f64 * 8.0) / secs / 1_000_000.0;
-    Some((mbps * 100.0).round() / 100.0)
+    Ok((mbps * 100.0).round() / 100.0)
 }
 
 pub async fn test_all_nodes(
     nodes: &[ProxyNode],
     clash_port: Option<u16>,
     timeout_ms: u64,
-) -> HashMap<String, Option<u32>> {
+) -> HashMap<String, LatencyTestResult> {
     let mut results = HashMap::new();
     let mut set = JoinSet::new();
 
     for node in nodes.iter().cloned() {
         set.spawn(async move {
-            let latency = if let Some(port) = clash_port {
+            let res = if let Some(port) = clash_port {
                 let tag = node_tag(&node);
                 test_node_clash_api(port, &tag, timeout_ms).await
             } else {
                 test_node_tcp(&node.server, node.port, timeout_ms).await
             };
-            (node.id, latency)
+            let dto = match res {
+                Ok(ms) => LatencyTestResult {
+                    latency_ms: Some(ms),
+                    error: None,
+                },
+                Err(err) => LatencyTestResult {
+                    latency_ms: None,
+                    error: Some(err),
+                },
+            };
+            (node.id, dto)
         });
     }
 
     while let Some(res) = set.join_next().await {
-        if let Ok((id, latency)) = res {
-            results.insert(id, latency);
+        if let Ok((id, dto)) = res {
+            results.insert(id, dto);
         }
     }
 
     results
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_error;
+
+    #[test]
+    fn classifies_tls_errors_as_not_secure() {
+        assert_eq!(
+            classify_error("tls: failed to verify certificate: x509: certificate signed by unknown authority"),
+            "NOT Secure (TLS cert error — enable Allow Insecure in Settings)"
+        );
+    }
+
+    #[test]
+    fn classifies_timeout_refused_dns_and_generic() {
+        assert_eq!(classify_error("context deadline exceeded (Client.Timeout)"), "Timeout");
+        assert_eq!(classify_error("dial tcp 1.2.3.4:443: connect: connection refused"), "Connection refused");
+        assert_eq!(classify_error("lookup bad.host.invalid: no such host"), "DNS error");
+        assert_eq!(classify_error("  some   unexpected   error  "), "some unexpected error");
+    }
 }

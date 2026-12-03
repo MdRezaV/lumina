@@ -56,6 +56,8 @@ pub struct ProxyNode {
     #[serde(default)]
     pub upload_mbps: Option<f64>,
     #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
     pub country_code: Option<String>,
 }
 
@@ -235,6 +237,23 @@ pub struct SpeedTestProgress {
     pub last_node_id: Option<String>,
     pub download_mbps: Option<f64>,
     pub upload_mbps: Option<f64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LatencyTestResult {
+    pub latency_ms: Option<u32>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedTestNodeResult {
+    pub download_mbps: Option<f64>,
+    pub upload_mbps: Option<f64>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

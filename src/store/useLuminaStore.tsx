@@ -23,6 +23,7 @@ import type {
   AuthStatus,
   ConnectionSnapshot,
   CoreInfo,
+  LatencyTestResult,
   LogEntry,
   NavTab,
   Profile,
@@ -30,6 +31,7 @@ import type {
   RouteRule,
   ServiceStatus,
   SpeedTestDirection,
+  SpeedTestNodeResult,
   SpeedTestProgress,
   ThemeMode,
   TrafficStats,
@@ -104,12 +106,12 @@ interface LuminaContextValue {
   deleteProfile: (profileId: string) => Promise<void>;
   setActiveProfile: (profileId: string) => Promise<void>;
   selectProxyNode: (profileId: string, nodeId: string) => Promise<void>;
-  testNodeLatency: (profileId: string, nodeId: string) => Promise<number | null>;
+  testNodeLatency: (profileId: string, nodeId: string) => Promise<LatencyTestResult>;
   testAllLatencies: (profileId: string) => Promise<void>;
   testNodeSpeed: (
     profileId: string,
     nodeId: string
-  ) => Promise<[number | null, number | null]>;
+  ) => Promise<SpeedTestNodeResult>;
   startSpeedTest: (
     profileId: string,
     nodeIds: string[],
@@ -415,6 +417,12 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
                               prog.uploadMbps !== null
                                 ? prog.uploadMbps
                                 : n.uploadMbps,
+                            lastError:
+                              prog.lastError !== undefined
+                                ? prog.lastError
+                                : prog.downloadMbps != null || prog.uploadMbps != null
+                                  ? null
+                                  : n.lastError,
                           }
                         : n
                     ),
@@ -576,23 +584,44 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   );
 
   const testNodeLatency = useCallback(
-    async (profileId: string, nodeId: string) => {
-      const ms = await api.testNodeLatency(profileId, nodeId);
-      setProfiles((prev) =>
-        prev.map((p) =>
-          p.id === profileId
-            ? {
-                ...p,
-                nodes: p.nodes.map((n) =>
-                  n.id === nodeId ? { ...n, latencyMs: ms } : n
-                ),
-              }
-            : p
-        )
-      );
-      return ms;
+    async (profileId: string, nodeId: string): Promise<LatencyTestResult> => {
+      try {
+        const res = await api.testNodeLatency(profileId, nodeId);
+        let nodeName = "";
+        setProfiles((prev) =>
+          prev.map((p) =>
+            p.id === profileId
+              ? {
+                  ...p,
+                  nodes: p.nodes.map((n) => {
+                    if (n.id === nodeId) {
+                      nodeName = n.name;
+                      return {
+                        ...n,
+                        latencyMs: res.latencyMs ?? null,
+                        lastError: res.error ?? null,
+                      };
+                    }
+                    return n;
+                  }),
+                }
+              : p
+          )
+        );
+        if (res.error) {
+          showToast(
+            nodeName ? `${nodeName}: ${res.error}` : res.error,
+            "error"
+          );
+        }
+        return res;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showToast(msg, "error");
+        return { latencyMs: null, error: msg };
+      }
     },
-    []
+    [showToast]
   );
 
   const testAllLatencies = useCallback(
@@ -601,19 +630,55 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       setPingingAll(true);
       try {
         const results = await api.testAllLatencies(profileId);
+        let okCount = 0;
+        let failCount = 0;
+        let firstError: string | null = null;
+
+        for (const res of Object.values(results)) {
+          if (res.latencyMs !== null && res.latencyMs !== undefined) {
+            okCount += 1;
+          } else {
+            failCount += 1;
+            if (!firstError && res.error) {
+              firstError = res.error;
+            }
+          }
+        }
+
         setProfiles((prev) =>
           prev.map((p) =>
             p.id === profileId
               ? {
                   ...p,
                   nodes: p.nodes.map((n) =>
-                    n.id in results ? { ...n, latencyMs: results[n.id] } : n
+                    n.id in results
+                      ? {
+                          ...n,
+                          latencyMs: results[n.id].latencyMs ?? null,
+                          lastError: results[n.id].error ?? null,
+                        }
+                      : n
                   ),
                 }
               : p
           )
         );
-        showToast("Latency test complete", "success");
+
+        if (failCount === 0) {
+          showToast(`Latency test complete (${okCount} ok)`, "success");
+        } else if (okCount === 0) {
+          showToast(
+            `All ${failCount} servers failed: ${firstError ?? "Unknown error"}`,
+            "error"
+          );
+        } else {
+          showToast(
+            `Latency test: ${okCount} ok, ${failCount} failed (${firstError ?? "check Logs"})`,
+            "info"
+          );
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
       } finally {
         setPingingAll(false);
       }
@@ -622,31 +687,55 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   );
 
   const testNodeSpeed = useCallback(
-    async (profileId: string, nodeId: string) => {
-      const [down, up] = await api.testNodeSpeed(profileId, nodeId);
-      if (nodeId !== "auto") {
-        setProfiles((prev) =>
-          prev.map((p) =>
-            p.id === profileId
-              ? {
-                  ...p,
-                  nodes: p.nodes.map((n) =>
-                    n.id === nodeId
-                      ? {
-                          ...n,
-                          speedMbps: down !== null ? down : n.speedMbps,
-                          uploadMbps: up !== null ? up : n.uploadMbps,
-                        }
-                      : n
-                  ),
-                }
-              : p
-          )
-        );
+    async (profileId: string, nodeId: string): Promise<SpeedTestNodeResult> => {
+      try {
+        const res = await api.testNodeSpeed(profileId, nodeId);
+        if (nodeId !== "auto") {
+          setProfiles((prev) =>
+            prev.map((p) =>
+              p.id === profileId
+                ? {
+                    ...p,
+                    nodes: p.nodes.map((n) =>
+                      n.id === nodeId
+                        ? {
+                            ...n,
+                            speedMbps:
+                              res.downloadMbps !== undefined &&
+                              res.downloadMbps !== null
+                                ? res.downloadMbps
+                                : n.speedMbps,
+                            uploadMbps:
+                              res.uploadMbps !== undefined &&
+                              res.uploadMbps !== null
+                                ? res.uploadMbps
+                                : n.uploadMbps,
+                            lastError:
+                              res.error !== undefined
+                                ? res.error
+                                : res.downloadMbps != null ||
+                                    res.uploadMbps != null
+                                  ? null
+                                  : n.lastError,
+                          }
+                        : n
+                    ),
+                  }
+                : p
+            )
+          );
+        }
+        if (res.error) {
+          showToast(res.error, "error");
+        }
+        return res;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showToast(msg, "error");
+        return { downloadMbps: null, uploadMbps: null, error: msg };
       }
-      return [down, up] as [number | null, number | null];
     },
-    []
+    [showToast]
   );
 
   const startSpeedTest = useCallback(
@@ -663,9 +752,14 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         speedTestSizeMb: sizeMb,
         speedTestLimit: limit,
       }));
-      await api.startSpeedTest(profileId, nodeIds, direction, sizeMb, limit);
+      try {
+        await api.startSpeedTest(profileId, nodeIds, direction, sizeMb, limit);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+        throw err;
+      }
     },
-    []
+    [showToast]
   );
 
   const cancelSpeedTest = useCallback(async () => {

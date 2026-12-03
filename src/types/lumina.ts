@@ -42,6 +42,7 @@ export interface ProxyNode {
   latencyMs?: number | null;
   speedMbps?: number | null;
   uploadMbps?: number | null;
+  lastError?: string | null;
   countryCode?: string | null;
 }
 
@@ -96,6 +97,18 @@ export interface SpeedTestProgress {
   lastNodeId?: string | null;
   downloadMbps?: number | null;
   uploadMbps?: number | null;
+  lastError?: string | null;
+}
+
+export interface LatencyTestResult {
+  latencyMs?: number | null;
+  error?: string | null;
+}
+
+export interface SpeedTestNodeResult {
+  downloadMbps?: number | null;
+  uploadMbps?: number | null;
+  error?: string | null;
 }
 
 export interface WarpConfig {

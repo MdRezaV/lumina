@@ -4,11 +4,13 @@ import type {
   BootstrapState,
   ConnectionSnapshot,
   CoreInfo,
+  LatencyTestResult,
   LogEntry,
   Profile,
   RouteRule,
   ServiceStatus,
   SpeedTestDirection,
+  SpeedTestNodeResult,
   SpeedTestProgress,
   TrafficStats,
   WarpConfig,
@@ -239,13 +241,13 @@ export const api = {
   selectProxyNode: (profileId: string, nodeId: string) =>
     callCommand<void>("select_proxy_node", { profileId, nodeId }),
   testNodeLatency: (profileId: string, nodeId: string) =>
-    callCommand<number | null>("test_node_latency", { profileId, nodeId }),
+    callCommand<LatencyTestResult>("test_node_latency", { profileId, nodeId }),
   testAllLatencies: (profileId: string) =>
-    callCommand<Record<string, number | null>>("test_all_latencies", {
+    callCommand<Record<string, LatencyTestResult>>("test_all_latencies", {
       profileId,
     }),
   testNodeSpeed: (profileId: string, nodeId: string) =>
-    callCommand<[number | null, number | null]>("test_node_speed", {
+    callCommand<SpeedTestNodeResult>("test_node_speed", {
       profileId,
       nodeId,
     }),

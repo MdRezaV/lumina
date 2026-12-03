@@ -293,6 +293,14 @@ export function HomePage() {
               )}
             </div>
           )}
+          {!connection.error && activeNode?.lastError && (
+            <div
+              title={activeNode.lastError}
+              className="max-w-full px-3 text-xs text-[var(--negative)] truncate text-center"
+            >
+              {activeNode.lastError}
+            </div>
+          )}
         </div>
 
         {/* Bottom: Chain Protection, Proxy Mode & Local Endpoints */}
