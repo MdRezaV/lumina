@@ -72,7 +72,7 @@ export function ChainPage() {
           type="button"
           onClick={handleRegisterWarp}
           disabled={registering}
-          className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium disabled:opacity-50 cursor-pointer"
+          className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer"
         >
           {registering ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
@@ -187,10 +187,10 @@ export function ChainPage() {
   return (
     <div className="h-full flex flex-col p-6 gap-5 overflow-y-auto">
       <div>
-        <h1 className="text-lg font-medium text-[var(--text-primary)]">
+        <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
           Connection chain
         </h1>
-        <p className="text-xs text-[var(--text-secondary)]">
+        <p className="text-sm text-[var(--text-secondary)] mt-0.5">
           Route traffic through an extra hop for privacy or censorship unblocking
         </p>
       </div>
@@ -235,7 +235,7 @@ export function ChainPage() {
                   Proxy unblocker
                 </span>
               </div>
-              <p className="text-xs text-[var(--text-secondary)]">
+              <p className="text-sm text-[var(--text-secondary)] mt-0.5">
                 Connects through WARP or another profile first to reach a blocked main server
               </p>
             </div>
@@ -312,7 +312,7 @@ export function ChainPage() {
                   Extra security
                 </span>
               </div>
-              <p className="text-xs text-[var(--text-secondary)]">
+              <p className="text-sm text-[var(--text-secondary)] mt-0.5">
                 Routes exit traffic through WARP or a second server so the exit IP is masked
               </p>
             </div>

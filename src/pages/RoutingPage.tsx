@@ -66,16 +66,16 @@ export function RoutingPage() {
   return (
     <div className="h-full flex flex-col p-6 gap-6 overflow-y-auto">
       <div>
-        <h1 className="text-lg font-medium text-[var(--text-primary)]">
+        <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
           Routing
         </h1>
-        <p className="text-xs text-[var(--text-secondary)]">
+        <p className="text-sm text-[var(--text-secondary)] mt-0.5">
           Regional bypass presets and custom domain or IP rules
         </p>
       </div>
 
       <section className="space-y-2.5">
-        <h2 className="text-xs font-medium text-[var(--text-secondary)]">
+        <h2 className="text-sm font-medium text-[var(--text-secondary)]">
           Region preset
         </h2>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -115,7 +115,7 @@ export function RoutingPage() {
       </section>
 
       <section className="space-y-3">
-        <h2 className="text-xs font-medium text-[var(--text-secondary)]">
+        <h2 className="text-sm font-medium text-[var(--text-secondary)]">
           Custom rules
         </h2>
 
@@ -144,7 +144,7 @@ export function RoutingPage() {
             value={value}
             onChange={(e) => setValue(e.target.value)}
             placeholder=".example.com or 10.0.0.0/8"
-            className="surface-input sm:col-span-4 h-9 px-3 rounded-lg text-xs placeholder:text-[var(--text-muted)]"
+            className="surface-input sm:col-span-4 h-10 px-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
           />
 
           <Select<RuleAction>
@@ -165,13 +165,13 @@ export function RoutingPage() {
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Note (optional)"
-            className="surface-input sm:col-span-2 h-9 px-3 rounded-lg text-xs placeholder:text-[var(--text-muted)]"
+            className="surface-input sm:col-span-2 h-10 px-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
           />
 
           <button
             type="submit"
             aria-label="Add rule"
-            className="btn-primary sm:col-span-1 h-9 flex items-center justify-center rounded-lg text-xs font-medium cursor-pointer"
+            className="btn-primary sm:col-span-1 h-10 flex items-center justify-center rounded-lg text-sm font-medium cursor-pointer"
           >
             <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
           </button>
@@ -186,7 +186,7 @@ export function RoutingPage() {
             rules.map((rule) => (
               <div
                 key={rule.id}
-                className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
+                className="flex items-center justify-between gap-3 px-4 py-3.5 text-sm"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <ToggleSwitch

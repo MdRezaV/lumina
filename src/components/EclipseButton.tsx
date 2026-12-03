@@ -57,7 +57,7 @@ export function EclipseButton({
         onClick={onClick}
         aria-label={statusText}
         aria-pressed={isConnected}
-        className="relative group w-40 h-40 rounded-full flex items-center justify-center cursor-pointer disabled:cursor-not-allowed transition-transform duration-150 active:scale-[0.98]"
+        className="relative group w-48 h-48 rounded-full flex items-center justify-center cursor-pointer disabled:cursor-not-allowed transition-transform duration-150 active:scale-[0.98]"
       >
         <svg
           viewBox="0 0 160 160"
@@ -95,7 +95,7 @@ export function EclipseButton({
 
         {/* Mechanical center disc */}
         <div
-          className={`relative z-10 w-28 h-28 rounded-full flex items-center justify-center border transition-colors duration-150 ${
+          className={`relative z-10 w-32 h-32 rounded-full flex items-center justify-center border transition-colors duration-150 ${
             isConnected
               ? "bg-[var(--positive-soft)] border-[var(--positive)]"
               : isError
@@ -106,7 +106,7 @@ export function EclipseButton({
           <Power
             aria-hidden="true"
             strokeWidth={1.5}
-            className={`w-7 h-7 transition-colors duration-150 ${
+            className={`w-8 h-8 transition-colors duration-150 ${
               isConnected
                 ? "text-[var(--positive)]"
                 : isTransitioning
@@ -121,7 +121,7 @@ export function EclipseButton({
 
       <div className="text-center space-y-1">
         <div
-          className={`text-sm font-medium ${
+          className={`text-base font-medium ${
             isConnected
               ? "text-[var(--positive)]"
               : isError
@@ -131,7 +131,7 @@ export function EclipseButton({
         >
           {statusText}
         </div>
-        <div className="text-xs text-[var(--text-muted)]">{subtitleText}</div>
+        <div className="text-sm text-[var(--text-muted)]">{subtitleText}</div>
       </div>
     </div>
   );

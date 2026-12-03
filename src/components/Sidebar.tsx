@@ -44,24 +44,21 @@ export function Sidebar() {
         : "Proxy";
 
   return (
-    <aside className="w-60 shrink-0 h-full flex flex-col justify-between border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-4">
+    <aside className="w-60 shrink-0 h-full flex flex-col justify-between border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
       <div>
-        <div className="flex items-center gap-2.5 px-3 pb-6">
-          <svg
-            viewBox="0 0 24 24"
-            className="w-5 h-5 shrink-0 text-[var(--text-primary)]"
-            fill="none"
+        <div className="flex h-14 items-center gap-2.5 border-b border-[var(--border-hairline)] px-4">
+          <span
+            className={`w-2 h-2 rounded-full ${
+              isConnected ? "bg-[var(--positive)]" : "bg-[var(--text-primary)]"
+            }`}
             aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="8" stroke="currentColor" strokeWidth="2" />
-            <circle cx="14" cy="10.5" r="5" fill="var(--bg-sidebar)" />
-          </svg>
-          <span className="text-base font-medium text-[var(--text-primary)]">
+          />
+          <span className="text-[15px] font-medium tracking-tight text-[var(--text-primary)]">
             Lumina
           </span>
         </div>
 
-        <nav className="space-y-1" aria-label="Main navigation">
+        <nav className="space-y-1 p-3" aria-label="Main navigation">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -71,14 +68,14 @@ export function Sidebar() {
                 type="button"
                 aria-current={active ? "page" : undefined}
                 onClick={() => setActiveTab(item.id)}
-                className={`w-full h-9 flex items-center gap-2.5 px-3 rounded-lg text-sm cursor-pointer ${
+                className={`w-full h-10 flex items-center gap-3 px-3.5 rounded-lg text-sm cursor-pointer ${
                   active
                     ? "surface-raised font-medium text-[var(--text-primary)]"
                     : "font-normal text-[var(--text-secondary)] interactive-hover hover:text-[var(--text-primary)]"
                 }`}
               >
                 <Icon
-                  className={`w-4 h-4 shrink-0 ${
+                  className={`w-[18px] h-[18px] shrink-0 ${
                     active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
                   }`}
                   strokeWidth={1.5}
@@ -92,68 +89,70 @@ export function Sidebar() {
       </div>
 
       {/* Circuit Telemetry */}
-      <div className="surface-card rounded-xl p-3 space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                isConnected
-                  ? "bg-[var(--positive)]"
-                  : isTransitioning
-                    ? "bg-[var(--warning)]"
-                    : connection.status === "error"
-                      ? "bg-[var(--negative)]"
-                      : "bg-[var(--text-muted)]"
-              }`}
-              aria-hidden="true"
-            />
-            <span className="text-xs font-medium text-[var(--text-secondary)] capitalize">
-              {connection.status}
+      <div className="p-3">
+        <div className="surface-card rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  isConnected
+                    ? "bg-[var(--positive)]"
+                    : isTransitioning
+                      ? "bg-[var(--warning)]"
+                      : connection.status === "error"
+                        ? "bg-[var(--negative)]"
+                        : "bg-[var(--text-muted)]"
+                }`}
+                aria-hidden="true"
+              />
+              <span className="text-[13px] font-medium text-[var(--text-secondary)] capitalize">
+                {connection.status}
+              </span>
+            </div>
+            <span className="text-[13px] text-[var(--text-muted)]">
+              {modeLabel}
             </span>
           </div>
-          <span className=" text-xs text-[var(--text-muted)]">
-            {modeLabel}
-          </span>
-        </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-1 text-xs text-[var(--text-muted)]">
-              <ArrowDown className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-              <span>Down</span>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-1 text-xs text-[var(--text-muted)]">
+                <ArrowDown className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                <span>Down</span>
+              </div>
+              <div className="text-[13px] font-medium tabular-nums text-[var(--text-primary)]">
+                {formatSpeed(stats.downSpeed)}
+              </div>
             </div>
-            <div className=" text-xs font-medium tabular-nums text-[var(--text-primary)]">
-              {formatSpeed(stats.downSpeed)}
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-1 text-xs text-[var(--text-muted)]">
+                <ArrowUp className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                <span>Up</span>
+              </div>
+              <div className="text-[13px] font-medium tabular-nums text-[var(--text-primary)]">
+                {formatSpeed(stats.upSpeed)}
+              </div>
             </div>
           </div>
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-1 text-xs text-[var(--text-muted)]">
-              <ArrowUp className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-              <span>Up</span>
-            </div>
-            <div className=" text-xs font-medium tabular-nums text-[var(--text-primary)]">
-              {formatSpeed(stats.upSpeed)}
-            </div>
+
+          <div className="pt-2.5 border-t border-[var(--border-hairline)] flex items-center justify-between text-[13px] text-[var(--text-muted)] tabular-nums">
+            <span>{formatBytes(stats.totalDown + stats.totalUp)}</span>
+            <span>{formatDuration(stats.uptimeSecs)}</span>
           </div>
-        </div>
 
-        <div className="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs text-[var(--text-muted)] tabular-nums">
-          <span>{formatBytes(stats.totalDown + stats.totalUp)}</span>
-          <span>{formatDuration(stats.uptimeSecs)}</span>
+          {speedTestProgress?.running && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("proxies")}
+              className="w-full pt-2.5 border-t border-[var(--border-hairline)] flex items-center justify-between text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <span>Speed test</span>
+              <span className="tabular-nums text-[var(--positive)]">
+                {speedTestProgress.completed}/{speedTestProgress.total}
+              </span>
+            </button>
+          )}
         </div>
-
-        {speedTestProgress?.running && (
-          <button
-            type="button"
-            onClick={() => setActiveTab("proxies")}
-            className="w-full pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-          >
-            <span>Speed test</span>
-            <span className=" tabular-nums text-[var(--positive)]">
-              {speedTestProgress.completed}/{speedTestProgress.total}
-            </span>
-          </button>
-        )}
       </div>
     </aside>
   );

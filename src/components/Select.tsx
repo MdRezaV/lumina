@@ -77,8 +77,8 @@ export function Select<T extends string>({
 
   const triggerClasses =
     variant === "ghost"
-      ? "h-8 px-2 rounded-lg text-sm font-medium text-[var(--text-primary)] interactive-hover inline-flex items-center gap-1.5 cursor-pointer"
-      : "surface-input w-full h-9 px-3 rounded-lg text-xs text-[var(--text-primary)] inline-flex items-center justify-between gap-2 cursor-pointer";
+      ? "h-9 px-2.5 rounded-lg text-[15px] font-medium text-[var(--text-primary)] interactive-hover inline-flex items-center gap-1.5 cursor-pointer"
+      : "surface-input w-full h-10 px-3.5 rounded-lg text-sm text-[var(--text-primary)] inline-flex items-center justify-between gap-2 cursor-pointer";
 
   return (
     <div ref={containerRef} className={`relative ${className}`}>
@@ -119,7 +119,7 @@ export function Select<T extends string>({
                   onChange(opt.value);
                   setOpen(false);
                 }}
-                className={`w-full h-8 px-2.5 rounded-lg text-xs flex items-center justify-between gap-3 cursor-pointer ${
+                className={`w-full h-9 px-3 rounded-lg text-sm flex items-center justify-between gap-3 cursor-pointer ${
                   isSelected
                     ? "bg-[var(--bg-raised)] text-[var(--text-primary)] font-medium"
                     : isFocused

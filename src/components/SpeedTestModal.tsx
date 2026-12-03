@@ -81,7 +81,7 @@ export function SpeedTestModal({
             />
             <h2
               id="speed-test-title"
-              className="text-base font-medium text-[var(--text-primary)]"
+              className="text-lg font-medium text-[var(--text-primary)]"
             >
               Speed test
             </h2>
@@ -99,7 +99,7 @@ export function SpeedTestModal({
         <div className="p-5 space-y-4">
           {/* Direction */}
           <div className="space-y-1.5">
-            <div className="text-xs font-medium text-[var(--text-secondary)]">
+            <div className="text-sm font-medium text-[var(--text-secondary)]">
               What to test
             </div>
             <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-hairline)]">
@@ -117,7 +117,7 @@ export function SpeedTestModal({
                     key={item.id}
                     type="button"
                     onClick={() => setDirection(item.id)}
-                    className={`h-8 flex items-center justify-center gap-1.5 rounded-lg text-xs cursor-pointer ${
+                    className={`h-9 flex items-center justify-center gap-1.5 rounded-lg text-sm cursor-pointer ${
                       active
                         ? "surface-raised font-medium text-[var(--text-primary)]"
                         : "text-[var(--text-secondary)] interactive-hover"
@@ -134,7 +134,7 @@ export function SpeedTestModal({
           {/* Size per server */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--text-secondary)]">
+              <span className="text-sm font-medium text-[var(--text-secondary)]">
                 Data per server
               </span>
               <span className="text-xs text-[var(--text-muted)]">
@@ -149,7 +149,7 @@ export function SpeedTestModal({
                     key={s}
                     type="button"
                     onClick={() => setSizeMb(s)}
-                    className={`h-8 rounded-lg text-xs tabular-nums cursor-pointer ${
+                    className={`h-9 rounded-lg text-sm tabular-nums cursor-pointer ${
                       active
                         ? "surface-raised font-medium text-[var(--text-primary)]"
                         : "text-[var(--text-secondary)] interactive-hover"
@@ -166,7 +166,7 @@ export function SpeedTestModal({
           {totalAvailable > 1 && (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[var(--text-secondary)]">
+                <span className="text-sm font-medium text-[var(--text-secondary)]">
                   Servers to test
                 </span>
                 <span className=" text-xs text-[var(--text-muted)] tabular-nums">
@@ -181,7 +181,7 @@ export function SpeedTestModal({
                       key={n}
                       type="button"
                       onClick={() => setLimit(n)}
-                      className={`flex-1 min-w-[44px] h-8 rounded-lg text-xs tabular-nums cursor-pointer ${
+                      className={`flex-1 min-w-[44px] h-9 rounded-lg text-sm tabular-nums cursor-pointer ${
                         active
                           ? "surface-raised font-medium text-[var(--text-primary)]"
                           : "text-[var(--text-secondary)] interactive-hover"
@@ -194,7 +194,7 @@ export function SpeedTestModal({
                 <button
                   type="button"
                   onClick={() => setLimit(0)}
-                  className={`flex-1 min-w-[64px] h-8 px-2 rounded-lg text-xs tabular-nums cursor-pointer ${
+                  className={`flex-1 min-w-[64px] h-9 px-2.5 rounded-lg text-sm tabular-nums cursor-pointer ${
                     effectiveLimit === 0
                       ? "surface-raised font-medium text-[var(--text-primary)]"
                       : "text-[var(--text-secondary)] interactive-hover"
@@ -208,7 +208,7 @@ export function SpeedTestModal({
 
           {/* Estimated data usage */}
           <div className="surface-raised rounded-xl px-4 py-3 flex items-center justify-between">
-            <span className="text-xs text-[var(--text-secondary)]">
+            <span className="text-sm text-[var(--text-secondary)]">
               Estimated data
             </span>
             <span
@@ -225,7 +225,7 @@ export function SpeedTestModal({
             <button
               type="button"
               onClick={onClose}
-              className="h-9 px-4 rounded-lg text-xs font-medium text-[var(--text-secondary)] interactive-hover cursor-pointer"
+              className="h-9 px-4 rounded-lg text-sm font-medium text-[var(--text-secondary)] interactive-hover cursor-pointer"
             >
               Cancel
             </button>
@@ -235,7 +235,7 @@ export function SpeedTestModal({
                 onStart(direction, sizeMb, effectiveLimit);
                 onClose();
               }}
-              className="btn-primary h-9 px-4 rounded-lg text-xs font-medium cursor-pointer"
+              className="btn-primary h-10 px-4 rounded-lg text-sm font-medium cursor-pointer"
             >
               Start test
             </button>

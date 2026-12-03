@@ -224,7 +224,7 @@ export function ProxiesPage() {
       >
         <div className="min-w-0 space-y-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+            <span className="text-sm font-medium text-[var(--text-primary)] truncate">
               {node.name}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -273,7 +273,7 @@ export function ProxiesPage() {
                   setTestingSpeedId(null);
                 }
               }}
-              className="h-7 flex items-center gap-1 px-2 rounded-md interactive-hover text-xs text-[var(--text-secondary)] tabular-nums cursor-pointer"
+              className="h-8 flex items-center gap-1.5 px-2.5 rounded-md interactive-hover text-[13px] text-[var(--text-secondary)] tabular-nums cursor-pointer"
             >
               <Gauge
                 className={`w-3.5 h-3.5 ${isSpeedTesting ? "animate-spin" : ""}`}
@@ -296,7 +296,7 @@ export function ProxiesPage() {
                   setTestingId(null);
                 }
               }}
-              className="h-7 flex items-center gap-1.5 px-2 rounded-md interactive-hover text-xs tabular-nums cursor-pointer"
+              className="h-8 flex items-center gap-1.5 px-2.5 rounded-md interactive-hover text-[13px] tabular-nums cursor-pointer"
             >
               <SignalBars latencyMs={node.latencyMs} />
               <span className={lat.colorClass}>
@@ -313,10 +313,10 @@ export function ProxiesPage() {
     <div className="h-full flex flex-col p-6 gap-4 overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-medium text-[var(--text-primary)]">
+          <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
             Proxies
           </h1>
-          <p className="text-xs text-[var(--text-muted)] tabular-nums">
+          <p className="text-sm text-[var(--text-muted)] tabular-nums mt-0.5">
             {activeProfile.name} · {activeList.length}/{activeProfile.nodes.length} active
           </p>
         </div>
@@ -325,7 +325,7 @@ export function ProxiesPage() {
           <button
             type="button"
             onClick={handlePickFastest}
-            className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
+            className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
           >
             <Zap className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
             <span>Fastest</span>
@@ -334,7 +334,7 @@ export function ProxiesPage() {
             <button
               type="button"
               onClick={cancelSpeedTest}
-              className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium text-[var(--negative)] cursor-pointer"
+              className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium text-[var(--negative)] cursor-pointer"
             >
               <Square className="w-3 h-3" strokeWidth={1.5} aria-hidden="true" />
               <span>Stop ({speedTestProgress?.completed}/{speedTestProgress?.total})</span>
@@ -343,7 +343,7 @@ export function ProxiesPage() {
             <button
               type="button"
               onClick={handleOpenSpeedTest}
-              className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
+              className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
             >
               <Gauge className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
               <span>Speed test</span>
@@ -353,7 +353,7 @@ export function ProxiesPage() {
             type="button"
             onClick={handleTestAll}
             disabled={pingingAll}
-            className="btn-primary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium disabled:opacity-60 cursor-pointer"
+            className="btn-primary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium disabled:opacity-60 cursor-pointer"
           >
             {pingingAll ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
@@ -378,7 +378,7 @@ export function ProxiesPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search"
-            className="surface-input w-full h-9 pl-9 pr-3 rounded-lg text-xs placeholder:text-[var(--text-muted)]"
+            className="surface-input w-full h-10 pl-9 pr-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
           />
         </div>
 
@@ -388,7 +388,7 @@ export function ProxiesPage() {
           onChange={(cc) =>
             saveSettings({ ...settings, preferredCountry: cc || null })
           }
-          className="w-44"
+          className="w-48"
           options={countryOptions}
         />
 
@@ -398,7 +398,7 @@ export function ProxiesPage() {
           onChange={(v) =>
             saveSettings({ ...settings, maxActiveServers: Number(v) })
           }
-          className="w-36"
+          className="w-40"
           options={[
             { value: "0", label: "Limit: All" },
             { value: "5", label: "Keep top 5" },
@@ -412,7 +412,7 @@ export function ProxiesPage() {
           ariaLabel="Sort proxies"
           value={sortBy}
           onChange={setSortBy}
-          className="w-36"
+          className="w-40"
           options={[
             { value: "default", label: "Sort: Default" },
             { value: "latency", label: "Sort: Latency" },
@@ -456,7 +456,7 @@ export function ProxiesPage() {
                 key={proto}
                 type="button"
                 onClick={() => setProtocolFilter(proto)}
-                className={`h-7 px-2.5 rounded-md text-xs transition-colors duration-150 cursor-pointer ${
+                className={`h-8 px-3 rounded-md text-[13px] transition-colors duration-150 cursor-pointer ${
                   active
                     ? "surface-raised font-medium text-[var(--text-primary)]"
                     : "text-[var(--text-muted)] interactive-hover hover:text-[var(--text-primary)]"
@@ -490,7 +490,7 @@ export function ProxiesPage() {
         >
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-medium text-[var(--text-primary)]">
+              <span className="text-base font-medium text-[var(--text-primary)]">
                 Auto (Best)
               </span>
               {settings.preferredCountry && (
@@ -504,7 +504,7 @@ export function ProxiesPage() {
                 </span>
               )}
             </div>
-            <div className="text-xs text-[var(--text-secondary)] truncate">
+            <div className="text-[13px] text-[var(--text-secondary)] truncate">
               {settings.autoSelect && resolvedAutoNodeName
                 ? `Active: ${resolvedAutoNodeName}`
                 : "Automatically picks lowest-latency server"}

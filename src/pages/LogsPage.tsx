@@ -68,10 +68,10 @@ export function LogsPage() {
     <div className="h-full flex flex-col p-6 gap-4 overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-medium text-[var(--text-primary)]">
+          <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
             Logs
           </h1>
-          <p className="text-xs text-[var(--text-secondary)]">
+          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
             Live sing-box core and connection diagnostics
           </p>
         </div>
@@ -80,7 +80,7 @@ export function LogsPage() {
           <button
             type="button"
             onClick={() => setPaused((p) => !p)}
-            className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
+            className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
           >
             {paused ? (
               <Play className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
@@ -92,7 +92,7 @@ export function LogsPage() {
           <button
             type="button"
             onClick={copyAll}
-            className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
+            className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
           >
             <Copy className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
             <span>Copy</span>
@@ -100,7 +100,7 @@ export function LogsPage() {
           <button
             type="button"
             onClick={clearLogs}
-            className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium text-[var(--negative)] cursor-pointer"
+            className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium text-[var(--negative)] cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
             <span>Clear</span>
@@ -121,7 +121,7 @@ export function LogsPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search"
-            className="surface-input w-full h-9 pl-9 pr-3 rounded-lg text-xs placeholder:text-[var(--text-muted)]"
+            className="surface-input w-full h-10 pl-9 pr-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
           />
         </div>
 
@@ -133,7 +133,7 @@ export function LogsPage() {
                 key={t.id}
                 type="button"
                 onClick={() => setFilter(t.id)}
-                className={`h-7 px-2.5 rounded-md text-xs transition-colors duration-150 tabular-nums cursor-pointer ${
+                className={`h-8 px-3 rounded-md text-[13px] transition-colors duration-150 tabular-nums cursor-pointer ${
                   active
                     ? "surface-raised font-medium text-[var(--text-primary)]"
                     : "text-[var(--text-muted)] interactive-hover hover:text-[var(--text-primary)]"
@@ -146,7 +146,7 @@ export function LogsPage() {
         </div>
       </div>
 
-      <div className="flex-1 surface-card rounded-xl p-4 overflow-y-auto font-mono text-xs space-y-1">
+      <div className="flex-1 surface-card rounded-xl p-4 overflow-y-auto font-mono text-[13px] space-y-1">
         {visibleLogs.length === 0 ? (
           <div className="h-full flex items-center justify-center text-[var(--text-muted)]">
             No log entries

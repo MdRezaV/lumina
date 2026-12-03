@@ -138,7 +138,7 @@ export function HomePage() {
           )}
 
           {activeProfile ? (
-            <div className="surface-card rounded-xl p-4 space-y-3">
+            <div className="surface-card rounded-xl p-5 space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0 flex items-center gap-3 flex-wrap">
                   {profiles.length > 1 ? (
@@ -153,15 +153,15 @@ export function HomePage() {
                       }))}
                     />
                   ) : (
-                    <span className="text-sm font-medium text-[var(--text-primary)] truncate">
+                    <span className="text-base font-medium text-[var(--text-primary)] truncate">
                       {activeProfile.name}
                     </span>
                   )}
-                  <span className=" text-xs text-[var(--text-muted)] tabular-nums">
+                  <span className=" text-[13px] text-[var(--text-muted)] tabular-nums">
                     {activeProfile.nodes.length} nodes
                   </span>
                   {remainingDays && (
-                    <span className=" text-xs text-[var(--text-muted)] tabular-nums">
+                    <span className=" text-[13px] text-[var(--text-muted)] tabular-nums">
                       {remainingDays}
                     </span>
                   )}
@@ -174,7 +174,7 @@ export function HomePage() {
                       onClick={handleRefreshSub}
                       aria-label="Update subscription"
                       title="Update subscription"
-                      className="w-8 h-8 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      className="w-9 h-9 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
                       <RefreshCw
                         aria-hidden="true"
@@ -188,7 +188,7 @@ export function HomePage() {
                     onClick={() => setAddModalOpen(true)}
                     aria-label="Add profile"
                     title="Add profile"
-                    className="w-8 h-8 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                    className="w-9 h-9 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
                   </button>
@@ -203,7 +203,7 @@ export function HomePage() {
                       style={{ width: `${usagePct}%` }}
                     />
                   </div>
-                  <div className="flex justify-between text-xs text-[var(--text-muted)] tabular-nums">
+                  <div className="flex justify-between text-[13px] text-[var(--text-muted)] tabular-nums">
                     <span>
                       {formatBytes(usedBytes)} used ({usagePct.toFixed(0)}%)
                     </span>
@@ -256,7 +256,7 @@ export function HomePage() {
               <button
                 type="button"
                 onClick={() => setActiveTab("proxies")}
-                className="h-9 flex items-center gap-2 px-3.5 text-xs leading-none text-[var(--text-primary)] interactive-hover cursor-pointer"
+                className="h-11 flex items-center gap-2.5 px-4 text-sm leading-none text-[var(--text-primary)] interactive-hover cursor-pointer"
               >
                 <span className="font-medium max-w-[220px] truncate leading-none">
                   {settings.autoSelect
@@ -283,7 +283,7 @@ export function HomePage() {
                   onClick={handlePing}
                   aria-label="Test active node latency"
                   title="Test latency"
-                  className="h-9 flex items-center gap-2 px-3 interactive-hover text-xs leading-none tabular-nums cursor-pointer"
+                  className="h-11 flex items-center gap-2 px-3.5 interactive-hover text-sm leading-none tabular-nums cursor-pointer"
                 >
                   <SignalBars latencyMs={activeNode.latencyMs} />
                   <span className={`leading-none ${latency.colorClass}`}>
@@ -321,7 +321,7 @@ export function HomePage() {
                   type="button"
                   aria-pressed={active}
                   onClick={() => handleQuickChain(item.id)}
-                  className={`h-9 px-3 rounded-xl flex items-center justify-between text-xs cursor-pointer transition-colors duration-150 ${
+                  className={`h-11 px-4 rounded-xl flex items-center justify-between text-sm cursor-pointer transition-colors duration-150 ${
                     active
                       ? "surface-raised border-[var(--border-strong)] font-medium text-[var(--text-primary)]"
                       : "surface-card text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
@@ -363,7 +363,7 @@ export function HomePage() {
                   type="button"
                   aria-pressed={active}
                   onClick={() => handleModeChange(m.id)}
-                  className={`h-8 rounded-lg text-xs cursor-pointer ${
+                  className={`h-10 rounded-lg text-sm cursor-pointer ${
                     active
                       ? "surface-raised font-medium text-[var(--text-primary)]"
                       : "font-normal text-[var(--text-secondary)] interactive-hover hover:text-[var(--text-primary)]"
@@ -375,7 +375,7 @@ export function HomePage() {
             })}
           </div>
 
-          <div className="flex items-center justify-center gap-3 text-xs text-[var(--text-muted)]">
+          <div className="flex items-center justify-center gap-3 font-mono text-[13px] text-[var(--text-muted)]">
             <button
               type="button"
               onClick={() => copyEndpoint("socks", settings.mixedPort)}

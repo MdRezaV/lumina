@@ -15,11 +15,11 @@ export function ToggleSwitch({
     <div className="flex items-center justify-between gap-4">
       {label ? (
         <div className="min-w-0">
-          <div className="text-[13px] font-normal text-[var(--text-primary)]">
+          <div className="text-sm font-normal text-[var(--text-primary)]">
             {label}
           </div>
           {description && (
-            <div className="text-xs text-[var(--text-muted)] mt-0.5">
+            <div className="text-[13px] text-[var(--text-muted)] mt-0.5">
               {description}
             </div>
           )}
@@ -32,17 +32,17 @@ export function ToggleSwitch({
         aria-checked={checked}
         aria-label={label || "Toggle"}
         onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer ${
+        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer ${
           checked
             ? "bg-[var(--btn-primary-bg)] border-[var(--btn-primary-bg)]"
             : "bg-[var(--bg-raised)] border-[var(--border-strong)]"
         }`}
       >
         <span
-          className={`inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150 ${
+          className={`inline-block h-4 w-4 rounded-full transition-transform duration-150 ${
             checked
-              ? "translate-x-4 bg-[var(--btn-primary-fg)]"
-              : "translate-x-0.5 bg-[var(--text-secondary)]"
+              ? "translate-x-5 bg-[var(--btn-primary-fg)]"
+              : "translate-x-1 bg-[var(--text-secondary)]"
           }`}
         />
       </button>

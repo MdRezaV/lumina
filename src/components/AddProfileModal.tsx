@@ -105,7 +105,7 @@ export function AddProfileModal() {
         <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-hairline)]">
           <h2
             id="add-profile-title"
-            className="text-base font-medium text-[var(--text-primary)]"
+            className="text-lg font-medium text-[var(--text-primary)]"
           >
             Add profile
           </h2>
@@ -136,7 +136,7 @@ export function AddProfileModal() {
                     setTab(item.id);
                     setError(null);
                   }}
-                  className={`h-8 flex items-center justify-center gap-1.5 px-2 rounded-lg text-xs cursor-pointer ${
+                  className={`h-9 flex items-center justify-center gap-1.5 px-2 rounded-lg text-sm cursor-pointer ${
                     active
                       ? "surface-raised font-medium text-[var(--text-primary)]"
                       : "text-[var(--text-secondary)] interactive-hover"
@@ -178,7 +178,7 @@ export function AddProfileModal() {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Primary server"
-              className="surface-input w-full h-9 px-3 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
+              className="surface-input w-full h-10 px-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
             />
           </div>
 
@@ -197,7 +197,7 @@ export function AddProfileModal() {
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder="https://example.com/sub"
-                className="surface-input w-full h-9 px-3 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
               />
             </div>
           )}
@@ -258,14 +258,14 @@ export function AddProfileModal() {
             <button
               type="button"
               onClick={close}
-              className="h-9 px-4 rounded-lg text-xs font-medium text-[var(--text-secondary)] interactive-hover cursor-pointer"
+              className="h-10 px-4 rounded-lg text-sm font-medium text-[var(--text-secondary)] interactive-hover cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting || (tab === "file" && !content)}
-              className="btn-primary h-9 flex items-center gap-2 px-4 rounded-lg text-xs font-medium disabled:opacity-50 cursor-pointer"
+              className="btn-primary h-10 flex items-center gap-2 px-4 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer"
             >
               {submitting && (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />

@@ -106,10 +106,10 @@ export function SettingsPage() {
     <div className="h-full flex flex-col p-6 gap-5 overflow-y-auto">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-medium text-[var(--text-primary)]">
+          <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
             Settings
           </h1>
-          <p className="text-xs text-[var(--text-secondary)]">
+          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
             Appearance, inbound ports, DNS, TLS tricks, and sing-box core
           </p>
         </div>
@@ -118,7 +118,7 @@ export function SettingsPage() {
           type="button"
           onClick={handleSave}
           disabled={saving || !isDirty}
-          className={`h-8 flex items-center gap-1.5 px-3.5 rounded-lg text-xs font-medium disabled:opacity-50 cursor-pointer ${
+          className={`h-9 flex items-center gap-2 px-4 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer ${
             isDirty ? "btn-primary" : "btn-secondary text-[var(--text-muted)]"
           }`}
         >
@@ -134,7 +134,7 @@ export function SettingsPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pb-6">
         {/* General */}
         <div className="surface-card rounded-xl p-5 space-y-4">
-          <h2 className="text-sm font-medium text-[var(--text-primary)]">
+          <h2 className="text-base font-medium text-[var(--text-primary)]">
             General
           </h2>
 
@@ -195,7 +195,7 @@ export function SettingsPage() {
 
         {/* Inbound ports */}
         <div className="surface-card rounded-xl p-5 space-y-4">
-          <h2 className="text-sm font-medium text-[var(--text-primary)]">
+          <h2 className="text-base font-medium text-[var(--text-primary)]">
             Inbound ports
           </h2>
 
@@ -212,7 +212,7 @@ export function SettingsPage() {
                 type="number"
                 value={draft.mixedPort}
                 onChange={(e) => update("mixedPort", Number(e.target.value))}
-                className="surface-input w-full h-9 px-3 rounded-lg text-xs tabular-nums"
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
               />
             </div>
             <div className="space-y-1.5">
@@ -227,7 +227,7 @@ export function SettingsPage() {
                 type="number"
                 value={draft.httpPort}
                 onChange={(e) => update("httpPort", Number(e.target.value))}
-                className="surface-input w-full h-9 px-3 rounded-lg text-xs tabular-nums"
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
               />
             </div>
             <div className="space-y-1.5">
@@ -244,7 +244,7 @@ export function SettingsPage() {
                 onChange={(e) =>
                   update("clashApiPort", Number(e.target.value))
                 }
-                className="surface-input w-full h-9 px-3 rounded-lg text-xs tabular-nums"
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
               />
             </div>
           </div>
@@ -252,7 +252,7 @@ export function SettingsPage() {
 
         {/* DNS and TLS */}
         <div className="surface-card rounded-xl p-5 space-y-4">
-          <h2 className="text-sm font-medium text-[var(--text-primary)]">
+          <h2 className="text-base font-medium text-[var(--text-primary)]">
             DNS and TLS
           </h2>
 
@@ -269,7 +269,7 @@ export function SettingsPage() {
                 type="text"
                 value={draft.remoteDns}
                 onChange={(e) => update("remoteDns", e.target.value)}
-                className="surface-input w-full h-9 px-3 rounded-lg text-xs"
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
               />
             </div>
             <div className="space-y-1.5">
@@ -284,7 +284,7 @@ export function SettingsPage() {
                 type="text"
                 value={draft.directDns}
                 onChange={(e) => update("directDns", e.target.value)}
-                className="surface-input w-full h-9 px-3 rounded-lg text-xs"
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
               />
             </div>
           </div>
@@ -313,7 +313,7 @@ export function SettingsPage() {
 
         {/* Core engine */}
         <div className="surface-card rounded-xl p-5 space-y-4">
-          <h2 className="text-sm font-medium text-[var(--text-primary)]">
+          <h2 className="text-base font-medium text-[var(--text-primary)]">
             Core engine
           </h2>
 
@@ -354,7 +354,7 @@ export function SettingsPage() {
                 update("customCorePath", e.target.value || null)
               }
               placeholder="/usr/bin/sing-box"
-              className="surface-input w-full h-9 px-3 rounded-lg text-xs"
+              className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
             />
           </div>
 
@@ -363,7 +363,7 @@ export function SettingsPage() {
               type="button"
               onClick={handleDownloadCore}
               disabled={downloading}
-              className="btn-primary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium disabled:opacity-50 cursor-pointer"
+              className="btn-primary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer"
             >
               {downloading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
@@ -376,7 +376,7 @@ export function SettingsPage() {
             <button
               type="button"
               onClick={handleExportConfig}
-              className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
+              className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
             >
               {copiedConfig ? (
                 <Check
@@ -394,7 +394,7 @@ export function SettingsPage() {
             <button
               type="button"
               onClick={handlePreviewConfig}
-              className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
+              className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
             >
               <Eye className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
               <span>Preview JSON</span>

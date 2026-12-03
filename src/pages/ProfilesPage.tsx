@@ -80,10 +80,10 @@ export function ProfilesPage() {
     <div className="h-full flex flex-col p-6 gap-5 overflow-y-auto">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-medium text-[var(--text-primary)]">
+          <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
             Profiles
           </h1>
-          <p className="text-xs text-[var(--text-secondary)]">
+          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
             Subscription URLs and imported server collections
           </p>
         </div>
@@ -91,7 +91,7 @@ export function ProfilesPage() {
         <button
           type="button"
           onClick={() => setAddModalOpen(true)}
-          className="btn-primary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
+          className="btn-primary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
           <span>Add profile</span>
@@ -292,7 +292,7 @@ export function ProfilesPage() {
                   required
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
-                  className="surface-input w-full h-9 px-3 rounded-lg text-sm"
+                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
                 />
               </div>
 
@@ -309,7 +309,7 @@ export function ProfilesPage() {
                   value={editUrl}
                   onChange={(e) => setEditUrl(e.target.value)}
                   placeholder="https://example.com/sub"
-                  className="surface-input w-full h-9 px-3 rounded-lg text-sm"
+                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
                 />
               </div>
 

@@ -22,14 +22,14 @@ export function SignalBars({ latencyMs }: SignalBarsProps) {
           : "bg-[var(--text-muted)]";
 
   return (
-    <span className="inline-flex items-end gap-[2px] h-[11px] shrink-0" aria-hidden="true">
+    <span className="inline-flex items-end gap-[2.5px] h-3.5 shrink-0" aria-hidden="true">
       {[1, 2, 3].map((level) => (
         <span
           key={level}
-          className={`w-[3px] rounded-xs transition-colors duration-150 ${
+          className={`w-[3.5px] rounded-xs transition-colors duration-150 ${
             level <= bars ? activeColor : "bg-[var(--border-strong)]"
           }`}
-          style={{ height: `${level * 3 + 2}px` }}
+          style={{ height: `${level * 4 + 1}px` }}
         />
       ))}
     </span>
