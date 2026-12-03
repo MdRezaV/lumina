@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import {
-  CheckCircle2,
+  Check,
   Link2,
   Pencil,
   Plus,
@@ -80,44 +80,44 @@ export function ProfilesPage() {
     <div className="h-full flex flex-col p-6 gap-5 overflow-y-auto">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-semibold text-[var(--text-primary)]">
+          <h1 className="text-lg font-medium text-[var(--text-primary)]">
             Profiles
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Manage subscription URLs and imported node collections
+            Subscription URLs and imported server collections
           </p>
         </div>
 
         <button
           type="button"
           onClick={() => setAddModalOpen(true)}
-          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-95 cursor-pointer"
+          className="btn-primary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
         >
-          <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>Add Profile</span>
+          <Plus className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+          <span>Add profile</span>
         </button>
       </div>
 
       {profiles.length === 0 ? (
-        <div className="surface-card rounded-2xl p-10 text-center space-y-3">
-          <div className="text-sm font-semibold text-[var(--text-primary)]">
+        <div className="surface-card rounded-xl p-10 text-center space-y-3">
+          <div className="text-sm font-medium text-[var(--text-primary)]">
             No profiles yet
           </div>
           <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
-            Add a subscription link or paste VLESS, VMess, Trojan, Shadowsocks,
-            Hysteria2, or TUIC links.
+            Import a subscription link or paste VLESS, VMess, Trojan, Shadowsocks,
+            Hysteria2, or TUIC links
           </p>
           <button
             type="button"
             onClick={() => setAddModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-semibold cursor-pointer"
+            className="btn-primary h-9 inline-flex items-center gap-1.5 px-4 rounded-lg text-xs font-medium cursor-pointer"
           >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            <span>Add First Profile</span>
+            <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+            <span>Add profile</span>
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {profiles.map((profile) => {
             const active = profile.id === activeProfileId;
             const sub = profile.subscriptionInfo;
@@ -139,40 +139,41 @@ export function ProfilesPage() {
                     setActiveProfile(profile.id);
                   }
                 }}
-                className={`surface-card rounded-2xl p-4 space-y-3 transition-all cursor-pointer ${
+                className={`rounded-xl p-4 space-y-3 cursor-pointer transition-colors duration-150 ${
                   active
-                    ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                    : "hover:border-[var(--border-hover)]"
+                    ? "surface-raised border-[var(--border-strong)]"
+                    : "surface-card hover:border-[var(--border-strong)]"
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1">
                     <div className="flex items-center gap-2">
                       {active && (
-                        <CheckCircle2
-                          className="w-4 h-4 text-[var(--accent)] shrink-0"
+                        <Check
+                          className="w-3.5 h-3.5 text-[var(--positive)] shrink-0"
+                          strokeWidth={2}
                           aria-hidden="true"
                         />
                       )}
-                      <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                      <span className="text-sm font-medium text-[var(--text-primary)] truncate">
                         {profile.name}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-[var(--text-muted)] tabular-nums">
                       <span>{profile.nodes.length} nodes</span>
-                      <span aria-hidden="true">•</span>
+                      <span aria-hidden="true">·</span>
                       <span>{formatUpdatedDate(profile.lastUpdated)}</span>
                       {days && (
                         <>
-                          <span aria-hidden="true">•</span>
+                          <span aria-hidden="true">·</span>
                           <span>{days}</span>
                         </>
                       )}
                     </div>
                     {profile.url && (
-                      <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] truncate max-w-[260px]">
-                        <Link2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        <span className="truncate">{profile.url}</span>
+                      <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)] truncate max-w-[260px]">
+                        <Link2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                        <span className="truncate font-mono">{profile.url}</span>
                       </div>
                     )}
                   </div>
@@ -187,10 +188,11 @@ export function ProfilesPage() {
                           e.stopPropagation();
                           handleUpdate(profile.id);
                         }}
-                        className="p-2 rounded-xl interactive-hover text-[var(--text-secondary)] cursor-pointer"
+                        className="w-8 h-8 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-secondary)] cursor-pointer"
                       >
                         <RefreshCw
                           aria-hidden="true"
+                          strokeWidth={1.5}
                           className={`w-4 h-4 ${
                             updatingId === profile.id ? "animate-spin" : ""
                           }`}
@@ -205,9 +207,9 @@ export function ProfilesPage() {
                         e.stopPropagation();
                         openEdit(profile);
                       }}
-                      className="p-2 rounded-xl interactive-hover text-[var(--text-secondary)] cursor-pointer"
+                      className="w-8 h-8 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-secondary)] cursor-pointer"
                     >
-                      <Pencil className="w-4 h-4" aria-hidden="true" />
+                      <Pencil className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
                     </button>
                     <button
                       type="button"
@@ -217,22 +219,22 @@ export function ProfilesPage() {
                         e.stopPropagation();
                         deleteProfile(profile.id);
                       }}
-                      className="p-2 rounded-xl hover:bg-rose-500/15 text-[var(--text-secondary)] hover:text-rose-500 cursor-pointer"
+                      className="w-8 h-8 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-secondary)] hover:text-[var(--negative)] cursor-pointer"
                     >
-                      <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      <Trash2 className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
                     </button>
                   </div>
                 </div>
 
                 {total > 0 && (
-                  <div className="space-y-1">
-                    <div className="h-1.5 w-full rounded-full bg-[var(--bg-pill)] overflow-hidden">
+                  <div className="space-y-1.5">
+                    <div className="h-1 w-full rounded-full bg-[var(--bg-app)] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-gradient-to-r from-[var(--accent)] to-cyan-400"
+                        className="h-full rounded-full bg-[var(--text-primary)]"
                         style={{ width: `${pct}%` }}
                       />
                     </div>
-                    <div className="flex justify-between text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+                    <div className="flex justify-between font-mono text-xs text-[var(--text-muted)] tabular-nums">
                       <span>
                         {formatBytes(used)} used ({pct.toFixed(0)}%)
                       </span>
@@ -248,7 +250,7 @@ export function ProfilesPage() {
 
       {editing && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setEditing(null);
           }}
@@ -257,14 +259,14 @@ export function ProfilesPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="edit-profile-title"
-            className="surface-card w-full max-w-md rounded-2xl shadow-2xl overflow-hidden"
+            className="surface-card w-full max-w-md rounded-2xl overflow-hidden"
           >
-            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-subtle)]">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-hairline)]">
               <h2
                 id="edit-profile-title"
-                className="text-base font-semibold text-[var(--text-primary)]"
+                className="text-base font-medium text-[var(--text-primary)]"
               >
-                Edit Profile
+                Edit profile
               </h2>
               <button
                 type="button"
@@ -272,7 +274,7 @@ export function ProfilesPage() {
                 onClick={() => setEditing(null)}
                 className="p-1.5 rounded-lg text-[var(--text-muted)] interactive-hover cursor-pointer"
               >
-                <X className="w-4 h-4" aria-hidden="true" />
+                <X className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
               </button>
             </div>
 
@@ -280,9 +282,9 @@ export function ProfilesPage() {
               <div className="space-y-1.5">
                 <label
                   htmlFor="edit-profile-name"
-                  className="text-xs font-medium text-[var(--text-secondary)]"
+                  className="block text-xs font-medium text-[var(--text-secondary)]"
                 >
-                  Profile Name
+                  Profile name
                 </label>
                 <input
                   id="edit-profile-name"
@@ -290,14 +292,14 @@ export function ProfilesPage() {
                   required
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
-                  className="surface-input w-full px-3.5 py-2.5 rounded-xl text-sm focus:outline-none"
+                  className="surface-input w-full h-9 px-3 rounded-lg text-sm"
                 />
               </div>
 
               <div className="space-y-1.5">
                 <label
                   htmlFor="edit-profile-url"
-                  className="text-xs font-medium text-[var(--text-secondary)]"
+                  className="block text-xs font-medium text-[var(--text-secondary)]"
                 >
                   Subscription URL (optional)
                 </label>
@@ -306,8 +308,8 @@ export function ProfilesPage() {
                   type="url"
                   value={editUrl}
                   onChange={(e) => setEditUrl(e.target.value)}
-                  placeholder="https://..."
-                  className="surface-input w-full px-3.5 py-2.5 rounded-xl text-sm focus:outline-none"
+                  placeholder="https://example.com/sub"
+                  className="surface-input w-full h-9 px-3 rounded-lg text-sm"
                 />
               </div>
 
@@ -315,16 +317,16 @@ export function ProfilesPage() {
                 <button
                   type="button"
                   onClick={() => setEditing(null)}
-                  className="px-4 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] interactive-hover cursor-pointer"
+                  className="h-9 px-4 rounded-lg text-xs font-medium text-[var(--text-secondary)] interactive-hover cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingEdit}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--accent)] text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                  className="btn-primary h-9 px-4 rounded-lg text-xs font-medium disabled:opacity-50 cursor-pointer"
                 >
-                  {savingEdit ? "Saving..." : "Save"}
+                  {savingEdit ? "Saving" : "Save"}
                 </button>
               </div>
             </form>

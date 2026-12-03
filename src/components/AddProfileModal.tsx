@@ -85,13 +85,13 @@ export function AddProfileModal() {
         setError(null);
       }
     } catch {
-      setError("Could not read clipboard. Please paste manually.");
+      setError("Could not read clipboard; paste manually");
     }
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) close();
       }}
@@ -100,31 +100,31 @@ export function AddProfileModal() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-profile-title"
-        className="surface-card w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden"
+        className="surface-card w-full max-w-lg rounded-2xl overflow-hidden"
       >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-subtle)]">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-hairline)]">
           <h2
             id="add-profile-title"
-            className="text-base font-semibold text-[var(--text-primary)]"
+            className="text-base font-medium text-[var(--text-primary)]"
           >
-            Add Profile
+            Add profile
           </h2>
           <button
             type="button"
             aria-label="Close modal"
             onClick={close}
-            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] interactive-hover cursor-pointer"
+            className="p-1.5 rounded-lg text-[var(--text-muted)] interactive-hover hover:text-[var(--text-primary)] cursor-pointer"
           >
-            <X className="w-4 h-4" aria-hidden="true" />
+            <X className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
 
         <div className="px-5 pt-4">
-          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)]">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-hairline)]">
             {[
               { id: "url" as const, label: "Subscription URL", icon: Link2 },
-              { id: "paste" as const, label: "Paste URI / B64", icon: ClipboardPaste },
-              { id: "file" as const, label: "Import File", icon: FileUp },
+              { id: "paste" as const, label: "Paste links", icon: ClipboardPaste },
+              { id: "file" as const, label: "Import file", icon: FileUp },
             ].map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -136,13 +136,13 @@ export function AddProfileModal() {
                     setTab(item.id);
                     setError(null);
                   }}
-                  className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  className={`h-8 flex items-center justify-center gap-1.5 px-2 rounded-lg text-xs cursor-pointer ${
                     active
-                      ? "bg-[var(--accent)] text-white"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      ? "surface-raised font-medium text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] interactive-hover"
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Icon className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
                   <span>{item.label}</span>
                 </button>
               );
@@ -154,9 +154,13 @@ export function AddProfileModal() {
           {error && (
             <div
               role="alert"
-              className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-rose-500/12 border border-rose-500/30 text-xs text-rose-400"
+              className="flex items-start gap-2 px-3 py-2.5 rounded-lg bg-[var(--negative-soft)] border border-[var(--negative)] text-xs text-[var(--negative)]"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <AlertCircle
+                className="w-4 h-4 shrink-0 mt-0.5"
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
               <span>{error}</span>
             </div>
           )}
@@ -164,17 +168,17 @@ export function AddProfileModal() {
           <div className="space-y-1.5">
             <label
               htmlFor="profile-name-input"
-              className="text-xs font-medium text-[var(--text-secondary)]"
+              className="block text-xs font-medium text-[var(--text-secondary)]"
             >
-              Profile Name (optional)
+              Name (optional)
             </label>
             <input
               id="profile-name-input"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Primary Server"
-              className="surface-input w-full px-3.5 py-2.5 rounded-xl text-sm placeholder:text-[var(--text-muted)] focus:outline-none"
+              placeholder="Primary server"
+              className="surface-input w-full h-9 px-3 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
             />
           </div>
 
@@ -182,7 +186,7 @@ export function AddProfileModal() {
             <div className="space-y-1.5">
               <label
                 htmlFor="profile-url-input"
-                className="text-xs font-medium text-[var(--text-secondary)]"
+                className="block text-xs font-medium text-[var(--text-secondary)]"
               >
                 Subscription URL
               </label>
@@ -192,8 +196,8 @@ export function AddProfileModal() {
                 required
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://example.com/sub/..."
-                className="surface-input w-full px-3.5 py-2.5 rounded-xl text-sm placeholder:text-[var(--text-muted)] focus:outline-none"
+                placeholder="https://example.com/sub"
+                className="surface-input w-full h-9 px-3 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
               />
             </div>
           )}
@@ -205,12 +209,12 @@ export function AddProfileModal() {
                   htmlFor="profile-paste-input"
                   className="text-xs font-medium text-[var(--text-secondary)]"
                 >
-                  Links (vless://, vmess://, trojan://, ss://, hy2://, tuic://) or Base64
+                  Links, Base64, or sing-box JSON
                 </label>
                 <button
                   type="button"
                   onClick={handlePasteClipboard}
-                  className="text-[11px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                  className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   Paste clipboard
                 </button>
@@ -221,8 +225,8 @@ export function AddProfileModal() {
                 rows={5}
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
-                placeholder="vless://...&#10;vmess://..."
-                className="surface-input w-full px-3.5 py-2.5 rounded-xl text-xs font-mono placeholder:text-[var(--text-muted)] focus:outline-none"
+                placeholder="vless://..."
+                className="surface-input w-full p-3 rounded-lg text-xs font-mono placeholder:text-[var(--text-muted)]"
               />
             </div>
           )}
@@ -231,40 +235,42 @@ export function AddProfileModal() {
             <div className="space-y-2">
               <label
                 htmlFor="profile-file-input"
-                className="text-xs font-medium text-[var(--text-secondary)]"
+                className="block text-xs font-medium text-[var(--text-secondary)]"
               >
-                Choose Subscription / URI Text File
+                Subscription or JSON file
               </label>
               <input
                 id="profile-file-input"
                 type="file"
-                accept=".txt,.conf,.sub,*/*"
+                accept=".txt,.conf,.sub,.json,*/*"
                 onChange={handleFileChange}
-                className="block w-full text-xs text-[var(--text-secondary)] file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-medium file:bg-[var(--accent-soft)] file:text-[var(--accent)] hover:file:opacity-90 cursor-pointer"
+                className="block w-full text-xs text-[var(--text-secondary)] file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-[var(--border-hairline)] file:text-xs file:font-medium file:bg-[var(--bg-raised)] file:text-[var(--text-primary)] cursor-pointer"
               />
               {content && (
-                <div className="text-xs text-emerald-500">
-                  Loaded {content.length} characters from file.
+                <div className="text-xs font-mono text-[var(--positive)]">
+                  Loaded {content.length} chars
                 </div>
               )}
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2.5 pt-2">
+          <div className="flex items-center justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={close}
-              className="px-4 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] interactive-hover cursor-pointer"
+              className="h-9 px-4 rounded-lg text-xs font-medium text-[var(--text-secondary)] interactive-hover cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting || (tab === "file" && !content)}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--accent)] text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
+              className="btn-primary h-9 flex items-center gap-2 px-4 rounded-lg text-xs font-medium disabled:opacity-50 cursor-pointer"
             >
-              {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-              <span>{submitting ? "Importing..." : "Import Profile"}</span>
+              {submitting && (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
+              )}
+              <span>{submitting ? "Importing" : "Import"}</span>
             </button>
           </div>
         </form>

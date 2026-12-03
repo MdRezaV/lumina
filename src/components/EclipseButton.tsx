@@ -5,160 +5,127 @@ interface EclipseButtonProps {
   status: ConnectionStatus;
   disabled?: boolean;
   onClick: () => void;
-  trafficActivity?: number;
 }
 
 export function EclipseButton({
   status,
   disabled,
   onClick,
-  trafficActivity = 0,
 }: EclipseButtonProps) {
   const isConnected = status === "connected";
   const isTransitioning =
     status === "connecting" || status === "disconnecting";
   const isError = status === "error";
 
-  const ringColor = isConnected
-    ? "#22C55E"
+  const ringStroke = isConnected
+    ? "var(--positive)"
     : isTransitioning
-      ? "#F59E0B"
+      ? "var(--warning)"
       : isError
-        ? "#F43F5E"
-        : "#5B7CFA";
-
-  const glowIntensity = isConnected
-    ? 0.28 + Math.min(0.32, trafficActivity * 0.32)
-    : isTransitioning
-      ? 0.24
-      : 0.14;
+        ? "var(--negative)"
+        : "var(--border-strong)";
 
   const statusText =
     status === "connected"
       ? "Connected"
       : status === "connecting"
-        ? "Connecting..."
+        ? "Connecting"
         : status === "disconnecting"
-          ? "Disconnecting..."
+          ? "Disconnecting"
           : status === "error"
-            ? "Connection Failed"
-            : "Tap to Connect";
+            ? "Connection failed"
+            : "Disconnected";
 
   const subtitleText =
     status === "connected"
-      ? "Tunnel active & protected"
+      ? "Tunnel active"
       : status === "connecting"
-        ? "Establishing secure route"
+        ? "Establishing route"
         : status === "disconnecting"
-          ? "Closing active tunnel"
+          ? "Closing tunnel"
           : status === "error"
             ? "Check logs or node settings"
             : disabled
               ? "Add a profile and core to start"
-              : "Ready to connect";
+              : "Click to connect";
 
   return (
-    <div className="flex flex-col items-center gap-3.5">
+    <div className="flex flex-col items-center gap-4">
       <button
         type="button"
         disabled={disabled || isTransitioning}
         onClick={onClick}
         aria-label={statusText}
         aria-pressed={isConnected}
-        className="relative group w-44 h-44 rounded-full flex items-center justify-center cursor-pointer disabled:cursor-not-allowed transition-transform duration-150 active:scale-[0.97]"
+        className="relative group w-40 h-40 rounded-full flex items-center justify-center cursor-pointer disabled:cursor-not-allowed transition-transform duration-150 active:scale-[0.98]"
       >
-        {/* Outer eclipse corona glow */}
-        <div
-          className="absolute inset-0 rounded-full blur-2xl transition-all duration-700 pointer-events-none"
-          style={{
-            background: `radial-gradient(circle, ${ringColor} 0%, transparent 72%)`,
-            opacity: glowIntensity,
-          }}
-        />
-
-        {/* SVG eclipse rings */}
         <svg
-          viewBox="0 0 180 180"
+          viewBox="0 0 160 160"
           className={`absolute inset-0 w-full h-full ${
             isTransitioning ? "animate-spin-slow" : ""
           }`}
           aria-hidden="true"
         >
-          <defs>
-            <linearGradient
-              id="eclipse-stroke"
-              x1="0%"
-              y1="0%"
-              x2="100%"
-              y2="100%"
-            >
-              <stop offset="0%" stopColor={ringColor} stopOpacity="0.95" />
-              <stop
-                offset="100%"
-                stopColor={isConnected ? "#22D3EE" : "#818CF8"}
-                stopOpacity="0.45"
-              />
-            </linearGradient>
-          </defs>
-
-          {/* Outer compass track */}
+          {/* Outer engraved hairline ticks */}
           <circle
-            cx="90"
-            cy="90"
-            r="83"
+            cx="80"
+            cy="80"
+            r="76"
             fill="none"
-            stroke="currentColor"
-            strokeOpacity="0.1"
-            strokeWidth="1.5"
-            strokeDasharray="3 5"
+            stroke="var(--border-hairline)"
+            strokeWidth="1"
+            strokeDasharray="2 6"
           />
 
-          {/* Primary eclipse arc */}
+          {/* Primary circuit ring */}
           <circle
-            cx="90"
-            cy="90"
-            r="74"
+            cx="80"
+            cy="80"
+            r="68"
             fill="none"
-            stroke="url(#eclipse-stroke)"
-            strokeWidth={isConnected ? "4.5" : "3"}
+            stroke={ringStroke}
+            strokeWidth={isConnected ? "2.5" : "1.5"}
             strokeLinecap="round"
-            strokeDasharray={isTransitioning ? "130 340" : "465 0"}
-            className="transition-all duration-500"
+            strokeDasharray={isTransitioning ? "110 320" : "428 0"}
+            style={{
+              transition: "stroke 200ms var(--ease-out), stroke-width 200ms var(--ease-out)",
+            }}
           />
         </svg>
 
-        {/* Inner disc */}
+        {/* Mechanical center disc */}
         <div
-          className={`relative z-10 w-32 h-32 rounded-full flex flex-col items-center justify-center border transition-all duration-300 shadow-xl ${
+          className={`relative z-10 w-28 h-28 rounded-full flex items-center justify-center border transition-colors duration-150 ${
             isConnected
-              ? "bg-emerald-500/15 border-emerald-500/45"
+              ? "bg-[var(--positive-soft)] border-[var(--positive)]"
               : isError
-                ? "bg-rose-500/12 border-rose-500/40"
-                : "bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] group-hover:border-[var(--accent)]"
+                ? "bg-[var(--negative-soft)] border-[var(--negative)]"
+                : "surface-raised group-hover:border-[var(--border-strong)]"
           }`}
         >
           <Power
             aria-hidden="true"
-            className={`w-9 h-9 transition-transform duration-200 group-hover:scale-105 ${
+            strokeWidth={1.5}
+            className={`w-7 h-7 transition-colors duration-150 ${
               isConnected
-                ? "text-emerald-500"
+                ? "text-[var(--positive)]"
                 : isTransitioning
-                  ? "text-amber-500"
+                  ? "text-[var(--warning)]"
                   : isError
-                    ? "text-rose-500"
-                    : "text-[var(--accent)]"
+                    ? "text-[var(--negative)]"
+                    : "text-[var(--text-primary)]"
             }`}
           />
         </div>
       </button>
 
-      <div className="text-center space-y-0.5">
+      <div className="text-center space-y-1">
         <div
-          className={`text-sm font-semibold tracking-tight ${
+          className={`text-sm font-medium ${
             isConnected
-              ? "text-emerald-500"
+              ? "text-[var(--positive)]"
               : isError
-                ? "text-rose-500"
+                ? "text-[var(--negative)]"
                 : "text-[var(--text-primary)]"
           }`}
         >

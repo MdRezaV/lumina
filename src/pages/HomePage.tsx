@@ -1,12 +1,10 @@
 import { useState } from "react";
 import {
-  Activity,
   AlertTriangle,
   Check,
   ChevronRight,
   Copy,
   Download,
-  Globe,
   Plus,
   RefreshCw,
 } from "lucide-react";
@@ -26,7 +24,6 @@ export function HomePage() {
     activeProfile,
     activeNode,
     connection,
-    stats,
     settings,
     coreInfo,
     toggleConnect,
@@ -50,11 +47,6 @@ export function HomePage() {
   const usagePct =
     totalBytes > 0 ? Math.min(100, (usedBytes / totalBytes) * 100) : 0;
   const remainingDays = formatRemainingDays(sub?.expire);
-
-  const trafficNorm = Math.min(
-    1,
-    Math.log10(Math.max(1, stats.downSpeed + stats.upSpeed)) / 7
-  );
 
   const handlePing = async () => {
     if (!activeProfile || !activeNode || pinging) return;
@@ -96,60 +88,43 @@ export function HomePage() {
   const latency = latencyTone(activeNode?.latencyMs);
 
   return (
-    <div className="relative h-full flex flex-col overflow-y-auto">
-      {/* Subtle dotted world-grid + radial sky backdrop */}
-      <div
-        className="pointer-events-none absolute inset-0"
-        aria-hidden="true"
-        style={{
-          backgroundImage:
-            "radial-gradient(var(--map-dot) 1.2px, transparent 1.2px)",
-          backgroundSize: "20px 20px",
-          maskImage:
-            "radial-gradient(ellipse 75% 60% at 50% 45%, black 25%, transparent 80%)",
-        }}
-      />
-      <div
-        className="pointer-events-none absolute inset-0"
-        aria-hidden="true"
-        style={{
-          background:
-            "radial-gradient(circle at 50% 44%, rgba(91, 124, 250, 0.1) 0%, rgba(34, 211, 238, 0.03) 38%, transparent 72%)",
-        }}
-      />
-
-      <div className="relative z-10 flex-1 flex flex-col max-w-2xl w-full mx-auto px-6 py-6 justify-between gap-5">
-        {/* Top bar: Core warning + Active Profile Card */}
+    <div className="h-full flex flex-col overflow-y-auto bg-[var(--bg-app)]">
+      <div className="flex-1 flex flex-col max-w-2xl w-full mx-auto p-6 justify-between gap-6">
+        {/* Top: Core notice + Active profile */}
         <div className="space-y-3">
           {!coreInfo.installed && (
-            <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-amber-500/12 border border-amber-500/30 text-amber-500">
-              <div className="flex items-center gap-2.5 text-xs font-medium">
-                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <div className="surface-card rounded-xl px-4 py-3 flex items-center justify-between gap-3 border-[var(--warning)]">
+              <div className="flex items-center gap-2.5 text-xs text-[var(--text-primary)]">
+                <AlertTriangle
+                  className="w-4 h-4 text-[var(--warning)] shrink-0"
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
                 <span>
-                  <code className="font-mono">sing-box</code> core is not installed yet.
+                  <code className="font-mono">sing-box</code> core is not installed
                 </span>
               </div>
               <button
                 type="button"
                 onClick={downloadCore}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-semibold hover:opacity-90 shrink-0 cursor-pointer"
+                className="btn-primary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium shrink-0 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Download Core</span>
+                <Download className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                <span>Download core</span>
               </button>
             </div>
           )}
 
           {activeProfile ? (
-            <div className="surface-card rounded-2xl p-4 space-y-2.5">
+            <div className="surface-card rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                <div className="min-w-0 flex items-center gap-3 flex-wrap">
                   {profiles.length > 1 ? (
                     <select
                       aria-label="Active profile"
                       value={activeProfile.id}
                       onChange={(e) => setActiveProfile(e.target.value)}
-                      className="text-sm font-semibold text-[var(--text-primary)] bg-transparent border-none focus:outline-none cursor-pointer pr-1"
+                      className="text-sm font-medium text-[var(--text-primary)] bg-transparent border-none focus:outline-none cursor-pointer pr-1"
                     >
                       {profiles.map((p) => (
                         <option
@@ -162,15 +137,15 @@ export function HomePage() {
                       ))}
                     </select>
                   ) : (
-                    <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                    <span className="text-sm font-medium text-[var(--text-primary)] truncate">
                       {activeProfile.name}
                     </span>
                   )}
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-semibold">
+                  <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
                     {activeProfile.nodes.length} nodes
                   </span>
                   {remainingDays && (
-                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-pill)] text-[var(--text-secondary)] font-medium">
+                    <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
                       {remainingDays}
                     </span>
                   )}
@@ -183,10 +158,11 @@ export function HomePage() {
                       onClick={handleRefreshSub}
                       aria-label="Update subscription"
                       title="Update subscription"
-                      className="p-2 rounded-xl interactive-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      className="w-8 h-8 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
                       <RefreshCw
                         aria-hidden="true"
+                        strokeWidth={1.5}
                         className={`w-4 h-4 ${updatingSub ? "animate-spin" : ""}`}
                       />
                     </button>
@@ -196,22 +172,22 @@ export function HomePage() {
                     onClick={() => setAddModalOpen(true)}
                     aria-label="Add profile"
                     title="Add profile"
-                    className="p-2 rounded-xl interactive-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                    className="w-8 h-8 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
-                    <Plus className="w-4 h-4" aria-hidden="true" />
+                    <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
                   </button>
                 </div>
               </div>
 
               {totalBytes > 0 && (
-                <div className="space-y-1">
-                  <div className="h-1.5 w-full rounded-full bg-[var(--bg-pill)] overflow-hidden">
+                <div className="space-y-1.5">
+                  <div className="h-1 w-full rounded-full bg-[var(--bg-raised)] overflow-hidden">
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-[var(--accent)] to-cyan-400 transition-all"
+                      className="h-full rounded-full bg-[var(--text-primary)]"
                       style={{ width: `${usagePct}%` }}
                     />
                   </div>
-                  <div className="flex justify-between text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+                  <div className="flex justify-between font-mono text-xs text-[var(--text-muted)] tabular-nums">
                     <span>
                       {formatBytes(usedBytes)} used ({usagePct.toFixed(0)}%)
                     </span>
@@ -221,60 +197,62 @@ export function HomePage() {
               )}
             </div>
           ) : (
-            <div className="surface-card rounded-2xl p-5 flex items-center justify-between gap-4">
-              <div className="space-y-0.5">
-                <div className="text-sm font-semibold text-[var(--text-primary)]">
+            <div className="surface-card rounded-xl p-5 flex items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="text-sm font-medium text-[var(--text-primary)]">
                   No profile configured
                 </div>
                 <div className="text-xs text-[var(--text-secondary)]">
-                  Import a V2Ray / sing-box subscription URL or paste node links to begin.
+                  Import a subscription URL or paste proxy links
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setAddModalOpen(true)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-95 shrink-0 cursor-pointer"
+                className="btn-primary h-9 flex items-center gap-1.5 px-3.5 rounded-lg text-xs font-medium shrink-0 cursor-pointer"
               >
-                <Plus className="w-4 h-4" aria-hidden="true" />
-                <span>Add Profile</span>
+                <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                <span>Add profile</span>
               </button>
             </div>
           )}
         </div>
 
-        {/* Center Eclipse Button & Active Node Pill */}
-        <div className="flex flex-col items-center justify-center gap-5 my-auto py-2">
+        {/* Center: Instrument Dial & Active Node Bar */}
+        <div className="flex flex-col items-center justify-center gap-6 my-auto py-2">
           <EclipseButton
             status={connection.status}
             disabled={!activeProfile || !coreInfo.installed}
             onClick={toggleConnect}
-            trafficActivity={trafficNorm}
           />
 
           {connection.error && (
             <div
               role="alert"
-              className="max-w-md text-center text-xs text-rose-500 bg-rose-500/12 border border-rose-500/25 rounded-xl px-3.5 py-2"
+              className="max-w-md text-center text-xs text-[var(--negative)] bg-[var(--negative-soft)] border border-[var(--negative)] rounded-lg px-3.5 py-2"
             >
               {connection.error}
             </div>
           )}
 
           {activeNode && (
-            <div className="flex items-center gap-2 surface-card rounded-full pl-3.5 pr-2 py-1.5">
+            <div className="surface-card rounded-xl flex items-center divide-x divide-[var(--border-hairline)] overflow-hidden">
               <button
                 type="button"
                 onClick={() => setActiveTab("proxies")}
-                className="flex items-center gap-2 text-xs text-[var(--text-primary)] hover:text-[var(--accent)] cursor-pointer"
+                className="h-9 flex items-center gap-2.5 px-3.5 text-xs text-[var(--text-primary)] interactive-hover cursor-pointer"
               >
-                <Globe className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-                <span className="font-medium max-w-[200px] truncate">
+                <span className="font-medium max-w-[220px] truncate">
                   {activeNode.name}
                 </span>
-                <span className="uppercase text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--bg-pill)] text-[var(--text-secondary)]">
+                <span className="font-mono text-xs text-[var(--text-muted)]">
                   {activeNode.protocol}
                 </span>
-                <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                <ChevronRight
+                  className="w-3.5 h-3.5 text-[var(--text-muted)]"
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
               </button>
 
               <button
@@ -282,14 +260,10 @@ export function HomePage() {
                 onClick={handlePing}
                 aria-label="Test active node latency"
                 title="Test latency"
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-pill)] hover:opacity-85 text-xs tabular-nums cursor-pointer"
+                className="h-9 flex items-center gap-2 px-3 interactive-hover font-mono text-xs tabular-nums cursor-pointer"
               >
                 <SignalBars latencyMs={activeNode.latencyMs} />
-                <Activity
-                  aria-hidden="true"
-                  className={`w-3 h-3 ${pinging ? "animate-pulse text-[var(--accent)]" : latency.colorClass}`}
-                />
-                <span className={`font-medium ${latency.colorClass}`}>
+                <span className={latency.colorClass}>
                   {pinging ? "..." : latency.label}
                 </span>
               </button>
@@ -297,18 +271,18 @@ export function HomePage() {
           )}
         </div>
 
-        {/* Bottom controls: Proxy Mode & Local Ports */}
+        {/* Bottom: Proxy Mode & Local Endpoints */}
         <div className="space-y-3">
           <div
             role="group"
             aria-label="Proxy mode"
-            className="surface-card rounded-2xl p-1.5 grid grid-cols-3 gap-1.5"
+            className="surface-card rounded-xl p-1 grid grid-cols-3 gap-1"
           >
             {(
               [
-                { id: "systemProxy", label: "System Proxy" },
-                { id: "proxyOnly", label: "Proxy Only" },
-                { id: "tun", label: "TUN Mode" },
+                { id: "systemProxy", label: "System proxy" },
+                { id: "proxyOnly", label: "Proxy only" },
+                { id: "tun", label: "TUN mode" },
               ] as const
             ).map((m) => {
               const active = settings.proxyMode === m.id;
@@ -318,10 +292,10 @@ export function HomePage() {
                   type="button"
                   aria-pressed={active}
                   onClick={() => handleModeChange(m.id)}
-                  className={`py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`h-8 rounded-lg text-xs cursor-pointer ${
                     active
-                      ? "bg-[var(--accent)] text-white shadow-sm"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] interactive-hover"
+                      ? "surface-raised font-medium text-[var(--text-primary)]"
+                      : "font-normal text-[var(--text-secondary)] interactive-hover hover:text-[var(--text-primary)]"
                   }`}
                 >
                   {m.label}
@@ -330,30 +304,38 @@ export function HomePage() {
             })}
           </div>
 
-          <div className="flex items-center justify-center gap-3 text-[11px] font-medium text-[var(--text-muted)]">
+          <div className="flex items-center justify-center gap-3 font-mono text-xs text-[var(--text-muted)]">
             <button
               type="button"
               onClick={() => copyEndpoint("socks", settings.mixedPort)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg interactive-hover tabular-nums cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md interactive-hover tabular-nums cursor-pointer"
             >
-              <span>Mixed/SOCKS: 127.0.0.1:{settings.mixedPort}</span>
+              <span>SOCKS 127.0.0.1:{settings.mixedPort}</span>
               {copiedPort === "socks" ? (
-                <Check className="w-3 h-3 text-emerald-500" aria-hidden="true" />
+                <Check
+                  className="w-3.5 h-3.5 text-[var(--positive)]"
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
               ) : (
-                <Copy className="w-3 h-3" aria-hidden="true" />
+                <Copy className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
               )}
             </button>
-            <span aria-hidden="true">•</span>
+            <span aria-hidden="true">/</span>
             <button
               type="button"
               onClick={() => copyEndpoint("http", settings.httpPort)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg interactive-hover tabular-nums cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md interactive-hover tabular-nums cursor-pointer"
             >
-              <span>HTTP: 127.0.0.1:{settings.httpPort}</span>
+              <span>HTTP 127.0.0.1:{settings.httpPort}</span>
               {copiedPort === "http" ? (
-                <Check className="w-3 h-3 text-emerald-500" aria-hidden="true" />
+                <Check
+                  className="w-3.5 h-3.5 text-[var(--positive)]"
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
               ) : (
-                <Copy className="w-3 h-3" aria-hidden="true" />
+                <Copy className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
               )}
             </button>
           </div>

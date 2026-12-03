@@ -1,66 +1,76 @@
 @import "tailwindcss";
 
 :root {
-  --bg-app: #0b1120;
-  --bg-surface: #131b2e;
-  --bg-surface-elevated: #1a243b;
-  --bg-hover: rgba(148, 163, 184, 0.09);
-  --bg-pill: rgba(148, 163, 184, 0.12);
-  --bg-input: #0e1526;
-  --border-subtle: rgba(148, 163, 184, 0.14);
-  --border-hover: rgba(148, 163, 184, 0.28);
-  --text-primary: #f8fafc;
-  --text-secondary: #cbd5e1;
-  --text-muted: #8a99b0;
-  --accent: #5b7cfa;
-  --accent-soft: rgba(91, 124, 250, 0.15);
-  --connected: #22c55e;
-  --connected-soft: rgba(34, 197, 94, 0.15);
-  --destructive: #f43f5e;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 4px 16px rgba(0, 0, 0, 0.18);
-  --map-dot: rgba(148, 163, 184, 0.14);
+  --bg-sidebar: #0f0f10;
+  --bg-app: #141415;
+  --bg-surface: #19191b;
+  --bg-raised: #232325;
+  --bg-hover: rgba(237, 237, 237, 0.06);
+  --bg-input: #141415;
+  --border-hairline: rgba(237, 237, 237, 0.08);
+  --border-strong: rgba(237, 237, 237, 0.16);
+  --text-primary: #ededed;
+  --text-secondary: #a1a1a6;
+  --text-muted: #71717a;
+  --btn-primary-bg: #ededed;
+  --btn-primary-fg: #141415;
+  --positive: #4cc38a;
+  --positive-soft: rgba(76, 195, 138, 0.12);
+  --negative: #e5484d;
+  --negative-soft: rgba(229, 72, 77, 0.12);
+  --warning: #d99b26;
+  --warning-soft: rgba(217, 155, 38, 0.12);
+  --shadow-card: none;
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 html.light {
-  --bg-app: #f4f6fa;
+  --bg-sidebar: #f4f4f5;
+  --bg-app: #fafafa;
   --bg-surface: #ffffff;
-  --bg-surface-elevated: #edf1f7;
-  --bg-hover: rgba(15, 23, 42, 0.05);
-  --bg-pill: rgba(15, 23, 42, 0.07);
-  --bg-input: #f8fafc;
-  --border-subtle: rgba(15, 23, 42, 0.1);
-  --border-hover: rgba(15, 23, 42, 0.22);
-  --text-primary: #0f172a;
-  --text-secondary: #334155;
-  --text-muted: #475569;
-  --accent: #3b5bdb;
-  --accent-soft: rgba(59, 91, 219, 0.1);
-  --connected: #16a34a;
-  --connected-soft: rgba(22, 163, 74, 0.12);
-  --destructive: #dc2626;
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.04);
-  --map-dot: rgba(15, 23, 42, 0.09);
+  --bg-raised: #f4f4f5;
+  --bg-hover: rgba(23, 23, 23, 0.05);
+  --bg-input: #ffffff;
+  --border-hairline: rgba(23, 23, 23, 0.08);
+  --border-strong: rgba(23, 23, 23, 0.18);
+  --text-primary: #171717;
+  --text-secondary: #525252;
+  --text-muted: #737373;
+  --btn-primary-bg: #171717;
+  --btn-primary-fg: #fafafa;
+  --positive: #16a34a;
+  --positive-soft: rgba(22, 163, 74, 0.1);
+  --negative: #dc2626;
+  --negative-soft: rgba(220, 38, 38, 0.1);
+  --warning: #b45309;
+  --warning-soft: rgba(180, 83, 9, 0.1);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --highlight-top: none;
 }
 
 html.black {
+  --bg-sidebar: #000000;
   --bg-app: #000000;
-  --bg-surface: #0a0d14;
-  --bg-surface-elevated: #121722;
-  --bg-hover: rgba(148, 163, 184, 0.1);
-  --bg-pill: rgba(148, 163, 184, 0.14);
-  --bg-input: #05070b;
-  --border-subtle: rgba(148, 163, 184, 0.15);
-  --border-hover: rgba(148, 163, 184, 0.3);
-  --text-primary: #f8fafc;
-  --text-secondary: #cbd5e1;
-  --text-muted: #8a99b0;
-  --accent: #5b7cfa;
-  --accent-soft: rgba(91, 124, 250, 0.18);
-  --connected: #22c55e;
-  --connected-soft: rgba(34, 197, 94, 0.18);
-  --destructive: #f43f5e;
-  --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.04);
-  --map-dot: rgba(148, 163, 184, 0.14);
+  --bg-surface: #0c0c0d;
+  --bg-raised: #171719;
+  --bg-hover: rgba(237, 237, 237, 0.07);
+  --bg-input: #050506;
+  --border-hairline: rgba(237, 237, 237, 0.09);
+  --border-strong: rgba(237, 237, 237, 0.18);
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --btn-primary-bg: #f4f4f5;
+  --btn-primary-fg: #09090b;
+  --positive: #4cc38a;
+  --positive-soft: rgba(76, 195, 138, 0.12);
+  --negative: #e5484d;
+  --negative-soft: rgba(229, 72, 77, 0.12);
+  --warning: #d99b26;
+  --warning-soft: rgba(217, 155, 38, 0.12);
+  --shadow-card: none;
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 body {
@@ -73,7 +83,7 @@ body {
 }
 
 *:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--text-primary);
   outline-offset: 2px;
 }
 
@@ -83,34 +93,67 @@ body {
 
 .surface-card {
   background-color: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-card);
 }
 
-.surface-elevated {
-  background-color: var(--bg-surface-elevated);
-  border: 1px solid var(--border-subtle);
+.surface-raised {
+  background-color: var(--bg-raised);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--highlight-top);
 }
 
 .surface-input {
   background-color: var(--bg-input);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-hairline);
   color: var(--text-primary);
+  transition: border-color 150ms var(--ease-out);
 }
 
 .surface-input:focus {
-  border-color: var(--accent);
+  border-color: var(--border-strong);
+  outline: none;
+}
+
+.btn-primary {
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  box-shadow: var(--highlight-top);
+  transition: opacity 150ms var(--ease-out), transform 120ms var(--ease-out);
+}
+
+.btn-primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn-secondary {
+  background-color: var(--bg-raised);
+  color: var(--text-primary);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--highlight-top);
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), transform 120ms var(--ease-out);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.btn-secondary:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .interactive-hover {
-  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, transform 120ms ease;
+  transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
 }
 
 .interactive-hover:hover {
   background-color: var(--bg-hover);
 }
 
-/* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -121,7 +164,7 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--border-hover);
+  background: var(--border-strong);
   border-radius: 999px;
 }
 

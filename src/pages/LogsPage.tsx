@@ -68,11 +68,11 @@ export function LogsPage() {
     <div className="h-full flex flex-col p-6 gap-4 overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold text-[var(--text-primary)]">
+          <h1 className="text-lg font-medium text-[var(--text-primary)]">
             Logs
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Live sing-box core & connection diagnostics
+            Live sing-box core and connection diagnostics
           </p>
         </div>
 
@@ -80,51 +80,52 @@ export function LogsPage() {
           <button
             type="button"
             onClick={() => setPaused((p) => !p)}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl surface-card text-xs font-medium text-[var(--text-primary)] interactive-hover cursor-pointer"
+            className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
           >
             {paused ? (
-              <Play className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
+              <Play className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
             ) : (
-              <Pause className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
+              <Pause className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
             )}
             <span>{paused ? "Resume" : "Pause"}</span>
           </button>
           <button
             type="button"
             onClick={copyAll}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl surface-card text-xs font-medium text-[var(--text-primary)] interactive-hover cursor-pointer"
+            className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
           >
-            <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+            <Copy className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
             <span>Copy</span>
           </button>
           <button
             type="button"
             onClick={clearLogs}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl surface-card text-xs font-medium text-rose-500 hover:border-rose-500/40 cursor-pointer"
+            className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium text-[var(--negative)] cursor-pointer"
           >
-            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
             <span>Clear</span>
           </button>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[200px]">
           <Search
-            className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2"
+            className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
+            strokeWidth={1.5}
             aria-hidden="true"
           />
           <input
             type="text"
-            aria-label="Search log messages"
+            aria-label="Search logs"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search log messages..."
-            className="surface-input w-full pl-9 pr-3.5 py-2 rounded-xl text-xs placeholder:text-[var(--text-muted)] focus:outline-none"
+            placeholder="Search"
+            className="surface-input w-full h-9 pl-9 pr-3 rounded-lg text-xs placeholder:text-[var(--text-muted)]"
           />
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-xl surface-card">
+        <div className="flex items-center gap-1 p-1 rounded-lg surface-card">
           {LEVEL_TABS.map((t) => {
             const active = filter === t.id;
             return (
@@ -132,47 +133,49 @@ export function LogsPage() {
                 key={t.id}
                 type="button"
                 onClick={() => setFilter(t.id)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                className={`h-7 px-2.5 rounded-md text-xs transition-colors duration-150 tabular-nums cursor-pointer ${
                   active
-                    ? "bg-[var(--accent)] text-white"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    ? "surface-raised font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] interactive-hover hover:text-[var(--text-primary)]"
                 }`}
               >
-                {t.label} ({counts[t.id]})
+                {t.label} <span className="font-mono">{counts[t.id]}</span>
               </button>
             );
           })}
         </div>
       </div>
 
-      <div className="flex-1 surface-card rounded-2xl p-4 overflow-y-auto font-mono text-[11.5px] space-y-1">
+      <div className="flex-1 surface-card rounded-xl p-4 overflow-y-auto font-mono text-xs space-y-1">
         {visibleLogs.length === 0 ? (
           <div className="h-full flex items-center justify-center text-[var(--text-muted)]">
-            No log entries yet.
+            No log entries
           </div>
         ) : (
           visibleLogs.map((l, idx) => (
             <div
               key={idx}
-              className="flex items-start gap-2.5 leading-relaxed px-2 py-0.5 rounded interactive-hover"
+              className="flex items-start gap-3 leading-relaxed px-2 py-0.5 rounded interactive-hover"
             >
               <span className="text-[var(--text-muted)] shrink-0 tabular-nums">
                 {l.timestamp}
               </span>
               <span
-                className={`uppercase font-semibold shrink-0 w-11 ${
+                className={`uppercase font-medium shrink-0 w-11 ${
                   l.level === "error"
-                    ? "text-rose-500"
+                    ? "text-[var(--negative)]"
                     : l.level === "warn"
-                      ? "text-amber-500"
+                      ? "text-[var(--warning)]"
                       : l.level === "debug"
                         ? "text-[var(--text-muted)]"
-                        : "text-emerald-500"
+                        : "text-[var(--positive)]"
                 }`}
               >
                 {l.level}
               </span>
-              <span className="text-[var(--accent)] shrink-0">[{l.source}]</span>
+              <span className="text-[var(--text-secondary)] shrink-0">
+                [{l.source}]
+              </span>
               <span className="text-[var(--text-primary)] break-all">
                 {l.message}
               </span>

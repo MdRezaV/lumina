@@ -40,15 +40,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   customCorePath: null,
 };
 
-export interface TrafficSample {
-  up: number;
-  down: number;
-}
-
-const HISTORY_LEN = 24;
-const emptyHistory = (): TrafficSample[] =>
-  Array.from({ length: HISTORY_LEN }, () => ({ up: 0, down: 0 }));
-
 interface LuminaContextValue {
   loading: boolean;
   activeTab: NavTab;
@@ -61,7 +52,6 @@ interface LuminaContextValue {
   rules: RouteRule[];
   connection: ConnectionSnapshot;
   stats: TrafficStats;
-  trafficHistory: TrafficSample[];
   logs: LogEntry[];
   coreInfo: CoreInfo;
   toast: { message: string; kind: "info" | "error" | "success" } | null;
@@ -123,8 +113,6 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     totalDown: 0,
     uptimeSecs: 0,
   });
-  const [trafficHistory, setTrafficHistory] =
-    useState<TrafficSample[]>(emptyHistory);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [coreInfo, setCoreInfo] = useState<CoreInfo>({ installed: false });
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -168,16 +156,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     const unlisteners: Promise<() => void>[] = [
       onStatusEvent((snap) => {
         setConnection(snap);
-        if (snap.status === "disconnected") {
-          setTrafficHistory(emptyHistory());
-        }
       }),
       onStatsEvent((s) => {
         setStats(s);
-        setTrafficHistory((prev) => [
-          ...prev.slice(1),
-          { up: s.upSpeed, down: s.downSpeed },
-        ]);
       }),
       onLogEvent((entry) =>
         setLogs((prev) => [...prev.slice(-599), entry])
@@ -380,7 +361,6 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     rules,
     connection,
     stats,
-    trafficHistory,
     logs,
     coreInfo,
     toast,

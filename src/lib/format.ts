@@ -38,26 +38,26 @@ export function latencyTone(ms?: number | null): {
     return {
       label: "—",
       colorClass: "text-[var(--text-muted)]",
-      dotClass: "bg-slate-500/40",
+      dotClass: "bg-[var(--text-muted)]",
     };
   }
   if (ms < 180) {
     return {
       label: `${ms} ms`,
-      colorClass: "text-emerald-400",
-      dotClass: "bg-emerald-400",
+      colorClass: "text-[var(--positive)]",
+      dotClass: "bg-[var(--positive)]",
     };
   }
   if (ms < 450) {
     return {
       label: `${ms} ms`,
-      colorClass: "text-amber-400",
-      dotClass: "bg-amber-400",
+      colorClass: "text-[var(--warning)]",
+      dotClass: "bg-[var(--warning)]",
     };
   }
   return {
     label: `${ms} ms`,
-    colorClass: "text-rose-400",
-    dotClass: "bg-rose-400",
+    colorClass: "text-[var(--negative)]",
+    dotClass: "bg-[var(--negative)]",
   };
 }
