@@ -12,8 +12,12 @@ const LEVEL_TABS: { id: LogLevel | "all"; label: string }[] = [
 ];
 
 export function LogsPage() {
-  const { logs, clearLogs, showToast } = useLumina();
-  const [filter, setFilter] = useState<LogLevel | "all">("all");
+  const { logs, settings, saveSettings, clearLogs, showToast } = useLumina();
+  const filter: LogLevel | "all" = LEVEL_TABS.some(
+    (t) => t.id === settings.logLevelFilter
+  )
+    ? (settings.logLevelFilter as LogLevel | "all")
+    : "all";
   const [query, setQuery] = useState("");
   const [paused, setPaused] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -132,7 +136,9 @@ export function LogsPage() {
               <button
                 key={t.id}
                 type="button"
-                onClick={() => setFilter(t.id)}
+                onClick={() =>
+                  saveSettings({ ...settings, logLevelFilter: t.id })
+                }
                 className={`h-8 px-3 rounded-md text-[13px] transition-colors duration-150 tabular-nums cursor-pointer ${
                   active
                     ? "surface-raised font-medium text-[var(--text-primary)]"

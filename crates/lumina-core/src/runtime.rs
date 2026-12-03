@@ -36,6 +36,7 @@ pub struct LuminaRuntime {
     pub core: SharedCore,
     pub profiles: Arc<Mutex<Vec<Profile>>>,
     pub active_profile_id: Arc<Mutex<Option<String>>>,
+    pub was_connected: Arc<Mutex<bool>>,
     pub settings: Arc<Mutex<AppSettings>>,
     pub rules: Arc<Mutex<Vec<RouteRule>>>,
     pub auth: Arc<AuthManager>,
@@ -70,6 +71,7 @@ impl LuminaRuntime {
             core: Arc::new(Mutex::new(CoreState::default())),
             profiles: Arc::new(Mutex::new(profiles)),
             active_profile_id: Arc::new(Mutex::new(persisted_state.active_profile_id)),
+            was_connected: Arc::new(Mutex::new(persisted_state.was_connected)),
             settings: Arc::new(Mutex::new(settings)),
             rules: Arc::new(Mutex::new(rules)),
             auth,
@@ -77,6 +79,47 @@ impl LuminaRuntime {
             speed_test_cancel: Arc::new(AtomicBool::new(false)),
             speed_test_running: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    fn persist_state(
+        &self,
+        active_profile_id: Option<String>,
+        was_connected: bool,
+    ) -> Result<(), String> {
+        self.storage.save_state(&PersistedState {
+            active_profile_id,
+            was_connected,
+        })
+    }
+
+    pub async fn maybe_auto_connect_on_startup(&self) {
+        let should_connect = {
+            let settings = self.settings.lock().await;
+            settings.auto_connect
+        };
+        if !should_connect {
+            return;
+        }
+        {
+            let mut guard = self.core.lock().await;
+            push_log(
+                &mut guard,
+                Some(&self.events),
+                LogLevel::Info,
+                "core",
+                "Auto-connecting on service startup...",
+            );
+        }
+        if let Err(err) = self.connect().await {
+            let mut guard = self.core.lock().await;
+            push_log(
+                &mut guard,
+                Some(&self.events),
+                LogLevel::Warn,
+                "core",
+                format!("Auto-connect on startup failed: {err}"),
+            );
+        }
     }
 
     pub fn app_data_dir(&self) -> PathBuf {
@@ -137,9 +180,8 @@ impl LuminaRuntime {
         let mut active_id = self.active_profile_id.lock().await;
         if active_id.is_none() {
             *active_id = Some(profile.id.clone());
-            self.storage.save_state(&PersistedState {
-                active_profile_id: active_id.clone(),
-            })?;
+            let was_connected = *self.was_connected.lock().await;
+            self.persist_state(active_id.clone(), was_connected)?;
         }
         Ok(profile)
     }
@@ -232,9 +274,8 @@ impl LuminaRuntime {
         let mut active_id = self.active_profile_id.lock().await;
         if active_id.is_none() {
             *active_id = Some(profile.id.clone());
-            self.storage.save_state(&PersistedState {
-                active_profile_id: active_id.clone(),
-            })?;
+            let was_connected = *self.was_connected.lock().await;
+            self.persist_state(active_id.clone(), was_connected)?;
         }
         Ok(profile)
     }
@@ -307,9 +348,8 @@ impl LuminaRuntime {
         let mut active_id = self.active_profile_id.lock().await;
         if active_id.as_deref() == Some(&profile_id) {
             *active_id = profiles.first().map(|p| p.id.clone());
-            self.storage.save_state(&PersistedState {
-                active_profile_id: active_id.clone(),
-            })?;
+            let was_connected = *self.was_connected.lock().await;
+            self.persist_state(active_id.clone(), was_connected)?;
         }
         Ok(())
     }
@@ -323,9 +363,8 @@ impl LuminaRuntime {
 
         let mut active_id = self.active_profile_id.lock().await;
         *active_id = Some(profile_id);
-        self.storage.save_state(&PersistedState {
-            active_profile_id: active_id.clone(),
-        })?;
+        let was_connected = *self.was_connected.lock().await;
+        self.persist_state(active_id.clone(), was_connected)?;
         Ok(())
     }
 
@@ -890,11 +929,25 @@ impl LuminaRuntime {
             let _ = clear_system_proxy();
         }
 
+        {
+            let mut wc = self.was_connected.lock().await;
+            *wc = true;
+            let active = self.active_profile_id.lock().await.clone();
+            let _ = self.persist_state(active, true);
+        }
+
         Ok(())
     }
 
     pub async fn disconnect(&self) -> Result<(), String> {
-        stop_core(&self.core, &self.events, true).await
+        let res = stop_core(&self.core, &self.events, true).await;
+        {
+            let mut wc = self.was_connected.lock().await;
+            *wc = false;
+            let active = self.active_profile_id.lock().await.clone();
+            let _ = self.persist_state(active, false);
+        }
+        res
     }
 
     pub async fn save_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {

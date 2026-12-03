@@ -87,6 +87,7 @@ export interface RouteRule {
 export type ChainStatus = "none" | "extraSecurity" | "unblocker";
 export type ChainMode = "warp" | "profile";
 export type SpeedTestDirection = "download" | "upload" | "both";
+export type ProxySortBy = "default" | "latency" | "speed" | "name";
 
 export interface SpeedTestProgress {
   running: boolean;
@@ -155,6 +156,10 @@ export interface AppSettings {
   unblockerMode: ChainMode;
   unblockerProfileId?: string | null;
   warpConfig?: WarpConfig | null;
+  proxySortBy: ProxySortBy;
+  proxyProtocolFilter: string;
+  showRestingProxies: boolean;
+  logLevelFilter: string;
 }
 
 export type ConnectionStatus =

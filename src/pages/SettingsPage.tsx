@@ -18,9 +18,10 @@ import {
   X,
 } from "lucide-react";
 import { ToggleSwitch } from "../components/ToggleSwitch";
+import { Select } from "../components/Select";
 import { api, localService } from "../lib/tauri";
 import { useLumina } from "../store/useLuminaStore";
-import type { AppSettings, ThemeMode } from "../types/lumina";
+import type { AppSettings, ProxySortBy, ThemeMode } from "../types/lumina";
 
 const THEME_OPTIONS: {
   id: ThemeMode;
@@ -215,6 +216,36 @@ export function SettingsPage() {
             label="Minimize to system tray on close"
             description="Keep UI running in tray when window closes"
           />
+
+          <ToggleSwitch
+            checked={draft.autoConnect}
+            onChange={(val) => update("autoConnect", val)}
+            label="Auto-connect on service startup"
+            description="Automatically start the active tunnel when luminad boots"
+          />
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+            <div>
+              <div className="text-sm font-medium text-[var(--text-primary)]">
+                Default proxy sort
+              </div>
+              <div className="text-xs text-[var(--text-muted)]">
+                Saved sort order for the Proxies list
+              </div>
+            </div>
+            <Select<ProxySortBy>
+              ariaLabel="Default proxy sort"
+              value={draft.proxySortBy}
+              onChange={(val) => update("proxySortBy", val)}
+              className="w-full sm:w-44"
+              options={[
+                { value: "default", label: "Default" },
+                { value: "latency", label: "Latency" },
+                { value: "speed", label: "Speed" },
+                { value: "name", label: "Name" },
+              ]}
+            />
+          </div>
         </div>
 
         {/* Inbound ports & proxy listener */}

@@ -14,8 +14,7 @@ import { SignalBars } from "../components/SignalBars";
 import { SpeedTestModal } from "../components/SpeedTestModal";
 import { latencyTone } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
-
-type SortBy = "default" | "latency" | "speed" | "name";
+import type { ProxySortBy } from "../types/lumina";
 
 const COUNTRY_NAMES: Record<string, string> = {
   DE: "Germany",
@@ -67,11 +66,11 @@ export function ProxiesPage() {
   } = useLumina();
 
   const [query, setQuery] = useState("");
-  const [protocolFilter, setProtocolFilter] = useState<string>("all");
-  const [sortBy, setSortBy] = useState<SortBy>("default");
+  const protocolFilter = settings.proxyProtocolFilter || "all";
+  const sortBy: ProxySortBy = settings.proxySortBy || "default";
+  const showResting = settings.showRestingProxies ?? false;
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testingSpeedId, setTestingSpeedId] = useState<string | null>(null);
-  const [showResting, setShowResting] = useState(false);
   const [speedModalOpen, setSpeedModalOpen] = useState(false);
 
   const availableProtocols = useMemo(() => {
@@ -420,11 +419,11 @@ export function ProxiesPage() {
           ]}
         />
 
-        <Select<SortBy>
+        <Select<ProxySortBy>
           ariaLabel="Sort proxies"
           value={sortBy}
-          onChange={setSortBy}
-          className="w-40"
+          onChange={(v) => saveSettings({ ...settings, proxySortBy: v })}
+          className="w-full sm:w-40"
           options={[
             { value: "default", label: "Sort: Default" },
             { value: "latency", label: "Sort: Latency" },
@@ -467,7 +466,9 @@ export function ProxiesPage() {
               <button
                 key={proto}
                 type="button"
-                onClick={() => setProtocolFilter(proto)}
+                onClick={() =>
+                  saveSettings({ ...settings, proxyProtocolFilter: proto })
+                }
                 className={`h-8 px-3 rounded-md text-[13px] transition-colors duration-150 cursor-pointer ${
                   active
                     ? "surface-raised font-medium text-[var(--text-primary)]"
@@ -542,7 +543,12 @@ export function ProxiesPage() {
           <div className="space-y-3 pt-2">
             <button
               type="button"
-              onClick={() => setShowResting((v) => !v)}
+              onClick={() =>
+                saveSettings({
+                  ...settings,
+                  showRestingProxies: !showResting,
+                })
+              }
               className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
             >
               <ChevronDown

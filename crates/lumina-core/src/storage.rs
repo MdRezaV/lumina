@@ -77,3 +77,54 @@ impl Storage {
         self.write_json_atomic("state.json", state)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Storage;
+    use crate::models::{AppSettings, ProxySortBy};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("lumina-storage-test-{name}-{nanos}"))
+    }
+
+    #[test]
+    fn saves_and_loads_settings_and_partial_json_compat() {
+        let dir = temp_dir("settings");
+        let storage = Storage::new(dir.clone()).unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.proxy_sort_by = ProxySortBy::Latency;
+        settings.proxy_protocol_filter = "vless".to_string();
+        settings.show_resting_proxies = true;
+        settings.log_level_filter = "warn".to_string();
+        settings.auto_connect = true;
+        storage.save_settings(&settings).unwrap();
+
+        let loaded = storage.load_settings();
+        assert_eq!(loaded.proxy_sort_by, ProxySortBy::Latency);
+        assert_eq!(loaded.proxy_protocol_filter, "vless");
+        assert!(loaded.show_resting_proxies);
+        assert_eq!(loaded.log_level_filter, "warn");
+        assert!(loaded.auto_connect);
+
+        // Older partial settings.json missing new fields should still preserve existing ones.
+        fs::write(
+            dir.join("settings.json"),
+            r#"{"theme":"black","mixedPort":23456,"allowInsecure":false}"#,
+        )
+        .unwrap();
+        let partial = storage.load_settings();
+        assert_eq!(partial.mixed_port, 23456);
+        assert!(!partial.allow_insecure);
+        assert_eq!(partial.proxy_sort_by, ProxySortBy::Default);
+        assert_eq!(partial.proxy_protocol_filter, "all");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -274,8 +274,22 @@ pub struct WarpConfig {
     pub mtu: u16,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn default_filter_all() -> String {
+    "all".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
+pub enum ProxySortBy {
+    #[default]
+    Default,
+    Latency,
+    Speed,
+    Name,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
     pub theme: ThemeMode,
     pub proxy_mode: ProxyMode,
@@ -322,6 +336,14 @@ pub struct AppSettings {
     pub unblocker_profile_id: Option<String>,
     #[serde(default)]
     pub warp_config: Option<WarpConfig>,
+    #[serde(default)]
+    pub proxy_sort_by: ProxySortBy,
+    #[serde(default = "default_filter_all")]
+    pub proxy_protocol_filter: String,
+    #[serde(default)]
+    pub show_resting_proxies: bool,
+    #[serde(default = "default_filter_all")]
+    pub log_level_filter: String,
 }
 
 impl Default for AppSettings {
@@ -358,6 +380,10 @@ impl Default for AppSettings {
             unblocker_mode: ChainMode::Warp,
             unblocker_profile_id: None,
             warp_config: None,
+            proxy_sort_by: ProxySortBy::Default,
+            proxy_protocol_filter: "all".to_string(),
+            show_resting_proxies: false,
+            log_level_filter: "all".to_string(),
         }
     }
 }
@@ -438,9 +464,10 @@ pub struct BootstrapState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct PersistedState {
     pub active_profile_id: Option<String>,
+    pub was_connected: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

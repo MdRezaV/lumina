@@ -129,11 +129,39 @@ async fn serve(args: &[String]) -> Result<(), String> {
     }
 
     let rt = Arc::new(LuminaRuntime::init(default_data_dir())?);
+    tokio::spawn({
+        let rt = Arc::clone(&rt);
+        async move {
+            rt.maybe_auto_connect_on_startup().await;
+        }
+    });
     let rt_shutdown = Arc::clone(&rt);
+
+    #[cfg(unix)]
+    let shutdown_signal = async {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        match sigterm {
+            Some(ref mut s) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = s.recv() => {}
+                }
+            }
+            None => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let shutdown_signal = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
 
     tokio::select! {
         res = serve_http(rt, bind, port, web_dir) => res,
-        _ = tokio::signal::ctrl_c() => {
+        _ = shutdown_signal => {
             eprintln!("luminad: shutting down...");
             let _ = stop_core(&rt_shutdown.core, &rt_shutdown.events, true).await;
             Ok(())

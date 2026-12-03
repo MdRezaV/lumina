@@ -70,7 +70,21 @@ const DEFAULT_SETTINGS: AppSettings = {
   unblockerMode: "warp",
   unblockerProfileId: null,
   warpConfig: null,
+  proxySortBy: "default",
+  proxyProtocolFilter: "all",
+  showRestingProxies: false,
+  logLevelFilter: "all",
 };
+
+const VALID_TABS: NavTab[] = [
+  "home",
+  "proxies",
+  "profiles",
+  "chain",
+  "routing",
+  "logs",
+  "settings",
+];
 
 interface LuminaContextValue {
   loading: boolean;
@@ -162,7 +176,17 @@ export function applyThemeClass(theme: ThemeMode) {
 
 export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<NavTab>("home");
+  const [activeTab, setActiveTabState] = useState<NavTab>(() => {
+    if (typeof window === "undefined") return "home";
+    const saved = window.localStorage.getItem("lumina.activeTab") as NavTab | null;
+    return saved && VALID_TABS.includes(saved) ? saved : "home";
+  });
+  const setActiveTab = useCallback((tab: NavTab) => {
+    setActiveTabState(tab);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("lumina.activeTab", tab);
+    }
+  }, []);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -224,12 +248,13 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       const data = await api.getBootstrapState();
       setProfiles(data.profiles);
       setActiveProfileId(data.activeProfileId ?? null);
-      setSettings(data.settings);
+      const mergedSettings = { ...DEFAULT_SETTINGS, ...data.settings };
+      setSettings(mergedSettings);
       setRules(data.rules);
       setConnection(data.connection);
       setCoreInfo(data.coreInfo);
       setLogs(data.logs);
-      applyThemeClass(data.settings.theme);
+      applyThemeClass(mergedSettings.theme);
       setServiceReachable(true);
     } catch (err) {
       showToast(String(err), "error");
