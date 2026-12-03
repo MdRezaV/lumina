@@ -50,7 +50,6 @@ export function ProxiesPage() {
     activeProfile,
     activeNode,
     settings,
-    connection,
     resolvedAutoNodeName,
     pingingAll,
     speedTestProgress,
@@ -172,10 +171,6 @@ export function ProxiesPage() {
   };
 
   const handleOpenSpeedTest = () => {
-    if (connection.status !== "connected") {
-      showToast("Connect first to run speed test", "info");
-      return;
-    }
     setSpeedModalOpen(true);
   };
 
@@ -269,10 +264,6 @@ export function ProxiesPage() {
               title="Speed test"
               onClick={async (e) => {
                 e.stopPropagation();
-                if (connection.status !== "connected") {
-                  showToast("Connect first to run speed test", "info");
-                  return;
-                }
                 setTestingSpeedId(node.id);
                 try {
                   await testNodeSpeed(activeProfile.id, node.id);

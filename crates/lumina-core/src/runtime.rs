@@ -777,12 +777,22 @@ impl LuminaRuntime {
         profile_id: String,
         node_id: String,
     ) -> Result<SpeedTestNodeResult, String> {
-        let (clash_port, http_port, prev_tag, direction, size_bytes, speed_timeout, down_url, up_url) = {
+        let (
+            use_existing_singbox,
+            clash_port,
+            http_port,
+            prev_tag,
+            direction,
+            size_bytes,
+            speed_timeout,
+            down_url,
+            up_url,
+            settings_snapshot,
+        ) = {
             let guard = self.core.lock().await;
-            if guard.connection.status != ConnectionStatus::Connected {
-                return Err("Connect first to run speed test through the tunnel.".to_string());
-            }
             let settings = self.settings.lock().await;
+            let existing = guard.connection.status == ConnectionStatus::Connected
+                && guard.active_core == CoreType::SingBox;
             let prev = if settings.auto_select {
                 "auto".to_string()
             } else if let Some(ref aid) = guard.connection.active_node_id {
@@ -792,6 +802,7 @@ impl LuminaRuntime {
             };
             let bytes = (settings.speed_test_size_mb.clamp(1, 50) as usize) * 1_000_000;
             (
+                existing,
                 guard.clash_api_port,
                 settings.http_port,
                 prev,
@@ -800,6 +811,7 @@ impl LuminaRuntime {
                 settings.speed_test_timeout_secs as u64,
                 settings.speed_test_download_url.clone(),
                 settings.speed_test_upload_url.clone(),
+                settings.clone(),
             )
         };
 
@@ -809,35 +821,97 @@ impl LuminaRuntime {
             format!("node-{node_id}")
         };
 
-        if let Err(raw) = switch_active_proxy(clash_port, &target_tag).await {
-            let err = classify_error(&raw);
-            if node_id != "auto" {
-                let mut profiles = self.profiles.lock().await;
-                if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
-                    if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node_id) {
-                        n.last_error = Some(err.clone());
+        let mut ephemeral: Option<(tokio::process::Child, PathBuf)> = None;
+        let (effective_clash_port, effective_http_port) = if use_existing_singbox {
+            if let Err(raw) = switch_active_proxy(clash_port, &target_tag).await {
+                let err = classify_error(&raw);
+                if node_id != "auto" {
+                    let mut profiles = self.profiles.lock().await;
+                    if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+                        if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node_id) {
+                            n.last_error = Some(err.clone());
+                        }
+                        let _ = self.storage.save_profiles(&profiles);
                     }
-                    let _ = self.storage.save_profiles(&profiles);
+                }
+                let mut guard = self.core.lock().await;
+                push_log(
+                    &mut guard,
+                    Some(&self.events),
+                    LogLevel::Warn,
+                    "test",
+                    format!("Speed test failed for {target_tag}: {err}"),
+                );
+                return Ok(SpeedTestNodeResult {
+                    download_mbps: None,
+                    upload_mbps: None,
+                    error: Some(err),
+                });
+            }
+            (clash_port, http_port)
+        } else {
+            let (mut profile, all_profiles) = {
+                let profiles = self.profiles.lock().await;
+                let p = profiles
+                    .iter()
+                    .find(|p| p.id == profile_id)
+                    .cloned()
+                    .ok_or_else(|| "Profile not found".to_string())?;
+                (p, profiles.clone())
+            };
+            if node_id != "auto" {
+                profile.active_node_id = Some(node_id.clone());
+            }
+            let eph_mixed = pick_free_port()?;
+            let eph_http = pick_free_port()?;
+            let eph_api = pick_free_port()?;
+            let mut eph_settings = settings_snapshot.clone();
+            eph_settings.proxy_mode = ProxyMode::ProxyOnly;
+            eph_settings.allow_lan = false;
+            eph_settings.mixed_port = eph_mixed;
+            eph_settings.http_port = eph_http;
+            eph_settings.clash_api_port = eph_api;
+            if node_id != "auto" {
+                eph_settings.auto_select = false;
+            }
+
+            let cfg = match eph_settings.core_type {
+                CoreType::SingBox => {
+                    generate_singbox_config(&profile, &all_profiles, &eph_settings, &[])
+                }
+                CoreType::Xray => {
+                    generate_xray_config(&profile, &all_profiles, &eph_settings, &[])?
+                }
+            };
+            let spawned = spawn_ephemeral_core(
+                &self.app_data_dir(),
+                &eph_settings,
+                cfg,
+                "single",
+            )
+            .await?;
+            ephemeral = Some(spawned);
+
+            if eph_settings.core_type == CoreType::SingBox {
+                if let Err(raw) = switch_active_proxy(eph_api, &target_tag).await {
+                    if let Some((mut child, path)) = ephemeral.take() {
+                        let _ = child.kill().await;
+                        let _ = std::fs::remove_file(path);
+                    }
+                    let err = classify_error(&raw);
+                    return Ok(SpeedTestNodeResult {
+                        download_mbps: None,
+                        upload_mbps: None,
+                        error: Some(err),
+                    });
                 }
             }
-            let mut guard = self.core.lock().await;
-            push_log(
-                &mut guard,
-                Some(&self.events),
-                LogLevel::Warn,
-                "test",
-                format!("Speed test failed for {target_tag}: {err}"),
-            );
-            return Ok(SpeedTestNodeResult {
-                download_mbps: None,
-                upload_mbps: None,
-                error: Some(err),
-            });
-        }
+            (eph_api, eph_http)
+        };
 
         let mut errors: Vec<String> = Vec::new();
         let down = if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
-            match test_speed_via_http_proxy(http_port, size_bytes, speed_timeout, &down_url).await {
+            match test_speed_via_http_proxy(effective_http_port, size_bytes, speed_timeout, &down_url).await {
                 Ok(v) => Some(v),
                 Err(e) => {
                     errors.push(e);
@@ -848,7 +922,7 @@ impl LuminaRuntime {
             None
         };
         let up = if matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both) {
-            match test_upload_via_http_proxy(http_port, size_bytes, speed_timeout, &up_url).await {
+            match test_upload_via_http_proxy(effective_http_port, size_bytes, speed_timeout, &up_url).await {
                 Ok(v) => Some(v),
                 Err(e) => {
                     errors.push(e);
@@ -859,7 +933,14 @@ impl LuminaRuntime {
             None
         };
 
-        let _ = switch_active_proxy(clash_port, &prev_tag).await;
+        if use_existing_singbox {
+            let _ = switch_active_proxy(effective_clash_port, &prev_tag).await;
+        }
+        if let Some((mut child, path)) = ephemeral.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            let _ = std::fs::remove_file(path);
+        }
         let combined_error = if errors.is_empty() {
             None
         } else {
@@ -916,17 +997,25 @@ impl LuminaRuntime {
             return Err("A speed test is already running.".to_string());
         }
 
-        let (clash_port, http_port, prev_tag, speed_timeout, down_url, up_url) = {
+        let (
+            use_existing_singbox,
+            clash_port,
+            http_port,
+            prev_tag,
+            speed_timeout,
+            down_url,
+            up_url,
+            settings_snapshot,
+        ) = {
             let guard = self.core.lock().await;
-            if guard.connection.status != ConnectionStatus::Connected {
-                return Err("Connect first to run speed test through the tunnel.".to_string());
-            }
             let mut settings = self.settings.lock().await;
             settings.speed_test_direction = direction.clone();
             settings.speed_test_size_mb = size_mb.clamp(1, 50);
             settings.speed_test_limit = limit;
             self.storage.save_settings(&settings)?;
 
+            let existing = guard.connection.status == ConnectionStatus::Connected
+                && guard.active_core == CoreType::SingBox;
             let prev = if settings.auto_select {
                 "auto".to_string()
             } else if let Some(ref aid) = guard.connection.active_node_id {
@@ -935,12 +1024,14 @@ impl LuminaRuntime {
                 "auto".to_string()
             };
             (
+                existing,
                 guard.clash_api_port,
                 settings.http_port,
                 prev,
                 settings.speed_test_timeout_secs as u64,
                 settings.speed_test_download_url.clone(),
                 settings.speed_test_upload_url.clone(),
+                settings.clone(),
             )
         };
 
@@ -963,6 +1054,7 @@ impl LuminaRuntime {
         let storage_arc = Arc::clone(&self.storage);
         let core_arc = Arc::clone(&self.core);
         let events_tx = self.events.clone();
+        let app_data_dir = self.app_data_dir();
         let size_bytes = (size_mb.clamp(1, 50) as usize) * 1_000_000;
 
         tokio::spawn(async move {
@@ -978,17 +1070,46 @@ impl LuminaRuntime {
                 last_error: None,
             }));
 
+            let mut shared_ephemeral: Option<(tokio::process::Child, PathBuf, u16, u16)> = None;
+            if !use_existing_singbox && settings_snapshot.core_type == CoreType::SingBox {
+                let (profile_opt, all_profiles) = {
+                    let profiles = profiles_arc.lock().await;
+                    (
+                        profiles.iter().find(|p| p.id == profile_id).cloned(),
+                        profiles.clone(),
+                    )
+                };
+                if let Some(profile) = profile_opt {
+                    if let (Ok(m), Ok(h), Ok(a)) = (pick_free_port(), pick_free_port(), pick_free_port()) {
+                        let mut eph_settings = settings_snapshot.clone();
+                        eph_settings.proxy_mode = ProxyMode::ProxyOnly;
+                        eph_settings.allow_lan = false;
+                        eph_settings.mixed_port = m;
+                        eph_settings.http_port = h;
+                        eph_settings.clash_api_port = a;
+                        let cfg = generate_singbox_config(&profile, &all_profiles, &eph_settings, &[]);
+                        if let Ok((child, path)) =
+                            spawn_ephemeral_core(&app_data_dir, &eph_settings, cfg, "batch").await
+                        {
+                            shared_ephemeral = Some((child, path, a, h));
+                        }
+                    }
+                }
+            }
+
             let mut completed = 0usize;
             for (idx, nid) in targets.iter().enumerate() {
                 if cancel_flag.load(Ordering::SeqCst) {
                     break;
                 }
-                let still_connected = {
-                    let g = core_arc.lock().await;
-                    g.connection.status == ConnectionStatus::Connected
-                };
-                if !still_connected {
-                    break;
+                if use_existing_singbox {
+                    let still_connected = {
+                        let g = core_arc.lock().await;
+                        g.connection.status == ConnectionStatus::Connected
+                    };
+                    if !still_connected {
+                        break;
+                    }
                 }
 
                 let tag = format!("node-{nid}");
@@ -996,32 +1117,108 @@ impl LuminaRuntime {
                 let mut up = None;
                 let mut node_error: Option<String> = None;
 
-                if let Err(raw) = switch_active_proxy(clash_port, &tag).await {
-                    node_error = Some(classify_error(&raw));
+                if use_existing_singbox {
+                    if let Err(raw) = switch_active_proxy(clash_port, &tag).await {
+                        node_error = Some(classify_error(&raw));
+                    } else {
+                        let mut errs: Vec<String> = Vec::new();
+                        if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
+                            match test_speed_via_http_proxy(http_port, size_bytes, speed_timeout, &down_url).await {
+                                Ok(v) => down = Some(v),
+                                Err(e) => errs.push(e),
+                            }
+                        }
+                        if !cancel_flag.load(Ordering::SeqCst)
+                            && matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both)
+                        {
+                            match test_upload_via_http_proxy(http_port, size_bytes, speed_timeout, &up_url).await {
+                                Ok(v) => up = Some(v),
+                                Err(e) => errs.push(e),
+                            }
+                        }
+                        if !errs.is_empty() {
+                            node_error = Some(errs.join("; "));
+                        }
+                    }
+                } else if let Some((_, _, eph_clash, eph_http)) = shared_ephemeral {
+                    if let Err(raw) = switch_active_proxy(eph_clash, &tag).await {
+                        node_error = Some(classify_error(&raw));
+                    } else {
+                        let mut errs: Vec<String> = Vec::new();
+                        if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
+                            match test_speed_via_http_proxy(eph_http, size_bytes, speed_timeout, &down_url).await {
+                                Ok(v) => down = Some(v),
+                                Err(e) => errs.push(e),
+                            }
+                        }
+                        if !cancel_flag.load(Ordering::SeqCst)
+                            && matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both)
+                        {
+                            match test_upload_via_http_proxy(eph_http, size_bytes, speed_timeout, &up_url).await {
+                                Ok(v) => up = Some(v),
+                                Err(e) => errs.push(e),
+                            }
+                        }
+                        if !errs.is_empty() {
+                            node_error = Some(errs.join("; "));
+                        }
+                    }
                 } else {
-                    let mut errs: Vec<String> = Vec::new();
-                    if matches!(
-                        direction,
-                        SpeedTestDirection::Download | SpeedTestDirection::Both
-                    ) {
-                        match test_speed_via_http_proxy(http_port, size_bytes, speed_timeout, &down_url).await {
-                            Ok(v) => down = Some(v),
-                            Err(e) => errs.push(e),
-                        }
-                    }
-                    if !cancel_flag.load(Ordering::SeqCst)
-                        && matches!(
-                            direction,
-                            SpeedTestDirection::Upload | SpeedTestDirection::Both
+                    // Ephemeral per-node Xray (or fallback)
+                    let (mut profile_opt, all_profiles) = {
+                        let profiles = profiles_arc.lock().await;
+                        (
+                            profiles.iter().find(|p| p.id == profile_id).cloned(),
+                            profiles.clone(),
                         )
-                    {
-                        match test_upload_via_http_proxy(http_port, size_bytes, speed_timeout, &up_url).await {
-                            Ok(v) => up = Some(v),
-                            Err(e) => errs.push(e),
+                    };
+                    if let Some(ref mut profile) = profile_opt {
+                        profile.active_node_id = Some(nid.clone());
+                        match (pick_free_port(), pick_free_port(), pick_free_port()) {
+                            (Ok(m), Ok(h), Ok(a)) => {
+                                let mut eph_settings = settings_snapshot.clone();
+                                eph_settings.proxy_mode = ProxyMode::ProxyOnly;
+                                eph_settings.allow_lan = false;
+                                eph_settings.auto_select = false;
+                                eph_settings.mixed_port = m;
+                                eph_settings.http_port = h;
+                                eph_settings.clash_api_port = a;
+                                match generate_xray_config(profile, &all_profiles, &eph_settings, &[]) {
+                                    Ok(cfg) => {
+                                        match spawn_ephemeral_core(&app_data_dir, &eph_settings, cfg, "batch-xray").await {
+                                            Ok((mut child, path)) => {
+                                                let mut errs: Vec<String> = Vec::new();
+                                                if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
+                                                    match test_speed_via_http_proxy(h, size_bytes, speed_timeout, &down_url).await {
+                                                        Ok(v) => down = Some(v),
+                                                        Err(e) => errs.push(e),
+                                                    }
+                                                }
+                                                if !cancel_flag.load(Ordering::SeqCst)
+                                                    && matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both)
+                                                {
+                                                    match test_upload_via_http_proxy(h, size_bytes, speed_timeout, &up_url).await {
+                                                        Ok(v) => up = Some(v),
+                                                        Err(e) => errs.push(e),
+                                                    }
+                                                }
+                                                if !errs.is_empty() {
+                                                    node_error = Some(errs.join("; "));
+                                                }
+                                                let _ = child.kill().await;
+                                                let _ = child.wait().await;
+                                                let _ = std::fs::remove_file(path);
+                                            }
+                                            Err(e) => node_error = Some(e),
+                                        }
+                                    }
+                                    Err(e) => node_error = Some(e),
+                                }
+                            }
+                            _ => node_error = Some("Failed to allocate local port".to_string()),
                         }
-                    }
-                    if !errs.is_empty() {
-                        node_error = Some(errs.join("; "));
+                    } else {
+                        node_error = Some("Profile not found".to_string());
                     }
                 }
 
@@ -1071,7 +1268,14 @@ impl LuminaRuntime {
                 }));
             }
 
-            let _ = switch_active_proxy(clash_port, &prev_tag).await;
+            if use_existing_singbox {
+                let _ = switch_active_proxy(clash_port, &prev_tag).await;
+            }
+            if let Some((mut child, path, _, _)) = shared_ephemeral {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                let _ = std::fs::remove_file(path);
+            }
             running_flag.store(false, Ordering::SeqCst);
             let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
                 running: false,
@@ -1301,4 +1505,52 @@ impl LuminaRuntime {
         }
         Ok(service::service_status())
     }
+}
+
+fn pick_free_port() -> Result<u16, String> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed to bind ephemeral port: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to read ephemeral port: {e}"))?
+        .port();
+    Ok(port)
+}
+
+async fn spawn_ephemeral_core(
+    app_data_dir: &std::path::Path,
+    settings: &AppSettings,
+    config_json: serde_json::Value,
+    tag_id: &str,
+) -> Result<(tokio::process::Child, PathBuf), String> {
+    let bin = find_core_binary(app_data_dir, settings, &settings.core_type).ok_or_else(|| {
+        "Proxy core is not installed. Download it first from Home or Settings.".to_string()
+    })?;
+    let config_path = app_data_dir.join(format!("speedtest-{tag_id}.json"));
+    let config_str = serde_json::to_string_pretty(&config_json)
+        .map_err(|e| format!("Failed to serialize speedtest config: {e}"))?;
+    std::fs::write(&config_path, config_str)
+        .map_err(|e| format!("Failed to write speedtest config: {e}"))?;
+
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.arg("run")
+        .arg("-c")
+        .arg(&config_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    if settings.core_type == CoreType::Xray {
+        if let Some(parent) = bin.parent() {
+            cmd.env("XRAY_LOCATION_ASSET", parent);
+        }
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn speedtest core: {e}"))?;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    if let Ok(Some(status)) = child.try_wait() {
+        let _ = std::fs::remove_file(&config_path);
+        return Err(format!("Speedtest core exited immediately ({status})"));
+    }
+    Ok((child, config_path))
 }
