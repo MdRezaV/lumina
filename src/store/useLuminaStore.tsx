@@ -99,6 +99,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   muxMaxConnections: 4,
   muxPadding: false,
   coreLogLevel: "info",
+  latencyTestConcurrency: 8,
+  latencyTestRetries: 1,
+  preferTcpPing: false,
+  speedTestTimeoutSecs: 30,
+  speedTestDownloadUrl: "https://speed.cloudflare.com/__down?bytes={bytes}",
+  speedTestUploadUrl: "https://speed.cloudflare.com/__up",
+  subscriptionUserAgent: "Lumina/0.1.0",
 };
 
 const VALID_TABS: NavTab[] = [

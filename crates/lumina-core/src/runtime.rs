@@ -179,7 +179,7 @@ impl LuminaRuntime {
             let guard = self.core.lock().await;
             guard.clash_api_port
         };
-        let reachable = test_all_nodes(&nodes, None, 3000, "").await;
+        let reachable = test_all_nodes(&nodes, None, 3000, "", 8, 1).await;
         let mut candidates: Vec<(u32, String)> = reachable
             .iter()
             .filter_map(|(id, res)| res.latency_ms.map(|ms| (ms, id.clone())))
@@ -372,9 +372,15 @@ impl LuminaRuntime {
 
     async fn fetch_subscription(
         url: &str,
+        user_agent: &str,
     ) -> Result<(Vec<ProxyNode>, Option<SubscriptionInfo>, Option<String>, u32), String> {
+        let ua = if user_agent.trim().is_empty() {
+            "Lumina/0.1.0"
+        } else {
+            user_agent.trim()
+        };
         let client = reqwest::Client::builder()
-            .user_agent("HiddifyNext/2.0.5 (Lumina)")
+            .user_agent(ua)
             .timeout(Duration::from_secs(20))
             .build()
             .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
@@ -426,8 +432,9 @@ impl LuminaRuntime {
             return Err("Subscription URL must start with http:// or https://".to_string());
         }
 
+        let ua = self.settings.lock().await.subscription_user_agent.clone();
         let (nodes, sub_info, remote_title, update_interval) =
-            Self::fetch_subscription(&trimmed_url).await?;
+            Self::fetch_subscription(&trimmed_url, &ua).await?;
         let first_node_id = nodes.first().map(|n| n.id.clone());
         let resolved_name = if !name.trim().is_empty() {
             name.trim().to_string()
@@ -474,7 +481,9 @@ impl LuminaRuntime {
                 .ok_or_else(|| "Profile has no subscription URL to update.".to_string())?
         };
 
-        let (nodes, sub_info, _, update_interval) = Self::fetch_subscription(&sub_url).await?;
+        let ua = self.settings.lock().await.subscription_user_agent.clone();
+        let (nodes, sub_info, _, update_interval) =
+            Self::fetch_subscription(&sub_url, &ua).await?;
 
         let mut profiles = self.profiles.lock().await;
         let profile = profiles
@@ -638,15 +647,27 @@ impl LuminaRuntime {
             (node, port)
         };
 
-        let (test_url, timeout_ms) = {
+        let (test_url, timeout_ms, concurrency, retries, prefer_tcp) = {
             let s = self.settings.lock().await;
             (
                 s.connection_test_url.clone(),
                 s.latency_test_timeout_ms.clamp(500, 30000) as u64,
+                s.latency_test_concurrency as usize,
+                s.latency_test_retries as usize,
+                s.prefer_tcp_ping,
             )
         };
+        let effective_clash_port = if prefer_tcp { None } else { clash_port };
         let node_name = node.name.clone();
-        let result = test_all_nodes(&[node], clash_port, timeout_ms, &test_url).await;
+        let result = test_all_nodes(
+            &[node],
+            effective_clash_port,
+            timeout_ms,
+            &test_url,
+            concurrency,
+            retries,
+        )
+        .await;
         let res = result.get(&node_id).cloned().unwrap_or(LatencyTestResult {
             latency_ms: None,
             error: Some("No test result".to_string()),
@@ -696,14 +717,26 @@ impl LuminaRuntime {
             (profile.nodes.clone(), port)
         };
 
-        let (test_url, timeout_ms) = {
+        let (test_url, timeout_ms, concurrency, retries, prefer_tcp) = {
             let s = self.settings.lock().await;
             (
                 s.connection_test_url.clone(),
                 s.latency_test_timeout_ms.clamp(500, 30000) as u64,
+                s.latency_test_concurrency as usize,
+                s.latency_test_retries as usize,
+                s.prefer_tcp_ping,
             )
         };
-        let results = test_all_nodes(&nodes, clash_port, timeout_ms, &test_url).await;
+        let effective_clash_port = if prefer_tcp { None } else { clash_port };
+        let results = test_all_nodes(
+            &nodes,
+            effective_clash_port,
+            timeout_ms,
+            &test_url,
+            concurrency,
+            retries,
+        )
+        .await;
 
         let mut fail_count = 0usize;
         let mut first_error: Option<String> = None;
@@ -744,7 +777,7 @@ impl LuminaRuntime {
         profile_id: String,
         node_id: String,
     ) -> Result<SpeedTestNodeResult, String> {
-        let (clash_port, http_port, prev_tag, direction, size_bytes) = {
+        let (clash_port, http_port, prev_tag, direction, size_bytes, speed_timeout, down_url, up_url) = {
             let guard = self.core.lock().await;
             if guard.connection.status != ConnectionStatus::Connected {
                 return Err("Connect first to run speed test through the tunnel.".to_string());
@@ -764,6 +797,9 @@ impl LuminaRuntime {
                 prev,
                 settings.speed_test_direction.clone(),
                 bytes,
+                settings.speed_test_timeout_secs as u64,
+                settings.speed_test_download_url.clone(),
+                settings.speed_test_upload_url.clone(),
             )
         };
 
@@ -801,7 +837,7 @@ impl LuminaRuntime {
 
         let mut errors: Vec<String> = Vec::new();
         let down = if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
-            match test_speed_via_http_proxy(http_port, size_bytes).await {
+            match test_speed_via_http_proxy(http_port, size_bytes, speed_timeout, &down_url).await {
                 Ok(v) => Some(v),
                 Err(e) => {
                     errors.push(e);
@@ -812,7 +848,7 @@ impl LuminaRuntime {
             None
         };
         let up = if matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both) {
-            match test_upload_via_http_proxy(http_port, size_bytes).await {
+            match test_upload_via_http_proxy(http_port, size_bytes, speed_timeout, &up_url).await {
                 Ok(v) => Some(v),
                 Err(e) => {
                     errors.push(e);
@@ -880,7 +916,7 @@ impl LuminaRuntime {
             return Err("A speed test is already running.".to_string());
         }
 
-        let (clash_port, http_port, prev_tag) = {
+        let (clash_port, http_port, prev_tag, speed_timeout, down_url, up_url) = {
             let guard = self.core.lock().await;
             if guard.connection.status != ConnectionStatus::Connected {
                 return Err("Connect first to run speed test through the tunnel.".to_string());
@@ -898,7 +934,14 @@ impl LuminaRuntime {
             } else {
                 "auto".to_string()
             };
-            (guard.clash_api_port, settings.http_port, prev)
+            (
+                guard.clash_api_port,
+                settings.http_port,
+                prev,
+                settings.speed_test_timeout_secs as u64,
+                settings.speed_test_download_url.clone(),
+                settings.speed_test_upload_url.clone(),
+            )
         };
 
         let targets: Vec<String> = if limit > 0 {
@@ -961,7 +1004,7 @@ impl LuminaRuntime {
                         direction,
                         SpeedTestDirection::Download | SpeedTestDirection::Both
                     ) {
-                        match test_speed_via_http_proxy(http_port, size_bytes).await {
+                        match test_speed_via_http_proxy(http_port, size_bytes, speed_timeout, &down_url).await {
                             Ok(v) => down = Some(v),
                             Err(e) => errs.push(e),
                         }
@@ -972,7 +1015,7 @@ impl LuminaRuntime {
                             SpeedTestDirection::Upload | SpeedTestDirection::Both
                         )
                     {
-                        match test_upload_via_http_proxy(http_port, size_bytes).await {
+                        match test_upload_via_http_proxy(http_port, size_bytes, speed_timeout, &up_url).await {
                             Ok(v) => up = Some(v),
                             Err(e) => errs.push(e),
                         }

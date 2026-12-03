@@ -28,6 +28,7 @@ import type {
   Ipv6Mode,
   MuxProtocol,
   ProxySortBy,
+  SpeedTestDirection,
   ThemeMode,
   TunStack,
 } from "../types/lumina";
@@ -146,7 +147,7 @@ export function SettingsPage() {
 
   return (
     <div className="h-full flex flex-col p-4 sm:p-6 gap-5 overflow-y-auto">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 max-w-3xl 2xl:max-w-none mx-auto w-full">
         <div>
           <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
             Settings
@@ -173,7 +174,7 @@ export function SettingsPage() {
         </button>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pb-6">
+      <div className="grid grid-cols-1 2xl:grid-cols-2 gap-4 pb-6 max-w-3xl 2xl:max-w-none mx-auto w-full">
         {/* General */}
         <div className="surface-card rounded-xl p-5 space-y-4">
           <h2 className="text-base font-medium text-[var(--text-primary)]">
@@ -446,6 +447,54 @@ export function SettingsPage() {
             </div>
             <div className="space-y-1.5">
               <label
+                htmlFor="latency-concurrency"
+                className="block text-xs text-[var(--text-secondary)]"
+              >
+                Concurrent ping tests
+              </label>
+              <input
+                id="latency-concurrency"
+                type="number"
+                min={1}
+                max={64}
+                value={draft.latencyTestConcurrency}
+                onChange={(e) =>
+                  update("latencyTestConcurrency", Number(e.target.value))
+                }
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="latency-retries"
+                className="block text-xs text-[var(--text-secondary)]"
+              >
+                Ping retries
+              </label>
+              <input
+                id="latency-retries"
+                type="number"
+                min={1}
+                max={5}
+                value={draft.latencyTestRetries}
+                onChange={(e) =>
+                  update("latencyTestRetries", Number(e.target.value))
+                }
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+              />
+            </div>
+          </div>
+
+          <ToggleSwitch
+            checked={draft.preferTcpPing}
+            onChange={(val) => update("preferTcpPing", val)}
+            label="Prefer TCP ping"
+            description="Measure raw TCP handshake latency even when connected instead of HTTP URL delay"
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label
                 htmlFor="urltest-interval"
                 className="block text-xs text-[var(--text-secondary)]"
               >
@@ -476,6 +525,206 @@ export function SettingsPage() {
                   update("urlTestToleranceMs", Number(e.target.value))
                 }
                 className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-[var(--border-hairline)] space-y-3">
+            <div className="text-xs font-medium text-[var(--text-primary)]">
+              Auto-select &amp; subscriptions
+            </div>
+            <ToggleSwitch
+              checked={draft.autoSelect}
+              onChange={(val) => update("autoSelect", val)}
+              label="Auto-select fastest server"
+              description="Automatically pick the lowest-latency server in the auto group"
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="max-active-servers"
+                  className="block text-xs text-[var(--text-secondary)]"
+                >
+                  Max active servers (0 = all)
+                </label>
+                <input
+                  id="max-active-servers"
+                  type="number"
+                  min={0}
+                  value={draft.maxActiveServers}
+                  onChange={(e) =>
+                    update("maxActiveServers", Number(e.target.value))
+                  }
+                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="preferred-country"
+                  className="block text-xs text-[var(--text-secondary)]"
+                >
+                  Preferred country code (optional)
+                </label>
+                <input
+                  id="preferred-country"
+                  type="text"
+                  value={draft.preferredCountry ?? ""}
+                  onChange={(e) =>
+                    update(
+                      "preferredCountry",
+                      e.target.value.trim().toUpperCase() || null
+                    )
+                  }
+                  placeholder="DE, NL, US..."
+                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="sub-user-agent"
+                  className="block text-xs text-[var(--text-secondary)]"
+                >
+                  Subscription User-Agent
+                </label>
+                <div className="flex flex-wrap gap-1">
+                  {[
+                    { label: "Lumina", ua: "Lumina/0.1.0" },
+                    { label: "Hiddify", ua: "HiddifyNext/2.0.5" },
+                    { label: "v2rayNG", ua: "v2rayNG/1.8.5" },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => update("subscriptionUserAgent", preset.ua)}
+                      className="px-2 py-0.5 rounded text-[11px] border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <input
+                id="sub-user-agent"
+                type="text"
+                value={draft.subscriptionUserAgent}
+                onChange={(e) =>
+                  update("subscriptionUserAgent", e.target.value)
+                }
+                placeholder="Lumina/0.1.0"
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-[var(--border-hairline)] space-y-3">
+            <div className="text-xs font-medium text-[var(--text-primary)]">
+              Speed test defaults
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="space-y-1.5">
+                <span className="block text-xs text-[var(--text-secondary)]">
+                  Direction
+                </span>
+                <Select<SpeedTestDirection>
+                  ariaLabel="Speed test direction"
+                  value={draft.speedTestDirection}
+                  onChange={(val) => update("speedTestDirection", val)}
+                  options={[
+                    { value: "download", label: "Download" },
+                    { value: "upload", label: "Upload" },
+                    { value: "both", label: "Both" },
+                  ]}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="speed-size-mb"
+                  className="block text-xs text-[var(--text-secondary)]"
+                >
+                  Payload (MB)
+                </label>
+                <input
+                  id="speed-size-mb"
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={draft.speedTestSizeMb}
+                  onChange={(e) =>
+                    update("speedTestSizeMb", Number(e.target.value))
+                  }
+                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="speed-limit"
+                  className="block text-xs text-[var(--text-secondary)]"
+                >
+                  Max servers (0 = all)
+                </label>
+                <input
+                  id="speed-limit"
+                  type="number"
+                  min={0}
+                  value={draft.speedTestLimit}
+                  onChange={(e) =>
+                    update("speedTestLimit", Number(e.target.value))
+                  }
+                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="speed-timeout"
+                  className="block text-xs text-[var(--text-secondary)]"
+                >
+                  Timeout (s)
+                </label>
+                <input
+                  id="speed-timeout"
+                  type="number"
+                  min={5}
+                  max={300}
+                  value={draft.speedTestTimeoutSecs}
+                  onChange={(e) =>
+                    update("speedTestTimeoutSecs", Number(e.target.value))
+                  }
+                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="speed-download-url"
+                className="block text-xs text-[var(--text-secondary)]"
+              >
+                Download test URL (<code className="font-mono">{"{bytes}"}</code> placeholder)
+              </label>
+              <input
+                id="speed-download-url"
+                type="url"
+                value={draft.speedTestDownloadUrl}
+                onChange={(e) => update("speedTestDownloadUrl", e.target.value)}
+                placeholder="https://speed.cloudflare.com/__down?bytes={bytes}"
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="speed-upload-url"
+                className="block text-xs text-[var(--text-secondary)]"
+              >
+                Upload test URL
+              </label>
+              <input
+                id="speed-upload-url"
+                type="url"
+                value={draft.speedTestUploadUrl}
+                onChange={(e) => update("speedTestUploadUrl", e.target.value)}
+                placeholder="https://speed.cloudflare.com/__up"
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
               />
             </div>
           </div>

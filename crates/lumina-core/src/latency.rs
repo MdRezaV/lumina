@@ -1,8 +1,10 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -153,16 +155,23 @@ pub async fn get_clash_group_now(clash_port: u16, group: &str) -> Option<String>
 pub async fn test_speed_via_http_proxy(
     http_port: u16,
     download_bytes: usize,
+    timeout_secs: u64,
+    download_url_template: &str,
 ) -> Result<f64, String> {
-    let timeout_secs = (15 + (download_bytes / 1_000_000) * 2).clamp(15, 120) as u64;
+    let effective_timeout = timeout_secs.clamp(5, 300);
     let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{http_port}"))
         .map_err(|e| classify_error(&e.to_string()))?;
     let client = reqwest::Client::builder()
         .proxy(proxy)
-        .timeout(Duration::from_secs(timeout_secs))
+        .timeout(Duration::from_secs(effective_timeout))
         .build()
         .map_err(|e| classify_error(&e.to_string()))?;
-    let url = format!("https://speed.cloudflare.com/__down?bytes={download_bytes}");
+    let template = if download_url_template.trim().is_empty() {
+        "https://speed.cloudflare.com/__down?bytes={bytes}"
+    } else {
+        download_url_template.trim()
+    };
+    let url = template.replace("{bytes}", &download_bytes.to_string());
     let start = Instant::now();
     let resp = client
         .get(url)
@@ -187,19 +196,26 @@ pub async fn test_speed_via_http_proxy(
 pub async fn test_upload_via_http_proxy(
     http_port: u16,
     upload_bytes: usize,
+    timeout_secs: u64,
+    upload_url: &str,
 ) -> Result<f64, String> {
-    let timeout_secs = (15 + (upload_bytes / 1_000_000) * 2).clamp(15, 120) as u64;
+    let effective_timeout = timeout_secs.clamp(5, 300);
     let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{http_port}"))
         .map_err(|e| classify_error(&e.to_string()))?;
     let client = reqwest::Client::builder()
         .proxy(proxy)
-        .timeout(Duration::from_secs(timeout_secs))
+        .timeout(Duration::from_secs(effective_timeout))
         .build()
         .map_err(|e| classify_error(&e.to_string()))?;
     let payload = vec![0u8; upload_bytes];
+    let target_url = if upload_url.trim().is_empty() {
+        "https://speed.cloudflare.com/__up"
+    } else {
+        upload_url.trim()
+    };
     let start = Instant::now();
     let resp = client
-        .post("https://speed.cloudflare.com/__up")
+        .post(target_url)
         .body(payload)
         .send()
         .await
@@ -220,21 +236,35 @@ pub async fn test_all_nodes(
     clash_port: Option<u16>,
     timeout_ms: u64,
     test_url: &str,
+    concurrency: usize,
+    retries: usize,
 ) -> HashMap<String, LatencyTestResult> {
     let mut results = HashMap::new();
     let mut set = JoinSet::new();
     let test_url_owned = test_url.to_string();
+    let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 64)));
+    let max_attempts = retries.clamp(1, 5);
 
     for node in nodes.iter().cloned() {
         let test_url_clone = test_url_owned.clone();
+        let sem_clone = Arc::clone(&sem);
         set.spawn(async move {
-            let res = if let Some(port) = clash_port {
-                let tag = node_tag(&node);
-                test_node_clash_api(port, &tag, timeout_ms, &test_url_clone).await
-            } else {
-                test_node_tcp(&node.server, node.port, timeout_ms).await
-            };
-            let dto = match res {
+            let _permit = sem_clone.acquire_owned().await;
+            let mut last_res = Err("No test attempt".to_string());
+            for _ in 0..max_attempts {
+                let res = if let Some(port) = clash_port {
+                    let tag = node_tag(&node);
+                    test_node_clash_api(port, &tag, timeout_ms, &test_url_clone).await
+                } else {
+                    test_node_tcp(&node.server, node.port, timeout_ms).await
+                };
+                if res.is_ok() {
+                    last_res = res;
+                    break;
+                }
+                last_res = res;
+            }
+            let dto = match last_res {
                 Ok(ms) => LatencyTestResult {
                     latency_ms: Some(ms),
                     error: None,

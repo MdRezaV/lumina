@@ -367,6 +367,30 @@ fn default_mux_max_connections() -> u32 {
     4
 }
 
+fn default_latency_concurrency() -> u32 {
+    8
+}
+
+fn default_latency_retries() -> u32 {
+    1
+}
+
+fn default_speed_test_timeout_secs() -> u32 {
+    30
+}
+
+fn default_speed_download_url() -> String {
+    "https://speed.cloudflare.com/__down?bytes={bytes}".to_string()
+}
+
+fn default_speed_upload_url() -> String {
+    "https://speed.cloudflare.com/__up".to_string()
+}
+
+fn default_subscription_ua() -> String {
+    "Lumina/0.1.0".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
@@ -471,6 +495,20 @@ pub struct AppSettings {
     pub mux_padding: bool,
     #[serde(default)]
     pub core_log_level: CoreLogLevel,
+    #[serde(default = "default_latency_concurrency")]
+    pub latency_test_concurrency: u32,
+    #[serde(default = "default_latency_retries")]
+    pub latency_test_retries: u32,
+    #[serde(default)]
+    pub prefer_tcp_ping: bool,
+    #[serde(default = "default_speed_test_timeout_secs")]
+    pub speed_test_timeout_secs: u32,
+    #[serde(default = "default_speed_download_url")]
+    pub speed_test_download_url: String,
+    #[serde(default = "default_speed_upload_url")]
+    pub speed_test_upload_url: String,
+    #[serde(default = "default_subscription_ua")]
+    pub subscription_user_agent: String,
 }
 
 impl Default for AppSettings {
@@ -535,6 +573,13 @@ impl Default for AppSettings {
             mux_max_connections: default_mux_max_connections(),
             mux_padding: false,
             core_log_level: CoreLogLevel::Info,
+            latency_test_concurrency: default_latency_concurrency(),
+            latency_test_retries: default_latency_retries(),
+            prefer_tcp_ping: false,
+            speed_test_timeout_secs: default_speed_test_timeout_secs(),
+            speed_test_download_url: default_speed_download_url(),
+            speed_test_upload_url: default_speed_upload_url(),
+            subscription_user_agent: default_subscription_ua(),
         }
     }
 }

@@ -194,6 +194,13 @@ export interface AppSettings {
   muxMaxConnections: number;
   muxPadding: boolean;
   coreLogLevel: CoreLogLevel;
+  latencyTestConcurrency: number;
+  latencyTestRetries: number;
+  preferTcpPing: boolean;
+  speedTestTimeoutSecs: number;
+  speedTestDownloadUrl: string;
+  speedTestUploadUrl: string;
+  subscriptionUserAgent: string;
 }
 
 export type ConnectionStatus =
