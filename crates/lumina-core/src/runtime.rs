@@ -28,7 +28,7 @@ use crate::parser::{
 };
 use crate::service;
 use crate::storage::Storage;
-use crate::system_proxy::{apply_system_proxy, clear_system_proxy};
+use crate::system_proxy::{apply_system_proxy, clear_system_proxy, system_proxy_matches};
 use crate::warp::register_warp;
 
 pub struct LuminaRuntime {
@@ -93,11 +93,16 @@ impl LuminaRuntime {
     }
 
     pub async fn maybe_auto_connect_on_startup(&self) {
-        let should_connect = {
+        let auto_connect = {
             let settings = self.settings.lock().await;
             settings.auto_connect
         };
-        if !should_connect {
+        let was_connected = *self.was_connected.lock().await;
+        // A session that ended while connected comes back connected: logging
+        // out and in again, or a reboot, restores the same profile and node.
+        // The auto-connect setting forces a connection even when the previous
+        // run ended disconnected.
+        if !auto_connect && !was_connected {
             return;
         }
         {
@@ -107,18 +112,196 @@ impl LuminaRuntime {
                 Some(&self.events),
                 LogLevel::Info,
                 "core",
-                "Auto-connecting on service startup...",
+                if was_connected {
+                    "Restoring the previous connection..."
+                } else {
+                    "Auto-connecting on service startup..."
+                },
             );
         }
-        if let Err(err) = self.connect().await {
+        // At boot the network may still be coming up, so retry a few times
+        // before giving up.
+        for attempt in 1..=5u32 {
+            match self.restore_connection().await {
+                Ok(()) => return,
+                Err(err) => {
+                    {
+                        let mut guard = self.core.lock().await;
+                        push_log(
+                            &mut guard,
+                            Some(&self.events),
+                            LogLevel::Warn,
+                            "core",
+                            format!("Auto-connect attempt {attempt} failed: {err}"),
+                        );
+                    }
+                    if attempt < 5 {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Connects and makes sure the tunnel really carries traffic. The
+    /// remembered server can be down, so the other servers of the profile are
+    /// tried until one answers.
+    async fn restore_connection(&self) -> Result<(), String> {
+        self.connect().await?;
+
+        let profile_id = match self.active_profile_id.lock().await.clone() {
+            Some(id) => id,
+            None => return Ok(()),
+        };
+        let (nodes, active_node_id) = {
+            let profiles = self.profiles.lock().await;
+            match profiles.iter().find(|p| p.id == profile_id) {
+                Some(profile) => (profile.nodes.clone(), profile.active_node_id.clone()),
+                None => return Ok(()),
+            }
+        };
+        if nodes.is_empty() {
+            return Ok(());
+        }
+
+        // The core needs a moment before the first request goes through.
+        for _ in 0..2 {
+            if self.tunnel_works().await {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+
+        // The remembered server is not carrying traffic: look for one that
+        // does, closest first.
+        let clash_port = {
+            let guard = self.core.lock().await;
+            guard.clash_api_port
+        };
+        let reachable = test_all_nodes(&nodes, None, 3000).await;
+        let mut candidates: Vec<(u32, String)> = reachable
+            .iter()
+            .filter_map(|(id, res)| res.latency_ms.map(|ms| (ms, id.clone())))
+            .collect();
+        candidates.sort_by_key(|(ms, _)| *ms);
+        // Keep the remembered server first when it answers.
+        if let Some(active) = active_node_id.as_ref() {
+            if let Some(pos) = candidates.iter().position(|(_, id)| id == active) {
+                candidates.swap(0, pos);
+            }
+        }
+
+        for (_, node_id) in candidates.iter().take(3) {
+            let Some(node) = nodes.iter().find(|n| &n.id == node_id) else {
+                continue;
+            };
+            if switch_active_proxy(clash_port, &node_tag(node)).await.is_err() {
+                continue;
+            }
+            if !self.tunnel_works().await {
+                continue;
+            }
+            // This server works: remember it and reconnect on it.
+            if self
+                .select_proxy_node(profile_id.clone(), node_id.clone())
+                .await
+                .is_err()
+            {
+                continue;
+            }
+            let _ = self.connect().await;
+            {
+                let mut guard = self.core.lock().await;
+                push_log(
+                    &mut guard,
+                    Some(&self.events),
+                    LogLevel::Info,
+                    "core",
+                    format!("Restored the connection on {}", node.name),
+                );
+            }
+            return Ok(());
+        }
+
+        {
             let mut guard = self.core.lock().await;
             push_log(
                 &mut guard,
                 Some(&self.events),
                 LogLevel::Warn,
                 "core",
-                format!("Auto-connect on startup failed: {err}"),
+                "The connection is up, but no server carried traffic. Pick another one in the Proxies list."
+                    .to_string(),
             );
+        }
+        Ok(())
+    }
+
+    /// Whether the tunnel carries traffic right now: a request through the
+    /// local proxy has to come back from the far side.
+    async fn tunnel_works(&self) -> bool {
+        let mixed_port = {
+            let settings = self.settings.lock().await;
+            settings.mixed_port
+        };
+        let Ok(proxy) = reqwest::Proxy::http(format!("http://127.0.0.1:{mixed_port}")) else {
+            return false;
+        };
+        let Ok(client) = reqwest::Client::builder()
+            .proxy(proxy)
+            .timeout(Duration::from_secs(6))
+            .build()
+        else {
+            return false;
+        };
+        for url in [
+            "http://cp.cloudflare.com/generate_204",
+            "http://www.gstatic.com/generate_204",
+        ] {
+            if let Ok(resp) = client.get(url).send().await {
+                if resp.status().is_success() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Keeps the OS proxy pointed at the tunnel while the connection is up.
+    /// At boot the desktop session may not exist yet, and the proxy settings
+    /// can be cleared by the session itself or by another application.
+    pub async fn system_proxy_watchdog(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let settings = {
+                let guard = self.settings.lock().await;
+                guard.clone()
+            };
+            if settings.proxy_mode != ProxyMode::SystemProxy {
+                continue;
+            }
+            let connected = {
+                let guard = self.core.lock().await;
+                guard.connection.status == ConnectionStatus::Connected
+            };
+            if !connected {
+                continue;
+            }
+            if system_proxy_matches("127.0.0.1", settings.http_port) {
+                continue;
+            }
+            if let Err(err) =
+                apply_system_proxy("127.0.0.1", settings.http_port, settings.mixed_port)
+            {
+                let mut guard = self.core.lock().await;
+                push_log(
+                    &mut guard,
+                    Some(&self.events),
+                    LogLevel::Warn,
+                    "system-proxy",
+                    format!("Could not re-apply the OS system proxy: {err}"),
+                );
+            }
         }
     }
 

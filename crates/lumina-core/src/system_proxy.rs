@@ -1,5 +1,38 @@
 use std::process::Command;
 
+/// Whether the OS proxy settings already point at the given host and port.
+/// Used to decide if the proxy has to be re-applied, so a session that starts
+/// after the service does not leave the machine without a proxy.
+pub fn system_proxy_matches(host: &str, http_port: u16) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let get = |schema: &str, key: &str| {
+            Command::new("gsettings")
+                .args(["get", schema, key])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                .unwrap_or_default()
+        };
+
+        let mode = get("org.gnome.system.proxy", "mode");
+        let current_host = get("org.gnome.system.proxy.http", "host");
+        let current_port = get("org.gnome.system.proxy.http", "port");
+
+        let mode_ok = mode == "'manual'" || mode == "manual";
+        let host_ok = current_host == format!("'{host}'") || current_host == host;
+        let port_ok = current_port == http_port.to_string();
+        mode_ok && host_ok && port_ok
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (host, http_port);
+        false
+    }
+}
+
 pub fn apply_system_proxy(host: &str, http_port: u16, socks_port: u16) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {

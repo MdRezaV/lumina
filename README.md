@@ -136,9 +136,20 @@ bash scripts/install-lumina.sh --build --add-to-path
 | `--build` | Build the frontend bundle and both Rust binaries first. |
 | `--add-to-path` | Add the launcher directory to `~/.profile` (only if it is not on `PATH`). |
 | `--with-core` | Download the sing-box core once the service is up. |
+| `--autostart` | Start the app with the desktop session (it stays in the tray). |
 | `--server-only` | Install only the daemon and the browser dashboard. |
 | `--no-service` | Do not install or start the systemd user service. |
 | `--uninstall` | Remove the app, the daemon, and the systemd user unit. |
+
+### Staying connected across restarts
+
+The daemon keeps the tunnel, not the window: it runs as a systemd user service
+with lingering enabled, so it survives a logout and comes back at boot. A
+connection that was left open is restored on startup — the same profile, the
+same server — and the daemon verifies that the tunnel really carries traffic.
+If the remembered server is down, the other servers of the profile are tried
+until one answers, and that one is remembered for the next start. A connection
+that was closed on purpose stays closed.
 
 After installing you get three commands:
 

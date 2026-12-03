@@ -135,6 +135,14 @@ async fn serve(args: &[String]) -> Result<(), String> {
             rt.maybe_auto_connect_on_startup().await;
         }
     });
+    // Keeps the OS proxy pointed at the tunnel while the connection is up,
+    // even when the desktop session starts after the service.
+    tokio::spawn({
+        let rt = Arc::clone(&rt);
+        async move {
+            rt.system_proxy_watchdog().await;
+        }
+    });
     let rt_shutdown = Arc::clone(&rt);
 
     #[cfg(unix)]

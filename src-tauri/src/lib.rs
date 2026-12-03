@@ -42,6 +42,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            // Started from the desktop autostart entry: stay in the tray
+            // instead of opening a window right after login.
+            let start_hidden = std::env::args().any(|arg| arg == "--minimized");
+            if start_hidden {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
+
             let show_item = MenuItem::with_id(app, "show", "Show Lumina", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Lumina UI", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;

@@ -221,7 +221,7 @@ export function SettingsPage() {
             checked={draft.autoConnect}
             onChange={(val) => update("autoConnect", val)}
             label="Auto-connect on service startup"
-            description="Automatically start the active tunnel when luminad boots"
+            description="Automatically start the active tunnel when luminad boots. A connection that was left open is restored either way."
           />
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
