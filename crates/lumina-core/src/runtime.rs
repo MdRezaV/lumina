@@ -611,7 +611,7 @@ impl LuminaRuntime {
                 CoreType::SingBox => {
                     let _ = switch_active_proxy(clash_port, &selected_tag).await;
                 }
-                CoreType::Xray => {
+                CoreType::Xray | CoreType::PattCore => {
                     let _ = self.connect().await;
                 }
             }
@@ -879,7 +879,7 @@ impl LuminaRuntime {
                 CoreType::SingBox => {
                     generate_singbox_config(&profile, &all_profiles, &eph_settings, &[])
                 }
-                CoreType::Xray => {
+                CoreType::Xray | CoreType::PattCore => {
                     generate_xray_config(&profile, &all_profiles, &eph_settings, &[])?
                 }
             };
@@ -1359,7 +1359,7 @@ impl LuminaRuntime {
             CoreType::SingBox => {
                 generate_singbox_config(&profile, &all_profiles, &settings, &rules)
             }
-            CoreType::Xray => {
+            CoreType::Xray | CoreType::PattCore => {
                 generate_xray_config(&profile, &all_profiles, &settings, &rules)?
             }
         };
@@ -1473,7 +1473,9 @@ impl LuminaRuntime {
         let rules = self.rules.lock().await.clone();
         let cfg = match settings.core_type {
             CoreType::SingBox => generate_singbox_config(profile, &profiles, &settings, &rules),
-            CoreType::Xray => generate_xray_config(profile, &profiles, &settings, &rules)?,
+            CoreType::Xray | CoreType::PattCore => {
+                generate_xray_config(profile, &profiles, &settings, &rules)?
+            }
         };
         serde_json::to_string_pretty(&cfg).map_err(|e| format!("Serialization failed: {e}"))
     }
@@ -1487,12 +1489,12 @@ impl LuminaRuntime {
         )
         .map(|p| (p, settings_snapshot.core_type.clone()))
         .or_else(|| {
-            let fallback = match settings_snapshot.core_type {
-                CoreType::SingBox => CoreType::Xray,
-                CoreType::Xray => CoreType::SingBox,
-            };
-            find_core_binary(&self.app_data_dir(), &settings_snapshot, &fallback)
-                .map(|p| (p, fallback))
+            [CoreType::SingBox, CoreType::Xray, CoreType::PattCore]
+                .into_iter()
+                .find_map(|c| {
+                    find_core_binary(&self.app_data_dir(), &settings_snapshot, &c)
+                        .map(|p| (p, c))
+                })
         })
         .ok_or_else(|| {
             "No proxy core is installed. Download sing-box or xray first to generate WARP keys."
@@ -1551,7 +1553,7 @@ async fn spawn_ephemeral_core(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    if settings.core_type == CoreType::Xray {
+    if matches!(settings.core_type, CoreType::Xray | CoreType::PattCore) {
         if let Some(parent) = bin.parent() {
             cmd.env("XRAY_LOCATION_ASSET", parent);
         }

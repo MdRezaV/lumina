@@ -60,6 +60,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   minimizeToTray: true,
   customCorePath: null,
   customXrayPath: null,
+  customPattcorePath: null,
   allowInsecure: true,
   autoSelect: true,
   maxActiveServers: 0,
@@ -282,6 +283,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     installed: false,
     singbox: { installed: false },
     xray: { installed: false },
+    pattcore: { installed: false },
   });
   const [resolvedAutoNodeName, setResolvedAutoNodeName] = useState<string | null>(null);
   const [pingingAll, setPingingAll] = useState(false);
@@ -966,7 +968,12 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const downloadCore = useCallback(
     async (coreType?: CoreType, tag?: string) => {
       const target = coreType ?? settings.coreType;
-      const label = target === "xray" ? "xray" : "sing-box";
+      const label =
+        target === "xray"
+          ? "xray"
+          : target === "pattCore"
+            ? "pattcore"
+            : "sing-box";
       try {
         showToast(
           `Downloading ${label} ${tag ?? "core"}...`,
@@ -975,7 +982,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         const info = await api.downloadCore(target, tag);
         setCoreInfo(info);
         const ver =
-          target === "xray" ? info.xray?.version : info.singbox?.version;
+          target === "xray"
+            ? info.xray?.version
+            : target === "pattCore"
+              ? info.pattcore?.version
+              : info.singbox?.version;
         showToast(`${label} ${ver ?? ""} installed`, "success");
       } catch (err) {
         showToast(String(err), "error");

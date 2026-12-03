@@ -124,7 +124,11 @@ export function HomePage() {
                 />
                 <span>
                   <code className="">
-                    {settings.coreType === "xray" ? "xray" : "sing-box"}
+                    {settings.coreType === "xray"
+                      ? "xray"
+                      : settings.coreType === "pattCore"
+                        ? "pattcore"
+                        : "sing-box"}
                   </code>{" "}
                   core is not installed
                 </span>
@@ -136,7 +140,12 @@ export function HomePage() {
               >
                 <Download className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
                 <span>
-                  Download {settings.coreType === "xray" ? "xray" : "sing-box"}
+                  Download{" "}
+                  {settings.coreType === "xray"
+                    ? "xray"
+                    : settings.coreType === "pattCore"
+                      ? "pattcore"
+                      : "sing-box"}
                 </span>
               </button>
             </div>

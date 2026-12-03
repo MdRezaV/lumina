@@ -294,6 +294,7 @@ pub enum CoreType {
     #[default]
     SingBox,
     Xray,
+    PattCore,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -416,6 +417,8 @@ pub struct AppSettings {
     pub custom_core_path: Option<String>,
     #[serde(default)]
     pub custom_xray_path: Option<String>,
+    #[serde(default)]
+    pub custom_pattcore_path: Option<String>,
     #[serde(default = "default_true")]
     pub allow_insecure: bool,
     #[serde(default = "default_true")]
@@ -534,6 +537,7 @@ impl Default for AppSettings {
             minimize_to_tray: true,
             custom_core_path: None,
             custom_xray_path: None,
+            custom_pattcore_path: None,
             allow_insecure: true,
             auto_select: true,
             max_active_servers: 0,
@@ -656,6 +660,8 @@ pub struct CoreInfo {
     pub version: Option<String>,
     pub singbox: CoreBinaryInfo,
     pub xray: CoreBinaryInfo,
+    #[serde(default)]
+    pub pattcore: CoreBinaryInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

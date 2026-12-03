@@ -110,6 +110,7 @@ pub fn core_label(core_type: &CoreType) -> &'static str {
     match core_type {
         CoreType::SingBox => "sing-box",
         CoreType::Xray => "xray",
+        CoreType::PattCore => "pattcore",
     }
 }
 
@@ -119,6 +120,8 @@ fn bin_name(core_type: &CoreType) -> &'static str {
         (CoreType::SingBox, false) => "sing-box",
         (CoreType::Xray, true) => "xray.exe",
         (CoreType::Xray, false) => "xray",
+        (CoreType::PattCore, true) => "pattcore.exe",
+        (CoreType::PattCore, false) => "pattcore",
     }
 }
 
@@ -130,6 +133,7 @@ pub fn find_core_binary(
     let custom = match core_type {
         CoreType::SingBox => settings.custom_core_path.as_deref(),
         CoreType::Xray => settings.custom_xray_path.as_deref(),
+        CoreType::PattCore => settings.custom_pattcore_path.as_deref(),
     };
     if let Some(custom_path) = custom {
         let p = PathBuf::from(custom_path.trim());
@@ -173,7 +177,7 @@ fn query_binary_info(
             let text = String::from_utf8_lossy(&out.stdout);
             text.lines().next().map(|l| match core_type {
                 CoreType::SingBox => l.trim().replace("sing-box version ", ""),
-                CoreType::Xray => l
+                CoreType::Xray | CoreType::PattCore => l
                     .trim()
                     .strip_prefix("Xray ")
                     .and_then(|rest| rest.split_whitespace().next())
@@ -192,9 +196,11 @@ fn query_binary_info(
 pub fn get_core_info(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
     let singbox = query_binary_info(app_data_dir, settings, &CoreType::SingBox);
     let xray = query_binary_info(app_data_dir, settings, &CoreType::Xray);
+    let pattcore = query_binary_info(app_data_dir, settings, &CoreType::PattCore);
     let active = match settings.core_type {
         CoreType::SingBox => &singbox,
         CoreType::Xray => &xray,
+        CoreType::PattCore => &pattcore,
     };
 
     CoreInfo {
@@ -204,6 +210,7 @@ pub fn get_core_info(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
         version: active.version.clone(),
         singbox,
         xray,
+        pattcore,
     }
 }
 
@@ -290,6 +297,7 @@ pub async fn download_core_binary(
     let repo = match core_type {
         CoreType::SingBox => "SagerNet/sing-box",
         CoreType::Xray => "XTLS/Xray-core",
+        CoreType::PattCore => "patterniha/Xray-core",
     };
     let repo_url = match tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => format!("https://api.github.com/repos/{repo}/releases/tags/{t}"),
@@ -336,13 +344,13 @@ pub async fn download_core_binary(
                 .find(|a| a.name.ends_with(suffix))
                 .ok_or_else(|| format!("No sing-box asset found ending with {suffix}"))?
         }
-        CoreType::Xray => {
+        CoreType::Xray | CoreType::PattCore => {
             let exact = xray_asset_name()?;
             release
                 .assets
                 .iter()
                 .find(|a| a.name == exact)
-                .ok_or_else(|| format!("No Xray asset found named {exact}"))?
+                .ok_or_else(|| format!("No {label} asset found named {exact}"))?
         }
     };
 
@@ -371,8 +379,13 @@ pub async fn download_core_binary(
     let bin_dir = app_data_dir.join("bin");
     fs::create_dir_all(&bin_dir)
         .map_err(|e| format!("Failed to create bin directory: {e}"))?;
-    let expected_bin = bin_name(&core_type);
-    let target_bin = bin_dir.join(expected_bin);
+    let expected_bin = match (&core_type, cfg!(target_os = "windows")) {
+        (CoreType::SingBox, true) => "sing-box.exe",
+        (CoreType::SingBox, false) => "sing-box",
+        (CoreType::Xray | CoreType::PattCore, true) => "xray.exe",
+        (CoreType::Xray | CoreType::PattCore, false) => "xray",
+    };
+    let target_bin = bin_dir.join(bin_name(&core_type));
 
     if asset.name.ends_with(".tar.gz") {
         let decoder = GzDecoder::new(bytes.as_ref());
@@ -403,7 +416,7 @@ pub async fn download_core_binary(
         }
     } else if asset.name.ends_with(".zip") {
         let extra = match core_type {
-            CoreType::Xray => &["geoip.dat", "geosite.dat"][..],
+            CoreType::Xray | CoreType::PattCore => &["geoip.dat", "geosite.dat"][..],
             CoreType::SingBox => &[][..],
         };
         extract_from_zip(bytes.as_ref(), &bin_dir, expected_bin, &target_bin, extra)?;
@@ -496,7 +509,7 @@ pub async fn start_core(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    if core_type == CoreType::Xray {
+    if matches!(core_type, CoreType::Xray | CoreType::PattCore) {
         if let Some(parent) = bin.parent() {
             cmd.env("XRAY_LOCATION_ASSET", parent);
         }
@@ -625,7 +638,7 @@ pub async fn start_core(
                     }
                 }
             }
-            CoreType::Xray => {
+            CoreType::Xray | CoreType::PattCore => {
                 let mut prev_up: u64 = 0;
                 let mut prev_down: u64 = 0;
                 let server_arg = format!("127.0.0.1:{api_port}");

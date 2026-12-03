@@ -40,7 +40,7 @@ struct CfPeer {
 fn generate_wg_keypair(core_bin: &Path, core_type: &CoreType) -> Result<(String, String), String> {
     let args: &[&str] = match core_type {
         CoreType::SingBox => &["generate", "wg-keypair"],
-        CoreType::Xray => &["x25519"],
+        CoreType::Xray | CoreType::PattCore => &["x25519"],
     };
     let output = Command::new(core_bin)
         .args(args)

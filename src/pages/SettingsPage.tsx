@@ -128,7 +128,12 @@ export function SettingsPage() {
       const json = await api.exportActiveSingboxConfig();
       await navigator.clipboard.writeText(json);
       setCopiedConfig(true);
-      const label = draft.coreType === "xray" ? "Xray" : "sing-box";
+      const label =
+        draft.coreType === "xray"
+          ? "Xray"
+          : draft.coreType === "pattCore"
+            ? "PattCore"
+            : "sing-box";
       showToast(`Active ${label} JSON copied to clipboard`, "success");
       setTimeout(() => setCopiedConfig(false), 2000);
     } catch (err) {
@@ -979,7 +984,7 @@ export function SettingsPage() {
             <div className="text-xs text-[var(--text-secondary)]">
               Active proxy core
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {(
                 [
                   {
@@ -991,6 +996,11 @@ export function SettingsPage() {
                     id: "xray" as CoreType,
                     label: "Xray-core",
                     desc: "XTLS, Reality, XHTTP",
+                  },
+                  {
+                    id: "pattCore" as CoreType,
+                    label: "PattCore",
+                    desc: "patterniha Xray fork",
                   },
                 ] as const
               ).map((c) => {
@@ -1019,7 +1029,7 @@ export function SettingsPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             {(
               [
                 {
@@ -1031,6 +1041,11 @@ export function SettingsPage() {
                   id: "xray" as CoreType,
                   label: "xray",
                   info: coreInfo.xray,
+                },
+                {
+                  id: "pattCore" as CoreType,
+                  label: "pattcore",
+                  info: coreInfo.pattcore,
                 },
               ] as const
             ).map((item) => (
@@ -1095,7 +1110,13 @@ export function SettingsPage() {
               htmlFor="custom-core-path"
               className="block text-xs text-[var(--text-secondary)]"
             >
-              Custom {draft.coreType === "xray" ? "xray" : "sing-box"} binary path (optional)
+              Custom{" "}
+              {draft.coreType === "xray"
+                ? "xray"
+                : draft.coreType === "pattCore"
+                  ? "pattcore"
+                  : "sing-box"}{" "}
+              binary path (optional)
             </label>
             <input
               id="custom-core-path"
@@ -1103,16 +1124,26 @@ export function SettingsPage() {
               value={
                 draft.coreType === "xray"
                   ? draft.customXrayPath ?? ""
-                  : draft.customCorePath ?? ""
+                  : draft.coreType === "pattCore"
+                    ? draft.customPattcorePath ?? ""
+                    : draft.customCorePath ?? ""
               }
               onChange={(e) =>
                 update(
-                  draft.coreType === "xray" ? "customXrayPath" : "customCorePath",
+                  draft.coreType === "xray"
+                    ? "customXrayPath"
+                    : draft.coreType === "pattCore"
+                      ? "customPattcorePath"
+                      : "customCorePath",
                   e.target.value || null
                 )
               }
               placeholder={
-                draft.coreType === "xray" ? "/usr/bin/xray" : "/usr/bin/sing-box"
+                draft.coreType === "xray"
+                  ? "/usr/bin/xray"
+                  : draft.coreType === "pattCore"
+                    ? "/usr/bin/pattcore"
+                    : "/usr/bin/sing-box"
               }
               className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
             />
@@ -1124,7 +1155,13 @@ export function SettingsPage() {
                 Core log level
               </div>
               <div className="text-xs text-[var(--text-muted)]">
-                Verbosity of {draft.coreType === "xray" ? "xray" : "sing-box"} logs
+                Verbosity of{" "}
+                {draft.coreType === "xray"
+                  ? "xray"
+                  : draft.coreType === "pattCore"
+                    ? "pattcore"
+                    : "sing-box"}{" "}
+                logs
               </div>
             </div>
             <Select<CoreLogLevel>
@@ -1459,7 +1496,12 @@ export function SettingsPage() {
                 id="config-preview-title"
                 className="text-sm font-medium text-[var(--text-primary)]"
               >
-                {draft.coreType === "xray" ? "Xray" : "sing-box"} configuration
+                {draft.coreType === "xray"
+                  ? "Xray"
+                  : draft.coreType === "pattCore"
+                    ? "PattCore"
+                    : "sing-box"}{" "}
+                configuration
               </h2>
               <button
                 type="button"
