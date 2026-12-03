@@ -159,7 +159,7 @@ export function ProfilesPage() {
                         {profile.name}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-[var(--text-muted)] tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--text-muted)] tabular-nums">
                       <span>{profile.nodes.length} nodes</span>
                       <span aria-hidden="true">·</span>
                       <span>{formatUpdatedDate(profile.lastUpdated)}</span>
@@ -173,7 +173,7 @@ export function ProfilesPage() {
                     {profile.url && (
                       <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)] truncate max-w-[260px]">
                         <Link2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                        <span className="truncate font-mono">{profile.url}</span>
+                        <span className="truncate">{profile.url}</span>
                       </div>
                     )}
                   </div>
@@ -234,7 +234,7 @@ export function ProfilesPage() {
                         style={{ width: `${pct}%` }}
                       />
                     </div>
-                    <div className="flex justify-between font-mono text-xs text-[var(--text-muted)] tabular-nums">
+                    <div className="flex justify-between text-xs text-[var(--text-muted)] tabular-nums">
                       <span>
                         {formatBytes(used)} used ({pct.toFixed(0)}%)
                       </span>

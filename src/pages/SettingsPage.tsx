@@ -212,7 +212,7 @@ export function SettingsPage() {
                 type="number"
                 value={draft.mixedPort}
                 onChange={(e) => update("mixedPort", Number(e.target.value))}
-                className="surface-input w-full h-9 px-3 rounded-lg text-xs font-mono tabular-nums"
+                className="surface-input w-full h-9 px-3 rounded-lg text-xs tabular-nums"
               />
             </div>
             <div className="space-y-1.5">
@@ -227,7 +227,7 @@ export function SettingsPage() {
                 type="number"
                 value={draft.httpPort}
                 onChange={(e) => update("httpPort", Number(e.target.value))}
-                className="surface-input w-full h-9 px-3 rounded-lg text-xs font-mono tabular-nums"
+                className="surface-input w-full h-9 px-3 rounded-lg text-xs tabular-nums"
               />
             </div>
             <div className="space-y-1.5">
@@ -244,7 +244,7 @@ export function SettingsPage() {
                 onChange={(e) =>
                   update("clashApiPort", Number(e.target.value))
                 }
-                className="surface-input w-full h-9 px-3 rounded-lg text-xs font-mono tabular-nums"
+                className="surface-input w-full h-9 px-3 rounded-lg text-xs tabular-nums"
               />
             </div>
           </div>
@@ -269,7 +269,7 @@ export function SettingsPage() {
                 type="text"
                 value={draft.remoteDns}
                 onChange={(e) => update("remoteDns", e.target.value)}
-                className="surface-input w-full h-9 px-3 rounded-lg text-xs font-mono"
+                className="surface-input w-full h-9 px-3 rounded-lg text-xs"
               />
             </div>
             <div className="space-y-1.5">
@@ -284,7 +284,7 @@ export function SettingsPage() {
                 type="text"
                 value={draft.directDns}
                 onChange={(e) => update("directDns", e.target.value)}
-                className="surface-input w-full h-9 px-3 rounded-lg text-xs font-mono"
+                className="surface-input w-full h-9 px-3 rounded-lg text-xs"
               />
             </div>
           </div>
@@ -323,8 +323,8 @@ export function SettingsPage() {
               <span
                 className={
                   coreInfo.installed
-                    ? "font-mono text-[var(--positive)] font-medium"
-                    : "font-mono text-[var(--warning)] font-medium"
+                    ? " text-[var(--positive)] font-medium"
+                    : " text-[var(--warning)] font-medium"
                 }
               >
                 {coreInfo.installed
@@ -333,7 +333,7 @@ export function SettingsPage() {
               </span>
             </div>
             {coreInfo.path && (
-              <div className="text-xs text-[var(--text-muted)] font-mono truncate">
+              <div className="text-xs text-[var(--text-muted)] truncate">
                 {coreInfo.path}
               </div>
             )}
@@ -354,7 +354,7 @@ export function SettingsPage() {
                 update("customCorePath", e.target.value || null)
               }
               placeholder="/usr/bin/sing-box"
-              className="surface-input w-full h-9 px-3 rounded-lg text-xs font-mono"
+              className="surface-input w-full h-9 px-3 rounded-lg text-xs"
             />
           </div>
 

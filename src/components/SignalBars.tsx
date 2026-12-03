@@ -22,7 +22,7 @@ export function SignalBars({ latencyMs }: SignalBarsProps) {
           : "bg-[var(--text-muted)]";
 
   return (
-    <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
+    <span className="inline-flex items-end gap-[2px] h-[11px] shrink-0" aria-hidden="true">
       {[1, 2, 3].map((level) => (
         <span
           key={level}

@@ -123,7 +123,7 @@ export function HomePage() {
                   aria-hidden="true"
                 />
                 <span>
-                  <code className="font-mono">sing-box</code> core is not installed
+                  <code className="">sing-box</code> core is not installed
                 </span>
               </div>
               <button
@@ -157,11 +157,11 @@ export function HomePage() {
                       {activeProfile.name}
                     </span>
                   )}
-                  <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
+                  <span className=" text-xs text-[var(--text-muted)] tabular-nums">
                     {activeProfile.nodes.length} nodes
                   </span>
                   {remainingDays && (
-                    <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
+                    <span className=" text-xs text-[var(--text-muted)] tabular-nums">
                       {remainingDays}
                     </span>
                   )}
@@ -203,7 +203,7 @@ export function HomePage() {
                       style={{ width: `${usagePct}%` }}
                     />
                   </div>
-                  <div className="flex justify-between font-mono text-xs text-[var(--text-muted)] tabular-nums">
+                  <div className="flex justify-between text-xs text-[var(--text-muted)] tabular-nums">
                     <span>
                       {formatBytes(usedBytes)} used ({usagePct.toFixed(0)}%)
                     </span>
@@ -256,22 +256,22 @@ export function HomePage() {
               <button
                 type="button"
                 onClick={() => setActiveTab("proxies")}
-                className="h-9 flex items-center gap-2.5 px-3.5 text-xs text-[var(--text-primary)] interactive-hover cursor-pointer"
+                className="h-9 flex items-center gap-2 px-3.5 text-xs leading-none text-[var(--text-primary)] interactive-hover cursor-pointer"
               >
-                <span className="font-medium max-w-[220px] truncate">
+                <span className="font-medium max-w-[220px] truncate leading-none">
                   {settings.autoSelect
                     ? resolvedAutoNodeName
                       ? `Auto · ${resolvedAutoNodeName}`
                       : "Auto (Best)"
                     : activeNode?.name}
                 </span>
-                <span className="font-mono text-xs text-[var(--text-muted)]">
+                <span className="text-[11px] leading-none text-[var(--text-muted)] uppercase">
                   {settings.autoSelect
                     ? settings.preferredCountry ?? "ALL"
                     : activeNode?.protocol}
                 </span>
                 <ChevronRight
-                  className="w-3.5 h-3.5 text-[var(--text-muted)]"
+                  className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0"
                   strokeWidth={1.5}
                   aria-hidden="true"
                 />
@@ -283,10 +283,10 @@ export function HomePage() {
                   onClick={handlePing}
                   aria-label="Test active node latency"
                   title="Test latency"
-                  className="h-9 flex items-center gap-2 px-3 interactive-hover font-mono text-xs tabular-nums cursor-pointer"
+                  className="h-9 flex items-center gap-2 px-3 interactive-hover text-xs leading-none tabular-nums cursor-pointer"
                 >
                   <SignalBars latencyMs={activeNode.latencyMs} />
-                  <span className={latency.colorClass}>
+                  <span className={`leading-none ${latency.colorClass}`}>
                     {pinging ? "..." : latency.label}
                   </span>
                 </button>
@@ -336,7 +336,7 @@ export function HomePage() {
                     />
                     <span>{item.label}</span>
                   </span>
-                  <span className="font-mono text-xs text-[var(--text-muted)] uppercase">
+                  <span className=" text-xs text-[var(--text-muted)] uppercase">
                     {active ? item.mode : "off"}
                   </span>
                 </button>
@@ -375,7 +375,7 @@ export function HomePage() {
             })}
           </div>
 
-          <div className="flex items-center justify-center gap-3 font-mono text-xs text-[var(--text-muted)]">
+          <div className="flex items-center justify-center gap-3 text-xs text-[var(--text-muted)]">
             <button
               type="button"
               onClick={() => copyEndpoint("socks", settings.mixedPort)}

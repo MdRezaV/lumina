@@ -111,7 +111,7 @@ export function Sidebar() {
               {connection.status}
             </span>
           </div>
-          <span className="font-mono text-xs text-[var(--text-muted)]">
+          <span className=" text-xs text-[var(--text-muted)]">
             {modeLabel}
           </span>
         </div>
@@ -122,7 +122,7 @@ export function Sidebar() {
               <ArrowDown className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
               <span>Down</span>
             </div>
-            <div className="font-mono text-xs font-medium tabular-nums text-[var(--text-primary)]">
+            <div className=" text-xs font-medium tabular-nums text-[var(--text-primary)]">
               {formatSpeed(stats.downSpeed)}
             </div>
           </div>
@@ -131,13 +131,13 @@ export function Sidebar() {
               <ArrowUp className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
               <span>Up</span>
             </div>
-            <div className="font-mono text-xs font-medium tabular-nums text-[var(--text-primary)]">
+            <div className=" text-xs font-medium tabular-nums text-[var(--text-primary)]">
               {formatSpeed(stats.upSpeed)}
             </div>
           </div>
         </div>
 
-        <div className="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between font-mono text-xs text-[var(--text-muted)] tabular-nums">
+        <div className="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs text-[var(--text-muted)] tabular-nums">
           <span>{formatBytes(stats.totalDown + stats.totalUp)}</span>
           <span>{formatDuration(stats.uptimeSecs)}</span>
         </div>
@@ -149,7 +149,7 @@ export function Sidebar() {
             className="w-full pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
           >
             <span>Speed test</span>
-            <span className="font-mono tabular-nums text-[var(--positive)]">
+            <span className=" tabular-nums text-[var(--positive)]">
               {speedTestProgress.completed}/{speedTestProgress.total}
             </span>
           </button>

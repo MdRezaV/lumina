@@ -247,7 +247,7 @@ export function AddProfileModal() {
                 className="block w-full text-xs text-[var(--text-secondary)] file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-[var(--border-hairline)] file:text-xs file:font-medium file:bg-[var(--bg-raised)] file:text-[var(--text-primary)] cursor-pointer"
               />
               {content && (
-                <div className="text-xs font-mono text-[var(--positive)]">
+                <div className="text-xs text-[var(--positive)]">
                   Loaded {content.length} chars
                 </div>
               )}

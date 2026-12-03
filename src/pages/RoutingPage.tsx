@@ -144,7 +144,7 @@ export function RoutingPage() {
             value={value}
             onChange={(e) => setValue(e.target.value)}
             placeholder=".example.com or 10.0.0.0/8"
-            className="surface-input sm:col-span-4 h-9 px-3 rounded-lg text-xs font-mono placeholder:text-[var(--text-muted)]"
+            className="surface-input sm:col-span-4 h-9 px-3 rounded-lg text-xs placeholder:text-[var(--text-muted)]"
           />
 
           <Select<RuleAction>
@@ -194,10 +194,10 @@ export function RoutingPage() {
                     onChange={() => toggleRule(rule.id)}
                     label=""
                   />
-                  <span className="font-mono text-[var(--text-muted)] shrink-0">
+                  <span className=" text-[var(--text-muted)] shrink-0">
                     {rule.matchType}
                   </span>
-                  <span className="font-mono text-[var(--text-primary)] truncate">
+                  <span className=" text-[var(--text-primary)] truncate">
                     {rule.value}
                   </span>
                   {rule.note && (
@@ -209,7 +209,7 @@ export function RoutingPage() {
 
                 <div className="flex items-center gap-3 shrink-0">
                   <span
-                    className={`font-mono text-xs font-medium ${
+                    className={` text-xs font-medium ${
                       rule.action === "direct"
                         ? "text-[var(--positive)]"
                         : rule.action === "block"

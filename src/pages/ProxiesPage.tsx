@@ -229,7 +229,7 @@ export function ProxiesPage() {
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               {node.countryCode && (
-                <span className="font-mono text-xs text-[var(--text-muted)]">
+                <span className=" text-xs text-[var(--text-muted)]">
                   {node.countryCode}
                 </span>
               )}
@@ -242,13 +242,13 @@ export function ProxiesPage() {
               )}
             </div>
           </div>
-          <div className="font-mono text-xs text-[var(--text-muted)] truncate tabular-nums">
+          <div className=" text-xs text-[var(--text-muted)] truncate tabular-nums">
             {node.server}:{node.port}
           </div>
         </div>
 
         <div className="flex items-center justify-between gap-2">
-          <span className="font-mono text-xs text-[var(--text-muted)] truncate">
+          <span className=" text-xs text-[var(--text-muted)] truncate">
             {node.protocol} · {node.transport.network}
             {node.tls.realityPublicKey ? " · reality" : ""}
           </span>
@@ -273,7 +273,7 @@ export function ProxiesPage() {
                   setTestingSpeedId(null);
                 }
               }}
-              className="h-7 flex items-center gap-1 px-2 rounded-md interactive-hover font-mono text-xs text-[var(--text-secondary)] tabular-nums cursor-pointer"
+              className="h-7 flex items-center gap-1 px-2 rounded-md interactive-hover text-xs text-[var(--text-secondary)] tabular-nums cursor-pointer"
             >
               <Gauge
                 className={`w-3.5 h-3.5 ${isSpeedTesting ? "animate-spin" : ""}`}
@@ -296,7 +296,7 @@ export function ProxiesPage() {
                   setTestingId(null);
                 }
               }}
-              className="h-7 flex items-center gap-1.5 px-2 rounded-md interactive-hover font-mono text-xs tabular-nums cursor-pointer"
+              className="h-7 flex items-center gap-1.5 px-2 rounded-md interactive-hover text-xs tabular-nums cursor-pointer"
             >
               <SignalBars latencyMs={node.latencyMs} />
               <span className={lat.colorClass}>
@@ -316,7 +316,7 @@ export function ProxiesPage() {
           <h1 className="text-lg font-medium text-[var(--text-primary)]">
             Proxies
           </h1>
-          <p className="text-xs text-[var(--text-muted)] font-mono tabular-nums">
+          <p className="text-xs text-[var(--text-muted)] tabular-nums">
             {activeProfile.name} · {activeList.length}/{activeProfile.nodes.length} active
           </p>
         </div>
@@ -428,7 +428,7 @@ export function ProxiesPage() {
             <span className="text-[var(--text-secondary)]">
               Running background speed test
             </span>
-            <span className="font-mono text-[var(--text-primary)] tabular-nums">
+            <span className=" text-[var(--text-primary)] tabular-nums">
               {speedTestProgress.completed} / {speedTestProgress.total}
             </span>
           </div>
@@ -456,7 +456,7 @@ export function ProxiesPage() {
                 key={proto}
                 type="button"
                 onClick={() => setProtocolFilter(proto)}
-                className={`h-7 px-2.5 rounded-md font-mono text-xs transition-colors duration-150 cursor-pointer ${
+                className={`h-7 px-2.5 rounded-md text-xs transition-colors duration-150 cursor-pointer ${
                   active
                     ? "surface-raised font-medium text-[var(--text-primary)]"
                     : "text-[var(--text-muted)] interactive-hover hover:text-[var(--text-primary)]"
@@ -494,12 +494,12 @@ export function ProxiesPage() {
                 Auto (Best)
               </span>
               {settings.preferredCountry && (
-                <span className="font-mono text-xs text-[var(--text-muted)]">
+                <span className=" text-xs text-[var(--text-muted)]">
                   · {settings.preferredCountry}
                 </span>
               )}
               {settings.maxActiveServers > 0 && (
-                <span className="font-mono text-xs text-[var(--text-muted)]">
+                <span className=" text-xs text-[var(--text-muted)]">
                   · top {settings.maxActiveServers}
                 </span>
               )}

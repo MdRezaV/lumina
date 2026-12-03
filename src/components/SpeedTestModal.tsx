@@ -149,7 +149,7 @@ export function SpeedTestModal({
                     key={s}
                     type="button"
                     onClick={() => setSizeMb(s)}
-                    className={`h-8 rounded-lg font-mono text-xs tabular-nums cursor-pointer ${
+                    className={`h-8 rounded-lg text-xs tabular-nums cursor-pointer ${
                       active
                         ? "surface-raised font-medium text-[var(--text-primary)]"
                         : "text-[var(--text-secondary)] interactive-hover"
@@ -169,7 +169,7 @@ export function SpeedTestModal({
                 <span className="text-xs font-medium text-[var(--text-secondary)]">
                   Servers to test
                 </span>
-                <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
+                <span className=" text-xs text-[var(--text-muted)] tabular-nums">
                   {totalAvailable} shown
                 </span>
               </div>
@@ -181,7 +181,7 @@ export function SpeedTestModal({
                       key={n}
                       type="button"
                       onClick={() => setLimit(n)}
-                      className={`flex-1 min-w-[44px] h-8 rounded-lg font-mono text-xs tabular-nums cursor-pointer ${
+                      className={`flex-1 min-w-[44px] h-8 rounded-lg text-xs tabular-nums cursor-pointer ${
                         active
                           ? "surface-raised font-medium text-[var(--text-primary)]"
                           : "text-[var(--text-secondary)] interactive-hover"
@@ -194,7 +194,7 @@ export function SpeedTestModal({
                 <button
                   type="button"
                   onClick={() => setLimit(0)}
-                  className={`flex-1 min-w-[64px] h-8 px-2 rounded-lg font-mono text-xs tabular-nums cursor-pointer ${
+                  className={`flex-1 min-w-[64px] h-8 px-2 rounded-lg text-xs tabular-nums cursor-pointer ${
                     effectiveLimit === 0
                       ? "surface-raised font-medium text-[var(--text-primary)]"
                       : "text-[var(--text-secondary)] interactive-hover"
@@ -212,7 +212,7 @@ export function SpeedTestModal({
               Estimated data
             </span>
             <span
-              className={`font-mono text-xs font-medium tabular-nums ${
+              className={` text-xs font-medium tabular-nums ${
                 isHeavy ? "text-[var(--warning)]" : "text-[var(--text-primary)]"
               }`}
             >

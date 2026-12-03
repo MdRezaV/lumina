@@ -62,7 +62,7 @@ export function ChainPage() {
           <div className="text-xs font-medium text-[var(--text-primary)]">
             Cloudflare WARP
           </div>
-          <div className="font-mono text-xs text-[var(--text-muted)]">
+          <div className=" text-xs text-[var(--text-muted)]">
             {settings.warpConfig
               ? `${settings.warpConfig.addressV4} · ${settings.warpConfig.endpointHost}:${settings.warpConfig.endpointPort}`
               : "Not registered"}
@@ -102,7 +102,7 @@ export function ChainPage() {
                   settings.warpConfig?.endpointPort ?? 2408
                 )
               }
-              className="surface-input w-full h-8 px-2.5 rounded-lg text-xs font-mono"
+              className="surface-input w-full h-8 px-2.5 rounded-lg text-xs"
             />
           </div>
           <div className="space-y-1">
@@ -122,7 +122,7 @@ export function ChainPage() {
                   Number(e.target.value)
                 )
               }
-              className="surface-input w-full h-8 px-2.5 rounded-lg text-xs font-mono tabular-nums"
+              className="surface-input w-full h-8 px-2.5 rounded-lg text-xs tabular-nums"
             />
           </div>
         </div>
@@ -201,7 +201,7 @@ export function ChainPage() {
           <span className="text-xs font-medium text-[var(--text-primary)]">
             This device
           </span>
-          <span className="font-mono text-xs text-[var(--text-muted)]">
+          <span className=" text-xs text-[var(--text-muted)]">
             Local app traffic
           </span>
         </div>
@@ -277,7 +277,7 @@ export function ChainPage() {
             </div>
           </div>
           {activeProfile && (
-            <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
+            <span className=" text-xs text-[var(--text-muted)] tabular-nums">
               {activeProfile.nodes.length} nodes
             </span>
           )}
@@ -350,7 +350,7 @@ export function ChainPage() {
           <span className="text-xs font-medium text-[var(--text-primary)]">
             Internet
           </span>
-          <span className="font-mono text-xs text-[var(--text-muted)]">
+          <span className=" text-xs text-[var(--text-muted)]">
             Destination
           </span>
         </div>

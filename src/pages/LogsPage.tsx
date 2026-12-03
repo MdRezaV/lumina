@@ -139,7 +139,7 @@ export function LogsPage() {
                     : "text-[var(--text-muted)] interactive-hover hover:text-[var(--text-primary)]"
                 }`}
               >
-                {t.label} <span className="font-mono">{counts[t.id]}</span>
+                {t.label} <span>{counts[t.id]}</span>
               </button>
             );
           })}
