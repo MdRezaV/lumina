@@ -119,6 +119,35 @@ luminad version
 Options for `serve`: `--bind <ip>`, `--port <port>`, `--web-dir <dir>`
 (also configurable with `LUMINA_BIND`, `LUMINA_PORT`, `LUMINA_WEB_DIR`).
 
+## Installing
+
+The installer builds everything and puts it in a stable per-user location:
+`~/.local/share/lumina-app` for the binaries and dashboard assets, launchers in
+`~/.local/bin`, a desktop entry in `~/.local/share/applications`, icons under
+`~/.local/share/icons/hicolor`, and a `luminad.service` systemd user unit so
+the proxy keeps running in the background.
+
+```bash
+bash scripts/install-lumina.sh --build --add-to-path
+```
+
+| Option | Effect |
+| --- | --- |
+| `--build` | Build the frontend bundle and both Rust binaries first. |
+| `--add-to-path` | Add the launcher directory to `~/.profile` (only if it is not on `PATH`). |
+| `--with-core` | Download the sing-box core once the service is up. |
+| `--server-only` | Install only the daemon and the browser dashboard. |
+| `--no-service` | Do not install or start the systemd user service. |
+| `--uninstall` | Remove the app, the daemon, and the systemd user unit. |
+
+After installing you get three commands:
+
+```bash
+lumina         # launch the desktop app
+luminad        # the daemon CLI (serve, status, start, stop, set-password, ...)
+luminactl      # shortcut for the service (status, logs, ...)
+```
+
 ## Building from source
 
 ### Prerequisites

@@ -60,6 +60,17 @@ pub fn install_unit() -> Result<PathBuf, String> {
             .map_err(|e| format!("Failed to create systemd user dir: {e}"))?;
     }
 
+    // An installed build keeps the dashboard next to the binary; point the
+    // service at it so the UI is reachable from a browser as well.
+    let web_dir = bin
+        .parent()
+        .map(|dir| dir.join("..").join("web"))
+        .filter(|dir| dir.is_dir());
+    let exec_start = match web_dir {
+        Some(dir) => format!("{} serve --web-dir {}", bin.display(), dir.display()),
+        None => format!("{} serve", bin.display()),
+    };
+
     let content = format!(
         "[Unit]\n\
          Description=Lumina Background Proxy Service\n\
@@ -68,13 +79,12 @@ pub fn install_unit() -> Result<PathBuf, String> {
          \n\
          [Service]\n\
          Type=simple\n\
-         ExecStart={} serve\n\
+         ExecStart={exec_start}\n\
          Restart=on-failure\n\
          RestartSec=3\n\
          \n\
          [Install]\n\
-         WantedBy=default.target\n",
-        bin.display()
+         WantedBy=default.target\n"
     );
 
     fs::write(&unit_path, content)
