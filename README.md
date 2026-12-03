@@ -1,0 +1,190 @@
+<div align="center">
+  <img src="docs/screenshots/home.png" alt="Lumina home screen" width="820" />
+
+  <h1>Lumina</h1>
+  <p><strong>A cross-platform desktop proxy client</strong> — a native Tauri UI on top of a headless <code>luminad</code> service, powered by sing-box.</p>
+
+  <p>
+    <a href="#screenshots">Screenshots</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#architecture">Architecture</a> ·
+    <a href="#building">Build from source</a> ·
+    <a href="#license">License</a>
+  </p>
+</div>
+
+---
+
+Lumina is a desktop VPN/proxy client for Linux, macOS and Windows. It manages
+sing-box as the traffic core, exposes it through a small local HTTP API
+(`luminad`), and renders the whole experience in a React + Tailwind desktop UI
+built with Tauri.
+
+The split matters: the daemon owns profiles, the core process, routing rules
+and system-proxy state, so it can keep running in the background (systemd user
+service on Linux) while the window is closed. The UI is a pure client and can
+be pointed at a remote `luminad` if you want one control panel for several
+machines.
+
+## Screenshots
+
+| Home | Proxies |
+| --- | --- |
+| ![Home](docs/screenshots/home.png) | ![Proxies](docs/screenshots/proxies.png) |
+
+| Routing | Settings |
+| --- | --- |
+| ![Routing](docs/screenshots/routing.png) | ![Settings](docs/screenshots/settings.png) |
+
+| Profiles | Chain |
+| --- | --- |
+| ![Profiles](docs/screenshots/profiles.png) | ![Chain](docs/screenshots/chain.png) |
+
+| Logs | Mobile layout |
+| --- | --- |
+| ![Logs](docs/screenshots/logs.png) | ![Mobile](docs/screenshots/mobile-home.png) |
+
+## Features
+
+- **Subscriptions & profiles** — import from a subscription URL or paste raw
+  content. Base64 subscription bodies, sing-box JSON outbounds, and plain URI
+  lists are all understood; the profile title and traffic counters are read
+  from the subscription headers.
+- **Protocols** — VLESS (incl. Reality), VMess, Trojan, Shadowsocks,
+  Hysteria2, TUIC and WireGuard, with TCP/WS/HTTP/gRPC-style transports and
+  TLS options carried through to the generated sing-box config.
+- **Server list** — search, country filter, protocol filter, server limit,
+  configurable sort (default / latency / name / country), and an
+  `Auto (Best)` entry that resolves to the lowest-latency node.
+- **Latency & speed tests** — per-node ping with TLS diagnostics, a
+  Hiddify-style speed-test dialog that measures download and upload throughput,
+  and a background "ping all" that keeps running while you browse.
+- **Routing** — region presets (bypass LAN, Iran, China, Russia, Global) plus
+  custom rules matching on domain, domain suffix, domain keyword, IP CIDR or
+  port, with proxy / direct / block actions.
+- **Proxy modes** — system proxy, proxy-only and TUN.
+- **Chaining** — route traffic through an extra hop for extra security or
+  unblocking: a Cloudflare WARP account or a second Lumina profile.
+- **Live telemetry** — up/down speed, transferred bytes and session duration in
+  the sidebar, streamed from the daemon over SSE.
+- **System integration** — minimize to the system tray, auto-connect on daemon
+  startup, optional start-on-boot via a systemd user unit.
+- **Optional password login** — protect the local control API with a
+  username/password; sessions use hashed tokens and the endpoint is protected
+  against brute-force attempts.
+- **Theming** — system, graphite, black and light themes; the layout collapses
+  to a mobile-style header and bottom navigation on narrow windows.
+
+## Architecture
+
+```
+┌────────────────────────┐         HTTP + SSE         ┌──────────────────────────┐
+│  Lumina UI (Tauri)     │ ─────────────────────────▶ │  luminad (headless)      │
+│  React 19 + Tailwind 4 │                            │  axum API on :17420      │
+│  src/                  │ ◀───────────────────────── │  crates/lumina-core      │
+└────────────────────────┘                            └────────────┬─────────────┘
+                                                                  │
+                                                        spawns / supervises
+                                                                  │
+                                                    ┌─────────────▼─────────────┐
+                                                    │  sing-box core            │
+                                                    │  (downloaded at runtime)  │
+                                                    └───────────────────────────┘
+```
+
+| Crate / directory | Purpose |
+| --- | --- |
+| `crates/lumina-core` | All the real logic: parsing, config generation, core supervision, routing, auth, storage, system proxy. |
+| `crates/luminad` | The daemon binary. Serves the HTTP/SSE API and can also serve the built web UI. |
+| `src-tauri` | The Tauri shell (tray icon, service lifecycle commands). |
+| `src/` | React frontend (pages, components, store). |
+
+The UI never talks to sing-box directly. It talks to `luminad` over a single
+`POST /api/command` endpoint plus an SSE stream for live events, which means
+the same UI works against a daemon on another machine.
+
+### `luminad` CLI
+
+```
+luminad serve           Run the service in the foreground (default)
+luminad status          Print systemd user service status
+luminad start|stop|restart
+luminad enable|disable  Toggle start-on-boot
+luminad install-unit    Write ~/.config/systemd/user/luminad.service
+luminad set-password    Configure login username & password
+luminad clear-password  Disable login authentication
+luminad version
+```
+
+Options for `serve`: `--bind <ip>`, `--port <port>`, `--web-dir <dir>`
+(also configurable with `LUMINA_BIND`, `LUMINA_PORT`, `LUMINA_WEB_DIR`).
+
+## Building from source
+
+### Prerequisites
+
+- Rust (stable toolchain)
+- Node.js 18+ and [pnpm](https://pnpm.io/)
+- Tauri's platform prerequisites — on Debian/Ubuntu:
+  `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev
+  libssl-dev libayatana-appindicator3-dev librsvg2-dev`
+
+### 1. Build the daemon
+
+```bash
+cargo build --release -p luminad
+install -m 755 target/release/luminad ~/.local/bin/luminad
+```
+
+### 2. Run the desktop app
+
+```bash
+pnpm install
+pnpm tauri dev      # development
+pnpm tauri build    # production bundle (output in src-tauri/target/release/bundle)
+```
+
+The desktop app can start, stop and restart `luminad` for you, and can install
+a systemd user unit so the daemon comes up automatically.
+
+### 3. Get the sing-box core
+
+The core is downloaded on demand from the **Settings → Core engine** panel (or
+from the banner on the Home screen). The latest sing-box release for your
+platform is fetched from GitHub and installed into the app data directory. You
+can also point Lumina at an existing binary with a custom core path.
+
+### 4. Web-only mode
+
+`luminad` can serve the compiled frontend itself, so the whole app also works
+in a browser:
+
+```bash
+pnpm build
+luminad serve --port 17420 --web-dir ./dist
+```
+
+### Development commands
+
+```bash
+pnpm dev         # vite dev server on :1420
+pnpm typecheck   # tsc --noEmit
+cargo test       # Rust unit tests
+```
+
+## Data & security notes
+
+- Profiles, settings, routing rules and UI state are stored as JSON under the
+  platform data directory (`~/.local/share/app.lumina.client` on Linux).
+- Passwords are stored as PBKDF2-HMAC-SHA256 hashes with a per-user salt;
+  session tokens are stored hashed as well.
+- Login is optional and disabled by default — enable it with
+  `luminad set-password`.
+- Lumina talks to the local daemon over plain HTTP on the loopback interface.
+  Do not expose the control port to an untrusted network.
+
+## License
+
+Released under the [MIT License](LICENSE). © 2026 Lumina contributors.
+
+sing-box is a separate project by SagerNet and is licensed under its own terms.
