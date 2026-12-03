@@ -32,11 +32,10 @@ fn build_xray_stream_settings(
     dialer_proxy: Option<&str>,
 ) -> Value {
     let network = match node.transport.network.as_str() {
-        "h2" | "http" => "h2",
         "ws" => "ws",
         "grpc" => "grpc",
         "httpupgrade" => "httpupgrade",
-        "xhttp" | "splithttp" => "xhttp",
+        "h2" | "http" | "xhttp" | "splithttp" => "xhttp",
         _ => "raw",
     };
 
@@ -62,16 +61,6 @@ fn build_xray_stream_settings(
             }
             stream["grpcSettings"] = grpc;
         }
-        "h2" => {
-            let mut http = json!({});
-            if let Some(path) = &node.transport.path {
-                http["path"] = json!(path);
-            }
-            if let Some(host) = &node.transport.host {
-                http["host"] = json!([host]);
-            }
-            stream["httpSettings"] = http;
-        }
         "httpupgrade" => {
             let mut hu = json!({});
             if let Some(path) = &node.transport.path {
@@ -84,6 +73,9 @@ fn build_xray_stream_settings(
         }
         "xhttp" => {
             let mut xh = json!({});
+            if matches!(node.transport.network.as_str(), "h2" | "http") {
+                xh["mode"] = json!("stream-one");
+            }
             if let Some(path) = &node.transport.path {
                 xh["path"] = json!(path);
             }
@@ -770,5 +762,27 @@ mod tests {
         };
         let err = generate_xray_config(&profile, &[], &settings, &[]).unwrap_err();
         assert!(err.contains("not supported by Xray core"));
+    }
+
+    #[test]
+    fn maps_h2_transport_to_xhttp_stream_one() {
+        let mut profile = sample_profile();
+        profile.nodes[0].transport = TransportSettings {
+            network: "h2".into(),
+            path: Some("/h2path".into()),
+            host: Some("cdn.example.com".into()),
+            service_name: None,
+        };
+        let settings = AppSettings {
+            core_type: CoreType::Xray,
+            ..Default::default()
+        };
+        let cfg = generate_xray_config(&profile, &[], &settings, &[]).unwrap();
+        let stream = &cfg["outbounds"][0]["streamSettings"];
+        assert_eq!(stream["network"], "xhttp");
+        assert_eq!(stream["xhttpSettings"]["mode"], "stream-one");
+        assert_eq!(stream["xhttpSettings"]["path"], "/h2path");
+        assert_eq!(stream["xhttpSettings"]["host"], "cdn.example.com");
+        assert!(stream.get("httpSettings").is_none());
     }
 }
