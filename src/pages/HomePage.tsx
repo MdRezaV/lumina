@@ -123,16 +123,21 @@ export function HomePage() {
                   aria-hidden="true"
                 />
                 <span>
-                  <code className="">sing-box</code> core is not installed
+                  <code className="">
+                    {settings.coreType === "xray" ? "xray" : "sing-box"}
+                  </code>{" "}
+                  core is not installed
                 </span>
               </div>
               <button
                 type="button"
-                onClick={downloadCore}
+                onClick={() => downloadCore(settings.coreType)}
                 className="btn-primary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-                <span>Download core</span>
+                <span>
+                  Download {settings.coreType === "xray" ? "xray" : "sing-box"}
+                </span>
               </button>
             </div>
           )}

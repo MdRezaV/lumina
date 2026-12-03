@@ -4,6 +4,7 @@ import type {
   BootstrapState,
   ConnectionSnapshot,
   CoreInfo,
+  CoreType,
   LatencyTestResult,
   LogEntry,
   Profile,
@@ -275,7 +276,8 @@ export const api = {
     callCommand<RouteRule[]>("save_route_rules", { rules }),
   clearLogs: () => callCommand<void>("clear_logs"),
   getCoreInfo: () => callCommand<CoreInfo>("get_core_info"),
-  downloadCore: () => callCommand<CoreInfo>("download_core"),
+  downloadCore: (coreType?: CoreType) =>
+    callCommand<CoreInfo>("download_core", coreType ? { coreType } : {}),
   exportActiveSingboxConfig: () =>
     callCommand<string>("export_active_singbox_config"),
   registerWarpAccount: () => callCommand<WarpConfig>("register_warp_account"),

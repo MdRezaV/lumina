@@ -124,8 +124,11 @@ export interface WarpConfig {
   mtu: number;
 }
 
+export type CoreType = "singBox" | "xray";
+
 export interface AppSettings {
   theme: ThemeMode;
+  coreType: CoreType;
   proxyMode: ProxyMode;
   mixedPort: number;
   httpPort: number;
@@ -143,6 +146,7 @@ export interface AppSettings {
   autoConnect: boolean;
   minimizeToTray: boolean;
   customCorePath?: string | null;
+  customXrayPath?: string | null;
   allowInsecure: boolean;
   autoSelect: boolean;
   maxActiveServers: number;
@@ -195,10 +199,19 @@ export interface LogEntry {
   message: string;
 }
 
-export interface CoreInfo {
+export interface CoreBinaryInfo {
   installed: boolean;
   path?: string | null;
   version?: string | null;
+}
+
+export interface CoreInfo {
+  activeCore: CoreType;
+  installed: boolean;
+  path?: string | null;
+  version?: string | null;
+  singbox: CoreBinaryInfo;
+  xray: CoreBinaryInfo;
 }
 
 export interface AuthStatus {

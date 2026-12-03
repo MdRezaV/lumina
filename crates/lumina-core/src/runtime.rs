@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::auth::AuthManager;
 use crate::config_gen::{generate_singbox_config, node_tag};
 use crate::core_manager::{
-    download_singbox_core, emit_status, find_core_binary, get_core_info as query_core_info,
+    download_core_binary, emit_status, find_core_binary, get_core_info as query_core_info,
     push_log, start_core, stop_core, switch_active_proxy, CoreState, EventSender, SharedCore,
 };
 use crate::latency::{
@@ -19,7 +19,7 @@ use crate::latency::{
     test_upload_via_http_proxy,
 };
 use crate::models::{
-    AppSettings, BootstrapState, ConnectionStatus, CoreInfo, LatencyTestResult, LogLevel,
+    AppSettings, BootstrapState, ConnectionStatus, CoreInfo, CoreType, LatencyTestResult, LogLevel,
     LuminaEvent, PersistedState, Profile, ProxyMode, ProxyNode, RouteRule, ServiceStatus,
     SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
 };
@@ -30,6 +30,7 @@ use crate::service;
 use crate::storage::Storage;
 use crate::system_proxy::{apply_system_proxy, clear_system_proxy, system_proxy_matches};
 use crate::warp::register_warp;
+use crate::xray_config::generate_xray_config;
 
 pub struct LuminaRuntime {
     pub storage: Arc<Storage>,
@@ -585,7 +586,7 @@ impl LuminaRuntime {
             (tag, name)
         };
 
-        let (is_connected, clash_port) = {
+        let (is_connected, clash_port, active_core) = {
             let mut guard = self.core.lock().await;
             let connected = guard.connection.status == ConnectionStatus::Connected;
             if connected && guard.connection.active_profile_id.as_deref() == Some(&profile_id) {
@@ -593,11 +594,18 @@ impl LuminaRuntime {
                 guard.connection.active_node_name = Some(selected_name);
                 emit_status(&guard, &self.events);
             }
-            (connected, guard.clash_api_port)
+            (connected, guard.clash_api_port, guard.active_core.clone())
         };
 
         if is_connected {
-            let _ = switch_active_proxy(clash_port, &selected_tag).await;
+            match active_core {
+                CoreType::SingBox => {
+                    let _ = switch_active_proxy(clash_port, &selected_tag).await;
+                }
+                CoreType::Xray => {
+                    let _ = self.connect().await;
+                }
+            }
         }
         Ok(())
     }
@@ -620,7 +628,9 @@ impl LuminaRuntime {
                 .cloned()
                 .ok_or_else(|| "Node not found".to_string())?;
             let guard = self.core.lock().await;
-            let port = if guard.connection.status == ConnectionStatus::Connected {
+            let port = if guard.connection.status == ConnectionStatus::Connected
+                && guard.active_core == CoreType::SingBox
+            {
                 Some(guard.clash_api_port)
             } else {
                 None
@@ -669,7 +679,9 @@ impl LuminaRuntime {
                 .find(|p| p.id == profile_id)
                 .ok_or_else(|| "Profile not found".to_string())?;
             let guard = self.core.lock().await;
-            let port = if guard.connection.status == ConnectionStatus::Connected {
+            let port = if guard.connection.status == ConnectionStatus::Connected
+                && guard.active_core == CoreType::SingBox
+            {
                 Some(guard.clash_api_port)
             } else {
                 None
@@ -1025,15 +1037,16 @@ impl LuminaRuntime {
     }
 
     pub async fn get_active_auto_node(&self) -> Result<Option<String>, String> {
-        let (is_connected, clash_port, active_profile_id) = {
+        let (is_connected, clash_port, active_profile_id, active_core) = {
             let guard = self.core.lock().await;
             (
                 guard.connection.status == ConnectionStatus::Connected,
                 guard.clash_api_port,
                 guard.connection.active_profile_id.clone(),
+                guard.active_core.clone(),
             )
         };
-        if !is_connected {
+        if !is_connected || active_core != CoreType::SingBox {
             return Ok(None);
         }
         let Some(now_tag) = get_clash_group_now(clash_port, "auto").await else {
@@ -1081,7 +1094,14 @@ impl LuminaRuntime {
 
         let settings = self.settings.lock().await.clone();
         let rules = self.rules.lock().await.clone();
-        let config = generate_singbox_config(&profile, &all_profiles, &settings, &rules);
+        let config = match settings.core_type {
+            CoreType::SingBox => {
+                generate_singbox_config(&profile, &all_profiles, &settings, &rules)
+            }
+            CoreType::Xray => {
+                generate_xray_config(&profile, &all_profiles, &settings, &rules)?
+            }
+        };
 
         start_core(
             &self.core,
@@ -1158,8 +1178,10 @@ impl LuminaRuntime {
         query_core_info(&self.app_data_dir(), &settings)
     }
 
-    pub async fn download_core(&self) -> Result<CoreInfo, String> {
-        download_singbox_core(&self.app_data_dir(), &self.core, &self.events).await
+    pub async fn download_core(&self, core_type: Option<CoreType>) -> Result<CoreInfo, String> {
+        let settings = self.settings.lock().await.clone();
+        let target = core_type.unwrap_or_else(|| settings.core_type.clone());
+        download_core_binary(&self.app_data_dir(), &settings, target, &self.core, &self.events).await
     }
 
     pub async fn export_active_singbox_config(&self) -> Result<String, String> {
@@ -1176,16 +1198,34 @@ impl LuminaRuntime {
             .ok_or_else(|| "Active profile not found.".to_string())?;
         let settings = self.settings.lock().await.clone();
         let rules = self.rules.lock().await.clone();
-        let cfg = generate_singbox_config(profile, &profiles, &settings, &rules);
+        let cfg = match settings.core_type {
+            CoreType::SingBox => generate_singbox_config(profile, &profiles, &settings, &rules),
+            CoreType::Xray => generate_xray_config(profile, &profiles, &settings, &rules)?,
+        };
         serde_json::to_string_pretty(&cfg).map_err(|e| format!("Serialization failed: {e}"))
     }
 
     pub async fn register_warp_account(&self) -> Result<WarpConfig, String> {
         let settings_snapshot = self.settings.lock().await.clone();
-        let bin = find_core_binary(&self.app_data_dir(), &settings_snapshot).ok_or_else(|| {
-            "sing-box core is not installed. Download it first to generate WARP keys.".to_string()
+        let (bin, used_core) = find_core_binary(
+            &self.app_data_dir(),
+            &settings_snapshot,
+            &settings_snapshot.core_type,
+        )
+        .map(|p| (p, settings_snapshot.core_type.clone()))
+        .or_else(|| {
+            let fallback = match settings_snapshot.core_type {
+                CoreType::SingBox => CoreType::Xray,
+                CoreType::Xray => CoreType::SingBox,
+            };
+            find_core_binary(&self.app_data_dir(), &settings_snapshot, &fallback)
+                .map(|p| (p, fallback))
+        })
+        .ok_or_else(|| {
+            "No proxy core is installed. Download sing-box or xray first to generate WARP keys."
+                .to_string()
         })?;
-        let warp_cfg = register_warp(&bin).await?;
+        let warp_cfg = register_warp(&bin, &used_core).await?;
         let mut guard = self.settings.lock().await;
         guard.warp_config = Some(warp_cfg.clone());
         self.storage.save_settings(&guard)?;

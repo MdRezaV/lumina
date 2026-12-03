@@ -76,7 +76,7 @@ export function LogsPage() {
             Logs
           </h1>
           <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Live sing-box core and connection diagnostics
+            Live {settings.coreType === "xray" ? "xray" : "sing-box"} core and connection diagnostics
           </p>
         </div>
 

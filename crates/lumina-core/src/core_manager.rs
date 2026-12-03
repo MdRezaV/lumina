@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::fs;
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -13,10 +13,11 @@ use tar::Archive;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, Mutex};
+use zip::ZipArchive;
 
 use crate::models::{
-    AppSettings, ConnectionSnapshot, ConnectionStatus, CoreInfo, LogEntry, LogLevel, LuminaEvent,
-    TrafficStats,
+    AppSettings, ConnectionSnapshot, ConnectionStatus, CoreBinaryInfo, CoreInfo, CoreType,
+    LogEntry, LogLevel, LuminaEvent, TrafficStats,
 };
 use crate::system_proxy::clear_system_proxy;
 
@@ -40,8 +41,22 @@ struct ClashTraffic {
     down: u64,
 }
 
+#[derive(Deserialize)]
+struct XrayStatsResponse {
+    #[serde(default)]
+    stat: Vec<XrayStatItem>,
+}
+
+#[derive(Deserialize)]
+struct XrayStatItem {
+    name: String,
+    #[serde(default)]
+    value: Option<serde_json::Value>,
+}
+
 pub struct CoreState {
     pub child: Option<Child>,
+    pub active_core: CoreType,
     pub connection: ConnectionSnapshot,
     pub logs: VecDeque<LogEntry>,
     pub stats_task: Option<tokio::task::JoinHandle<()>>,
@@ -52,6 +67,7 @@ impl Default for CoreState {
     fn default() -> Self {
         Self {
             child: None,
+            active_core: CoreType::SingBox,
             connection: ConnectionSnapshot::default(),
             logs: VecDeque::with_capacity(MAX_LOGS),
             stats_task: None,
@@ -90,30 +106,47 @@ pub fn emit_status(state: &CoreState, events: &EventSender) {
     let _ = events.send(LuminaEvent::Status(state.connection.clone()));
 }
 
-fn bin_name() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "sing-box.exe"
-    } else {
-        "sing-box"
+pub fn core_label(core_type: &CoreType) -> &'static str {
+    match core_type {
+        CoreType::SingBox => "sing-box",
+        CoreType::Xray => "xray",
     }
 }
 
-pub fn find_core_binary(app_data_dir: &Path, settings: &AppSettings) -> Option<PathBuf> {
-    if let Some(custom) = &settings.custom_core_path {
-        let p = PathBuf::from(custom.trim());
+fn bin_name(core_type: &CoreType) -> &'static str {
+    match (core_type, cfg!(target_os = "windows")) {
+        (CoreType::SingBox, true) => "sing-box.exe",
+        (CoreType::SingBox, false) => "sing-box",
+        (CoreType::Xray, true) => "xray.exe",
+        (CoreType::Xray, false) => "xray",
+    }
+}
+
+pub fn find_core_binary(
+    app_data_dir: &Path,
+    settings: &AppSettings,
+    core_type: &CoreType,
+) -> Option<PathBuf> {
+    let custom = match core_type {
+        CoreType::SingBox => settings.custom_core_path.as_deref(),
+        CoreType::Xray => settings.custom_xray_path.as_deref(),
+    };
+    if let Some(custom_path) = custom {
+        let p = PathBuf::from(custom_path.trim());
         if p.is_file() {
             return Some(p);
         }
     }
 
-    let local_bin = app_data_dir.join("bin").join(bin_name());
+    let name = bin_name(core_type);
+    let local_bin = app_data_dir.join("bin").join(name);
     if local_bin.is_file() {
         return Some(local_bin);
     }
 
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(bin_name());
+            let candidate = dir.join(name);
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -123,13 +156,13 @@ pub fn find_core_binary(app_data_dir: &Path, settings: &AppSettings) -> Option<P
     None
 }
 
-pub fn get_core_info(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
-    let Some(path) = find_core_binary(app_data_dir, settings) else {
-        return CoreInfo {
-            installed: false,
-            path: None,
-            version: None,
-        };
+fn query_binary_info(
+    app_data_dir: &Path,
+    settings: &AppSettings,
+    core_type: &CoreType,
+) -> CoreBinaryInfo {
+    let Some(path) = find_core_binary(app_data_dir, settings, core_type) else {
+        return CoreBinaryInfo::default();
     };
 
     let version = std::process::Command::new(&path)
@@ -138,19 +171,43 @@ pub fn get_core_info(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
         .ok()
         .and_then(|out| {
             let text = String::from_utf8_lossy(&out.stdout);
-            text.lines()
-                .next()
-                .map(|l| l.trim().replace("sing-box version ", ""))
+            text.lines().next().map(|l| match core_type {
+                CoreType::SingBox => l.trim().replace("sing-box version ", ""),
+                CoreType::Xray => l
+                    .trim()
+                    .strip_prefix("Xray ")
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .unwrap_or(l.trim())
+                    .to_string(),
+            })
         });
 
-    CoreInfo {
+    CoreBinaryInfo {
         installed: true,
         path: Some(path.to_string_lossy().into_owned()),
         version,
     }
 }
 
-fn target_asset_suffix() -> Result<&'static str, String> {
+pub fn get_core_info(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
+    let singbox = query_binary_info(app_data_dir, settings, &CoreType::SingBox);
+    let xray = query_binary_info(app_data_dir, settings, &CoreType::Xray);
+    let active = match settings.core_type {
+        CoreType::SingBox => &singbox,
+        CoreType::Xray => &xray,
+    };
+
+    CoreInfo {
+        active_core: settings.core_type.clone(),
+        installed: active.installed,
+        path: active.path.clone(),
+        version: active.version.clone(),
+        singbox,
+        xray,
+    }
+}
+
+fn singbox_asset_suffix() -> Result<&'static str, String> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     return Ok("linux-amd64.tar.gz");
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
@@ -165,12 +222,75 @@ fn target_asset_suffix() -> Result<&'static str, String> {
     Err("Unsupported OS/architecture for automatic sing-box download".to_string())
 }
 
-pub async fn download_singbox_core(
+fn xray_asset_name() -> Result<&'static str, String> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    return Ok("Xray-linux-64.zip");
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    return Ok("Xray-linux-arm64-v8a.zip");
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    return Ok("Xray-macos-64.zip");
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return Ok("Xray-macos-arm64-v8a.zip");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    return Ok("Xray-windows-64.zip");
+    #[allow(unreachable_code)]
+    Err("Unsupported OS/architecture for automatic Xray download".to_string())
+}
+
+fn extract_from_zip(
+    bytes: &[u8],
+    bin_dir: &Path,
+    expected_bin: &str,
+    target_bin: &Path,
+    extra_files: &[&str],
+) -> Result<(), String> {
+    let reader = Cursor::new(bytes);
+    let mut archive =
+        ZipArchive::new(reader).map_err(|e| format!("Failed to read zip archive: {e}"))?;
+    let mut extracted = false;
+
+    for i in 0..archive.len() {
+        let mut file = archive
+            .by_index(i)
+            .map_err(|e| format!("Zip entry error: {e}"))?;
+        let Some(name) = file.enclosed_name().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())) else {
+            continue;
+        };
+
+        if name == expected_bin {
+            let mut buf = Vec::new();
+            file.read_to_end(&mut buf)
+                .map_err(|e| format!("Failed to extract {expected_bin}: {e}"))?;
+            fs::write(target_bin, &buf)
+                .map_err(|e| format!("Failed to write {expected_bin}: {e}"))?;
+            extracted = true;
+        } else if extra_files.contains(&name.as_str()) {
+            let mut buf = Vec::new();
+            if file.read_to_end(&mut buf).is_ok() {
+                let _ = fs::write(bin_dir.join(&name), &buf);
+            }
+        }
+    }
+
+    if !extracted {
+        return Err(format!("Could not find {expected_bin} inside downloaded archive"));
+    }
+    Ok(())
+}
+
+pub async fn download_core_binary(
     app_data_dir: &Path,
+    settings: &AppSettings,
+    core_type: CoreType,
     core: &SharedCore,
     events: &EventSender,
 ) -> Result<CoreInfo, String> {
-    let suffix = target_asset_suffix()?;
+    let label = core_label(&core_type);
+    let repo_url = match core_type {
+        CoreType::SingBox => "https://api.github.com/repos/SagerNet/sing-box/releases/latest",
+        CoreType::Xray => "https://api.github.com/repos/XTLS/Xray-core/releases/latest",
+    };
+
     {
         let mut guard = core.lock().await;
         push_log(
@@ -178,7 +298,7 @@ pub async fn download_singbox_core(
             Some(events),
             LogLevel::Info,
             "core",
-            "Fetching latest sing-box release metadata from GitHub...",
+            format!("Fetching latest {label} release metadata from GitHub..."),
         );
     }
 
@@ -189,21 +309,34 @@ pub async fn download_singbox_core(
         .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
     let release: GitHubRelease = client
-        .get("https://api.github.com/repos/SagerNet/sing-box/releases/latest")
+        .get(repo_url)
         .send()
         .await
-        .map_err(|e| format!("Failed to fetch sing-box releases: {e}"))?
+        .map_err(|e| format!("Failed to fetch {label} releases: {e}"))?
         .error_for_status()
         .map_err(|e| format!("GitHub API error: {e}"))?
         .json()
         .await
         .map_err(|e| format!("Failed to parse GitHub release JSON: {e}"))?;
 
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.ends_with(suffix))
-        .ok_or_else(|| format!("No sing-box asset found ending with {suffix}"))?;
+    let asset = match core_type {
+        CoreType::SingBox => {
+            let suffix = singbox_asset_suffix()?;
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.ends_with(suffix))
+                .ok_or_else(|| format!("No sing-box asset found ending with {suffix}"))?
+        }
+        CoreType::Xray => {
+            let exact = xray_asset_name()?;
+            release
+                .assets
+                .iter()
+                .find(|a| a.name == exact)
+                .ok_or_else(|| format!("No Xray asset found named {exact}"))?
+        }
+    };
 
     {
         let mut guard = core.lock().await;
@@ -230,9 +363,10 @@ pub async fn download_singbox_core(
     let bin_dir = app_data_dir.join("bin");
     fs::create_dir_all(&bin_dir)
         .map_err(|e| format!("Failed to create bin directory: {e}"))?;
-    let target_bin = bin_dir.join(bin_name());
+    let expected_bin = bin_name(&core_type);
+    let target_bin = bin_dir.join(expected_bin);
 
-    if suffix.ends_with(".tar.gz") {
+    if asset.name.ends_with(".tar.gz") {
         let decoder = GzDecoder::new(bytes.as_ref());
         let mut archive = Archive::new(decoder);
         let mut extracted = false;
@@ -245,22 +379,28 @@ pub async fn download_singbox_core(
                 .path()
                 .map_err(|e| format!("Invalid archive path: {e}"))?
                 .to_path_buf();
-            if path.file_name().and_then(|n| n.to_str()) == Some("sing-box") {
+            if path.file_name().and_then(|n| n.to_str()) == Some(expected_bin) {
                 let mut buf = Vec::new();
                 entry
                     .read_to_end(&mut buf)
-                    .map_err(|e| format!("Failed to extract sing-box: {e}"))?;
+                    .map_err(|e| format!("Failed to extract {label}: {e}"))?;
                 fs::write(&target_bin, &buf)
-                    .map_err(|e| format!("Failed to write sing-box binary: {e}"))?;
+                    .map_err(|e| format!("Failed to write {label} binary: {e}"))?;
                 extracted = true;
                 break;
             }
         }
         if !extracted {
-            return Err("Could not find sing-box binary inside downloaded archive".to_string());
+            return Err(format!("Could not find {expected_bin} binary inside downloaded archive"));
         }
+    } else if asset.name.ends_with(".zip") {
+        let extra = match core_type {
+            CoreType::Xray => &["geoip.dat", "geosite.dat"][..],
+            CoreType::SingBox => &[][..],
+        };
+        extract_from_zip(bytes.as_ref(), &bin_dir, expected_bin, &target_bin, extra)?;
     } else {
-        return Err("Automatic ZIP extraction is not supported; please place sing-box.exe in bin/".to_string());
+        return Err(format!("Unsupported archive format: {}", asset.name));
     }
 
     #[cfg(unix)]
@@ -268,7 +408,7 @@ pub async fn download_singbox_core(
         use std::os::unix::fs::PermissionsExt;
         let perms = fs::Permissions::from_mode(0o755);
         fs::set_permissions(&target_bin, perms)
-            .map_err(|e| format!("Failed to chmod sing-box: {e}"))?;
+            .map_err(|e| format!("Failed to chmod {label}: {e}"))?;
     }
 
     {
@@ -278,11 +418,19 @@ pub async fn download_singbox_core(
             Some(events),
             LogLevel::Info,
             "core",
-            format!("Installed sing-box {} to {}", release.tag_name, target_bin.display()),
+            format!("Installed {label} {} to {}", release.tag_name, target_bin.display()),
         );
     }
 
-    Ok(get_core_info(app_data_dir, &AppSettings::default()))
+    Ok(get_core_info(app_data_dir, settings))
+}
+
+fn parse_xray_stat_value(val: &Option<serde_json::Value>) -> u64 {
+    match val {
+        Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0),
+        Some(serde_json::Value::String(s)) => s.parse::<u64>().unwrap_or(0),
+        _ => 0,
+    }
 }
 
 pub async fn start_core(
@@ -297,18 +445,22 @@ pub async fn start_core(
 ) -> Result<(), String> {
     stop_core(core, events, false).await?;
 
-    let bin = find_core_binary(app_data_dir, settings).ok_or_else(|| {
-        "sing-box core is not installed. Download it from Home or Settings.".to_string()
+    let core_type = settings.core_type.clone();
+    let label = core_label(&core_type);
+
+    let bin = find_core_binary(app_data_dir, settings, &core_type).ok_or_else(|| {
+        format!("{label} core is not installed. Download it from Home or Settings.")
     })?;
 
     let config_path = app_data_dir.join("runtime-config.json");
     let config_str = serde_json::to_string_pretty(&config_json)
-        .map_err(|e| format!("Failed to serialize sing-box config: {e}"))?;
+        .map_err(|e| format!("Failed to serialize {label} config: {e}"))?;
     fs::write(&config_path, config_str)
         .map_err(|e| format!("Failed to write runtime-config.json: {e}"))?;
 
     {
         let mut guard = core.lock().await;
+        guard.active_core = core_type.clone();
         guard.connection = ConnectionSnapshot {
             status: ConnectionStatus::Connecting,
             error: None,
@@ -324,28 +476,37 @@ pub async fn start_core(
             Some(events),
             LogLevel::Info,
             "core",
-            format!("Starting sing-box using {}", bin.display()),
+            format!("Starting {label} using {}", bin.display()),
         );
     }
 
-    let mut child = Command::new(&bin)
-        .arg("run")
+    let mut cmd = Command::new(&bin);
+    cmd.arg("run")
         .arg("-c")
         .arg(&config_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+
+    if core_type == CoreType::Xray {
+        if let Some(parent) = bin.parent() {
+            cmd.env("XRAY_LOCATION_ASSET", parent);
+        }
+    }
+
+    let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to spawn sing-box: {e}"))?;
+        .map_err(|e| format!("Failed to spawn {label}: {e}"))?;
 
     if let Some(stdout) = child.stdout.take() {
         let core_clone = Arc::clone(core);
         let events_clone = events.clone();
+        let src = label;
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let mut guard = core_clone.lock().await;
-                push_log(&mut guard, Some(&events_clone), LogLevel::Info, "sing-box", line);
+                push_log(&mut guard, Some(&events_clone), LogLevel::Info, src, line);
             }
         });
     }
@@ -353,18 +514,19 @@ pub async fn start_core(
     if let Some(stderr) = child.stderr.take() {
         let core_clone = Arc::clone(core);
         let events_clone = events.clone();
+        let src = label;
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let level = if line.contains("ERROR") || line.contains("FATAL") {
+                let level = if line.contains("ERROR") || line.contains("FATAL") || line.contains("[Error]") {
                     LogLevel::Error
-                } else if line.contains("WARN") {
+                } else if line.contains("WARN") || line.contains("[Warning]") {
                     LogLevel::Warn
                 } else {
                     LogLevel::Info
                 };
                 let mut guard = core_clone.lock().await;
-                push_log(&mut guard, Some(&events_clone), level, "sing-box", line);
+                push_log(&mut guard, Some(&events_clone), level, src, line);
             }
         });
     }
@@ -378,12 +540,12 @@ pub async fn start_core(
             .logs
             .iter()
             .rev()
-            .find(|l| l.source == "sing-box" && l.level == LogLevel::Error)
-            .or_else(|| guard.logs.back().filter(|l| l.source == "sing-box"))
+            .find(|l| l.source == label && l.level == LogLevel::Error)
+            .or_else(|| guard.logs.back().filter(|l| l.source == label))
             .map(|l| l.message.clone());
         let msg = match last_err {
-            Some(detail) => format!("sing-box exited ({status}): {detail}"),
-            None => format!("sing-box exited immediately with status {status}"),
+            Some(detail) => format!("{label} exited ({status}): {detail}"),
+            None => format!("{label} exited immediately with status {status}"),
         };
         guard.connection = ConnectionSnapshot {
             status: ConnectionStatus::Error,
@@ -399,55 +561,122 @@ pub async fn start_core(
     }
 
     let now_ts = Utc::now().timestamp();
-    let clash_port = settings.clash_api_port;
+    let api_port = settings.clash_api_port;
     let core_for_stats = Arc::clone(core);
     let events_for_stats = events.clone();
+    let bin_for_stats = bin.clone();
+    let stats_core_type = core_type.clone();
 
     let stats_task = tokio::spawn(async move {
-        let client = reqwest::Client::new();
-        let mut total_up: u64 = 0;
-        let mut total_down: u64 = 0;
-        let url = format!("http://127.0.0.1:{clash_port}/traffic");
+        match stats_core_type {
+            CoreType::SingBox => {
+                let client = reqwest::Client::new();
+                let mut total_up: u64 = 0;
+                let mut total_down: u64 = 0;
+                let url = format!("http://127.0.0.1:{api_port}/traffic");
 
-        loop {
-            match client.get(&url).send().await {
-                Ok(mut resp) if resp.status().is_success() => {
-                    let mut buf = String::new();
-                    while let Ok(Some(chunk)) = resp.chunk().await {
-                        buf.push_str(&String::from_utf8_lossy(&chunk));
-                        while let Some(pos) = buf.find('\n') {
-                            let line = buf[..pos].trim().to_string();
-                            buf.drain(..=pos);
-                            if line.is_empty() {
-                                continue;
-                            }
-                            if let Ok(t) = serde_json::from_str::<ClashTraffic>(&line) {
-                                total_up += t.up;
-                                total_down += t.down;
-                                let uptime = (Utc::now().timestamp() - now_ts).max(0) as u64;
-                                let stats = TrafficStats {
-                                    up_speed: t.up,
-                                    down_speed: t.down,
-                                    total_up,
-                                    total_down,
-                                    uptime_secs: uptime,
-                                };
-                                let _ = events_for_stats.send(LuminaEvent::Stats(stats));
+                loop {
+                    match client.get(&url).send().await {
+                        Ok(mut resp) if resp.status().is_success() => {
+                            let mut buf = String::new();
+                            while let Ok(Some(chunk)) = resp.chunk().await {
+                                buf.push_str(&String::from_utf8_lossy(&chunk));
+                                while let Some(pos) = buf.find('\n') {
+                                    let line = buf[..pos].trim().to_string();
+                                    buf.drain(..=pos);
+                                    if line.is_empty() {
+                                        continue;
+                                    }
+                                    if let Ok(t) = serde_json::from_str::<ClashTraffic>(&line) {
+                                        total_up += t.up;
+                                        total_down += t.down;
+                                        let uptime = (Utc::now().timestamp() - now_ts).max(0) as u64;
+                                        let stats = TrafficStats {
+                                            up_speed: t.up,
+                                            down_speed: t.down,
+                                            total_up,
+                                            total_down,
+                                            uptime_secs: uptime,
+                                        };
+                                        let _ = events_for_stats.send(LuminaEvent::Stats(stats));
+                                    }
+                                }
                             }
                         }
+                        _ => {
+                            tokio::time::sleep(Duration::from_millis(800)).await;
+                        }
+                    }
+
+                    let still_running = {
+                        let guard = core_for_stats.lock().await;
+                        guard.connection.status == ConnectionStatus::Connected
+                    };
+                    if !still_running {
+                        break;
                     }
                 }
-                _ => {
-                    tokio::time::sleep(Duration::from_millis(800)).await;
-                }
             }
+            CoreType::Xray => {
+                let mut prev_up: u64 = 0;
+                let mut prev_down: u64 = 0;
+                let server_arg = format!("127.0.0.1:{api_port}");
 
-            let still_running = {
-                let guard = core_for_stats.lock().await;
-                guard.connection.status == ConnectionStatus::Connected
-            };
-            if !still_running {
-                break;
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+
+                    let still_running = {
+                        let guard = core_for_stats.lock().await;
+                        guard.connection.status == ConnectionStatus::Connected
+                    };
+                    if !still_running {
+                        break;
+                    }
+
+                    let output = Command::new(&bin_for_stats)
+                        .args(["api", "statsquery", "--server", &server_arg])
+                        .output()
+                        .await;
+
+                    let (total_up, total_down) = if let Ok(out) = output {
+                        if out.status.success() {
+                            if let Ok(parsed) =
+                                serde_json::from_slice::<XrayStatsResponse>(&out.stdout)
+                            {
+                                let mut up = 0u64;
+                                let mut down = 0u64;
+                                for item in parsed.stat {
+                                    if item.name == "outbound>>>proxy>>>traffic>>>uplink" {
+                                        up = parse_xray_stat_value(&item.value);
+                                    } else if item.name == "outbound>>>proxy>>>traffic>>>downlink" {
+                                        down = parse_xray_stat_value(&item.value);
+                                    }
+                                }
+                                (up, down)
+                            } else {
+                                (prev_up, prev_down)
+                            }
+                        } else {
+                            (prev_up, prev_down)
+                        }
+                    } else {
+                        (prev_up, prev_down)
+                    };
+
+                    let up_speed = total_up.saturating_sub(prev_up);
+                    let down_speed = total_down.saturating_sub(prev_down);
+                    prev_up = total_up;
+                    prev_down = total_down;
+                    let uptime = (Utc::now().timestamp() - now_ts).max(0) as u64;
+
+                    let _ = events_for_stats.send(LuminaEvent::Stats(TrafficStats {
+                        up_speed,
+                        down_speed,
+                        total_up,
+                        total_down,
+                        uptime_secs: uptime,
+                    }));
+                }
             }
         }
     });
@@ -470,7 +699,7 @@ pub async fn start_core(
             Some(events),
             LogLevel::Info,
             "core",
-            "Connected successfully",
+            format!("Connected successfully ({label})"),
         );
     }
 

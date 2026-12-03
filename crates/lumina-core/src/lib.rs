@@ -10,5 +10,6 @@ pub mod service;
 pub mod storage;
 pub mod system_proxy;
 pub mod warp;
+pub mod xray_config;
 
 pub use runtime::LuminaRuntime;

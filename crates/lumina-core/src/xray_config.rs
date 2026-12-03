@@ -1,0 +1,745 @@
+use serde_json::{json, Value};
+
+use crate::models::{
+    AppSettings, ChainMode, ChainStatus, Profile, ProxyMode, ProxyNode, ProxyProtocol,
+    RegionPreset, RouteRule, RuleAction, RuleMatchType, WarpConfig,
+};
+
+fn is_xray_supported(node: &ProxyNode) -> bool {
+    !matches!(node.protocol, ProxyProtocol::Hysteria2 | ProxyProtocol::Tuic)
+}
+
+fn build_xray_stream_settings(
+    node: &ProxyNode,
+    settings: &AppSettings,
+    dialer_proxy: Option<&str>,
+) -> Value {
+    let network = match node.transport.network.as_str() {
+        "h2" | "http" => "h2",
+        "ws" => "ws",
+        "grpc" => "grpc",
+        "httpupgrade" => "httpupgrade",
+        "xhttp" | "splithttp" => "xhttp",
+        _ => "raw",
+    };
+
+    let mut stream = json!({
+        "network": network,
+    });
+
+    match network {
+        "ws" => {
+            let mut ws = json!({});
+            if let Some(path) = &node.transport.path {
+                ws["path"] = json!(path);
+            }
+            if let Some(host) = &node.transport.host {
+                ws["headers"] = json!({ "Host": host });
+            }
+            stream["wsSettings"] = ws;
+        }
+        "grpc" => {
+            let mut grpc = json!({});
+            if let Some(svc) = &node.transport.service_name {
+                grpc["serviceName"] = json!(svc);
+            }
+            stream["grpcSettings"] = grpc;
+        }
+        "h2" => {
+            let mut http = json!({});
+            if let Some(path) = &node.transport.path {
+                http["path"] = json!(path);
+            }
+            if let Some(host) = &node.transport.host {
+                http["host"] = json!([host]);
+            }
+            stream["httpSettings"] = http;
+        }
+        "httpupgrade" => {
+            let mut hu = json!({});
+            if let Some(path) = &node.transport.path {
+                hu["path"] = json!(path);
+            }
+            if let Some(host) = &node.transport.host {
+                hu["host"] = json!(host);
+            }
+            stream["httpupgradeSettings"] = hu;
+        }
+        "xhttp" => {
+            let mut xh = json!({});
+            if let Some(path) = &node.transport.path {
+                xh["path"] = json!(path);
+            }
+            if let Some(host) = &node.transport.host {
+                xh["host"] = json!(host);
+            }
+            stream["xhttpSettings"] = xh;
+        }
+        _ => {}
+    }
+
+    if node.tls.enabled {
+        if let Some(pbk) = node
+            .tls
+            .reality_public_key
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            stream["security"] = json!("reality");
+            let fp = node
+                .tls
+                .fingerprint
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("chrome");
+            let mut reality = json!({
+                "publicKey": pbk,
+                "shortId": node.tls.reality_short_id.clone().unwrap_or_default(),
+                "fingerprint": fp,
+            });
+            if let Some(sni) = node.tls.server_name.as_deref().filter(|s| !s.is_empty()) {
+                reality["serverName"] = json!(sni);
+            }
+            stream["realitySettings"] = reality;
+        } else {
+            stream["security"] = json!("tls");
+            let mut tls = json!({
+                "allowInsecure": node.tls.insecure || settings.allow_insecure,
+            });
+            if let Some(sni) = node.tls.server_name.as_deref().filter(|s| !s.is_empty()) {
+                tls["serverName"] = json!(sni);
+            }
+            if !node.tls.alpn.is_empty() {
+                tls["alpn"] = json!(node.tls.alpn);
+            }
+            if let Some(fp) = node.tls.fingerprint.as_deref().filter(|s| !s.is_empty()) {
+                tls["fingerprint"] = json!(fp);
+            }
+            stream["tlsSettings"] = tls;
+        }
+    } else {
+        stream["security"] = json!("none");
+    }
+
+    if let Some(dp) = dialer_proxy {
+        stream["sockopt"] = json!({
+            "dialerProxy": dp
+        });
+    }
+
+    stream
+}
+
+fn build_xray_node_outbound(
+    tag: &str,
+    node: &ProxyNode,
+    settings: &AppSettings,
+    dialer_proxy: Option<&str>,
+) -> Result<Value, String> {
+    let mut out = match node.protocol {
+        ProxyProtocol::Vless => {
+            let mut user = json!({
+                "id": node.uuid_or_password,
+                "encryption": "none",
+            });
+            if let Some(flow) = node.flow.as_deref().filter(|s| !s.is_empty()) {
+                user["flow"] = json!(flow);
+            }
+            json!({
+                "tag": tag,
+                "protocol": "vless",
+                "settings": {
+                    "vnext": [{
+                        "address": node.server,
+                        "port": node.port,
+                        "users": [user]
+                    }]
+                },
+                "streamSettings": build_xray_stream_settings(node, settings, dialer_proxy)
+            })
+        }
+        ProxyProtocol::Vmess => {
+            json!({
+                "tag": tag,
+                "protocol": "vmess",
+                "settings": {
+                    "vnext": [{
+                        "address": node.server,
+                        "port": node.port,
+                        "users": [{
+                            "id": node.uuid_or_password,
+                            "security": node.method.clone().unwrap_or_else(|| "auto".to_string()),
+                        }]
+                    }]
+                },
+                "streamSettings": build_xray_stream_settings(node, settings, dialer_proxy)
+            })
+        }
+        ProxyProtocol::Trojan => {
+            json!({
+                "tag": tag,
+                "protocol": "trojan",
+                "settings": {
+                    "servers": [{
+                        "address": node.server,
+                        "port": node.port,
+                        "password": node.uuid_or_password,
+                    }]
+                },
+                "streamSettings": build_xray_stream_settings(node, settings, dialer_proxy)
+            })
+        }
+        ProxyProtocol::Shadowsocks => {
+            let mut obj = json!({
+                "tag": tag,
+                "protocol": "shadowsocks",
+                "settings": {
+                    "servers": [{
+                        "address": node.server,
+                        "port": node.port,
+                        "method": node.method.clone().unwrap_or_else(|| "aes-256-gcm".to_string()),
+                        "password": node.uuid_or_password,
+                    }]
+                }
+            });
+            if let Some(dp) = dialer_proxy {
+                obj["streamSettings"] = json!({
+                    "sockopt": { "dialerProxy": dp }
+                });
+            }
+            obj
+        }
+        ProxyProtocol::Wireguard => {
+            let mut obj = json!({
+                "tag": tag,
+                "protocol": "wireguard",
+                "settings": {
+                    "secretKey": node.uuid_or_password,
+                    "address": ["10.0.0.2/32"],
+                    "peers": [{
+                        "publicKey": node.tls.server_name.clone().unwrap_or_default(),
+                        "endpoint": format!("{}:{}", node.server, node.port),
+                    }]
+                }
+            });
+            if let Some(dp) = dialer_proxy {
+                obj["streamSettings"] = json!({
+                    "sockopt": { "dialerProxy": dp }
+                });
+            }
+            obj
+        }
+        ProxyProtocol::Hysteria2 | ProxyProtocol::Tuic => {
+            return Err(format!(
+                "Node '{}' uses {:?}, which is not supported by Xray core. Switch to sing-box core or select another node.",
+                node.name, node.protocol
+            ));
+        }
+    };
+
+    if settings.enable_mux
+        && matches!(
+            node.protocol,
+            ProxyProtocol::Vless | ProxyProtocol::Vmess | ProxyProtocol::Trojan | ProxyProtocol::Shadowsocks
+        )
+        && node.flow.as_deref().unwrap_or("").is_empty()
+    {
+        out["mux"] = json!({
+            "enabled": true,
+            "concurrency": 8
+        });
+    }
+
+    Ok(out)
+}
+
+fn build_xray_warp_outbound(tag: &str, warp: &WarpConfig, dialer_proxy: Option<&str>) -> Value {
+    let mut obj = json!({
+        "tag": tag,
+        "protocol": "wireguard",
+        "settings": {
+            "secretKey": warp.private_key,
+            "address": [warp.address_v4, warp.address_v6],
+            "peers": [{
+                "publicKey": warp.peer_public_key,
+                "endpoint": format!("{}:{}", warp.endpoint_host, warp.endpoint_port),
+                "allowedIPs": ["0.0.0.0/0", "::/0"]
+            }],
+            "reserved": warp.reserved,
+            "mtu": warp.mtu
+        }
+    });
+    if let Some(dp) = dialer_proxy {
+        obj["streamSettings"] = json!({
+            "sockopt": { "dialerProxy": dp }
+        });
+    }
+    obj
+}
+
+fn resolve_chain_profile_node<'a>(
+    all_profiles: &'a [Profile],
+    profile_id: Option<&String>,
+    main_profile_id: &str,
+) -> Option<&'a ProxyNode> {
+    let pid = profile_id?;
+    if pid == main_profile_id {
+        return None;
+    }
+    let p = all_profiles.iter().find(|p| &p.id == pid)?;
+    p.active_node_id
+        .as_ref()
+        .and_then(|nid| p.nodes.iter().find(|n| &n.id == nid))
+        .or_else(|| p.nodes.first())
+}
+
+fn format_xray_dns_server(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("local") {
+        json!("localhost")
+    } else if trimmed.starts_with("https://") {
+        json!(trimmed.replacen("https://", "https+local://", 1))
+    } else {
+        json!(trimmed)
+    }
+}
+
+pub fn generate_xray_config(
+    profile: &Profile,
+    all_profiles: &[Profile],
+    settings: &AppSettings,
+    rules: &[RouteRule],
+) -> Result<Value, String> {
+    let active_node = profile
+        .active_node_id
+        .as_ref()
+        .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
+        .filter(|n| is_xray_supported(n))
+        .or_else(|| profile.nodes.iter().find(|n| is_xray_supported(n)))
+        .ok_or_else(|| {
+            "No Xray-compatible nodes found in active profile (Hysteria2/TUIC require sing-box)."
+                .to_string()
+        })?;
+
+    // If the user explicitly selected an unsupported node while auto_select is off, tell them clearly
+    if !settings.auto_select {
+        if let Some(selected_id) = &profile.active_node_id {
+            if let Some(selected) = profile.nodes.iter().find(|n| &n.id == selected_id) {
+                if !is_xray_supported(selected) {
+                    return Err(format!(
+                        "Node '{}' uses {:?}, which is not supported by Xray core. Switch to sing-box core or select another node.",
+                        selected.name, selected.protocol
+                    ));
+                }
+            }
+        }
+    }
+
+    let listen_addr = if settings.allow_lan {
+        let host = settings.proxy_listen_host.trim();
+        if host.is_empty() { "0.0.0.0" } else { host }
+    } else {
+        "127.0.0.1"
+    };
+
+    let mut inbounds = vec![
+        json!({
+            "tag": "api",
+            "listen": "127.0.0.1",
+            "port": settings.clash_api_port,
+            "protocol": "dokodemo-door",
+            "settings": { "address": "127.0.0.1" }
+        }),
+        json!({
+            "tag": "socks-in",
+            "listen": listen_addr,
+            "port": settings.mixed_port,
+            "protocol": "socks",
+            "settings": { "auth": "noauth", "udp": true },
+            "sniffing": {
+                "enabled": true,
+                "destOverride": ["http", "tls", "quic"]
+            }
+        }),
+        json!({
+            "tag": "http-in",
+            "listen": listen_addr,
+            "port": settings.http_port,
+            "protocol": "http",
+            "sniffing": {
+                "enabled": true,
+                "destOverride": ["http", "tls", "quic"]
+            }
+        }),
+    ];
+
+    if settings.proxy_mode == ProxyMode::Tun {
+        inbounds.push(json!({
+            "tag": "tun-in",
+            "protocol": "tun",
+            "settings": {
+                "name": "lumina0",
+                "MTU": 9000
+            },
+            "sniffing": {
+                "enabled": true,
+                "destOverride": ["http", "tls", "quic"]
+            }
+        }));
+    }
+
+    let mut outbounds: Vec<Value> = Vec::new();
+    let mut main_dialer: Option<String> = None;
+    let mut final_outbound = "proxy".to_string();
+
+    if settings.tls_fragment {
+        main_dialer = Some("fragment".to_string());
+    }
+
+    match settings.chain_status {
+        ChainStatus::Unblocker => match settings.unblocker_mode {
+            ChainMode::Warp => {
+                if let Some(warp) = &settings.warp_config {
+                    outbounds.push(build_xray_warp_outbound("unblocker-out", warp, None));
+                    main_dialer = Some("unblocker-out".to_string());
+                }
+            }
+            ChainMode::Profile => {
+                if let Some(node) = resolve_chain_profile_node(
+                    all_profiles,
+                    settings.unblocker_profile_id.as_ref(),
+                    &profile.id,
+                ) {
+                    outbounds.push(build_xray_node_outbound("unblocker-out", node, settings, None)?);
+                    main_dialer = Some("unblocker-out".to_string());
+                }
+            }
+        },
+        ChainStatus::ExtraSecurity => match settings.extra_security_mode {
+            ChainMode::Warp => {
+                if let Some(warp) = &settings.warp_config {
+                    outbounds.push(build_xray_warp_outbound(
+                        "extra-security-out",
+                        warp,
+                        Some("proxy"),
+                    ));
+                    final_outbound = "extra-security-out".to_string();
+                }
+            }
+            ChainMode::Profile => {
+                if let Some(node) = resolve_chain_profile_node(
+                    all_profiles,
+                    settings.extra_security_profile_id.as_ref(),
+                    &profile.id,
+                ) {
+                    outbounds.push(build_xray_node_outbound(
+                        "extra-security-out",
+                        node,
+                        settings,
+                        Some("proxy"),
+                    )?);
+                    final_outbound = "extra-security-out".to_string();
+                }
+            }
+        },
+        ChainStatus::None => {}
+    }
+
+    let primary_outbound =
+        build_xray_node_outbound("proxy", active_node, settings, main_dialer.as_deref())?;
+    // Ensure the default outbound is first if not ExtraSecurity
+    if final_outbound == "proxy" {
+        outbounds.insert(0, primary_outbound);
+    } else {
+        outbounds.push(primary_outbound);
+    }
+
+    if settings.tls_fragment {
+        outbounds.push(json!({
+            "tag": "fragment",
+            "protocol": "freedom",
+            "settings": {
+                "fragment": {
+                    "packets": "tlshello",
+                    "length": settings.tls_fragment_length,
+                    "interval": settings.tls_fragment_interval
+                }
+            }
+        }));
+    }
+
+    outbounds.push(json!({
+        "tag": "direct",
+        "protocol": "freedom",
+        "settings": {}
+    }));
+    outbounds.push(json!({
+        "tag": "block",
+        "protocol": "blackhole",
+        "settings": {}
+    }));
+    outbounds.push(json!({
+        "tag": "api",
+        "protocol": "freedom",
+        "settings": {}
+    }));
+
+    let mut route_rules = vec![json!({
+        "type": "field",
+        "inboundTag": ["api"],
+        "outboundTag": "api"
+    })];
+
+    if settings.region_preset != RegionPreset::Global {
+        route_rules.push(json!({
+            "type": "field",
+            "ip": [
+                "10.0.0.0/8",
+                "172.16.0.0/12",
+                "192.168.0.0/16",
+                "127.0.0.0/8",
+                "::1/128",
+                "fc00::/7",
+                "fe80::/10"
+            ],
+            "outboundTag": "direct"
+        }));
+    }
+
+    match settings.region_preset {
+        RegionPreset::Iran => {
+            route_rules.push(json!({
+                "type": "field",
+                "domain": ["domain:ir"],
+                "outboundTag": "direct"
+            }));
+        }
+        RegionPreset::China => {
+            route_rules.push(json!({
+                "type": "field",
+                "domain": ["domain:cn"],
+                "outboundTag": "direct"
+            }));
+        }
+        RegionPreset::Russia => {
+            route_rules.push(json!({
+                "type": "field",
+                "domain": ["domain:ru", "domain:su", "domain:xn--p1ai"],
+                "outboundTag": "direct"
+            }));
+        }
+        RegionPreset::Global | RegionPreset::BypassLan => {}
+    }
+
+    for rule in rules.iter().filter(|r| r.enabled && !r.value.trim().is_empty()) {
+        let val = rule.value.trim();
+        let target = match rule.action {
+            RuleAction::Proxy => final_outbound.as_str(),
+            RuleAction::Direct => "direct",
+            RuleAction::Block => "block",
+        };
+        let obj = match rule.match_type {
+            RuleMatchType::Domain => json!({
+                "type": "field",
+                "domain": [format!("full:{val}")],
+                "outboundTag": target
+            }),
+            RuleMatchType::DomainSuffix => json!({
+                "type": "field",
+                "domain": [format!("domain:{val}")],
+                "outboundTag": target
+            }),
+            RuleMatchType::DomainKeyword => json!({
+                "type": "field",
+                "domain": [val],
+                "outboundTag": target
+            }),
+            RuleMatchType::IpCidr => json!({
+                "type": "field",
+                "ip": [val],
+                "outboundTag": target
+            }),
+            RuleMatchType::Port => {
+                if let Ok(port) = val.parse::<u16>() {
+                    json!({
+                        "type": "field",
+                        "port": port.to_string(),
+                        "outboundTag": target
+                    })
+                } else {
+                    continue;
+                }
+            }
+        };
+        route_rules.push(obj);
+    }
+
+    route_rules.push(json!({
+        "type": "field",
+        "network": "tcp,udp",
+        "outboundTag": final_outbound
+    }));
+
+    Ok(json!({
+        "log": {
+            "loglevel": "info"
+        },
+        "stats": {},
+        "api": {
+            "tag": "api",
+            "services": ["StatsService"]
+        },
+        "policy": {
+            "levels": {
+                "0": {
+                    "statsUserUplink": true,
+                    "statsUserDownlink": true
+                }
+            },
+            "system": {
+                "statsInboundUplink": true,
+                "statsInboundDownlink": true,
+                "statsOutboundUplink": true,
+                "statsOutboundDownlink": true
+            }
+        },
+        "dns": {
+            "servers": [
+                format_xray_dns_server(&settings.remote_dns),
+                format_xray_dns_server(&settings.direct_dns)
+            ]
+        },
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "routing": {
+            "domainStrategy": "IPIfNonMatch",
+            "rules": route_rules
+        }
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{CoreType, TlsSettings, TransportSettings};
+
+    fn sample_profile() -> Profile {
+        Profile {
+            id: "p1".into(),
+            name: "Test".into(),
+            url: None,
+            nodes: vec![
+                ProxyNode {
+                    id: "n1".into(),
+                    name: "VLESS Reality".into(),
+                    protocol: ProxyProtocol::Vless,
+                    server: "1.2.3.4".into(),
+                    port: 443,
+                    uuid_or_password: "uuid-1".into(),
+                    method: None,
+                    flow: Some("xtls-rprx-vision".into()),
+                    obfs: None,
+                    obfs_password: None,
+                    congestion_control: None,
+                    transport: TransportSettings {
+                        network: "tcp".into(),
+                        ..Default::default()
+                    },
+                    tls: TlsSettings {
+                        enabled: true,
+                        server_name: Some("www.google.com".into()),
+                        insecure: false,
+                        alpn: vec![],
+                        fingerprint: Some("chrome".into()),
+                        reality_public_key: Some("pbk123".into()),
+                        reality_short_id: Some("ab12".into()),
+                    },
+                    raw_uri: "vless://...".into(),
+                    latency_ms: None,
+                    speed_mbps: None,
+                    upload_mbps: None,
+                    last_error: None,
+                    country_code: Some("DE".into()),
+                },
+                ProxyNode {
+                    id: "n2".into(),
+                    name: "Hy2".into(),
+                    protocol: ProxyProtocol::Hysteria2,
+                    server: "5.6.7.8".into(),
+                    port: 8443,
+                    uuid_or_password: "pwd".into(),
+                    method: None,
+                    flow: None,
+                    obfs: None,
+                    obfs_password: None,
+                    congestion_control: None,
+                    transport: TransportSettings {
+                        network: "udp".into(),
+                        ..Default::default()
+                    },
+                    tls: TlsSettings::default(),
+                    raw_uri: "hy2://...".into(),
+                    latency_ms: None,
+                    speed_mbps: None,
+                    upload_mbps: None,
+                    last_error: None,
+                    country_code: Some("NL".into()),
+                },
+            ],
+            active_node_id: Some("n1".into()),
+            subscription_info: None,
+            last_updated: "2026-12-03T00:00:00Z".into(),
+            auto_update_hours: 0,
+        }
+    }
+
+    #[test]
+    fn generates_valid_xray_config() {
+        let profile = sample_profile();
+        let settings = AppSettings {
+            core_type: CoreType::Xray,
+            region_preset: RegionPreset::Iran,
+            tls_fragment: true,
+            ..Default::default()
+        };
+        let rules = vec![RouteRule {
+            id: "r1".into(),
+            enabled: true,
+            match_type: RuleMatchType::DomainSuffix,
+            value: "ads.example.com".into(),
+            action: RuleAction::Block,
+            note: None,
+        }];
+
+        let cfg = generate_xray_config(&profile, std::slice::from_ref(&profile), &settings, &rules)
+            .expect("should generate xray config");
+        assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 3);
+        assert_eq!(cfg["outbounds"][0]["tag"], "proxy");
+        assert_eq!(cfg["outbounds"][0]["protocol"], "vless");
+        assert_eq!(
+            cfg["outbounds"][0]["streamSettings"]["security"],
+            "reality"
+        );
+        assert_eq!(
+            cfg["outbounds"][0]["streamSettings"]["sockopt"]["dialerProxy"],
+            "fragment"
+        );
+        assert_eq!(
+            cfg["outbounds"][1]["tag"],
+            "fragment"
+        );
+    }
+
+    #[test]
+    fn rejects_hysteria2_when_explicitly_selected_on_xray() {
+        let mut profile = sample_profile();
+        profile.active_node_id = Some("n2".into());
+        let settings = AppSettings {
+            core_type: CoreType::Xray,
+            auto_select: false,
+            ..Default::default()
+        };
+        let err = generate_xray_config(&profile, &[], &settings, &[]).unwrap_err();
+        assert!(err.contains("not supported by Xray core"));
+    }
+}

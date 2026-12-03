@@ -23,6 +23,7 @@ import type {
   AuthStatus,
   ConnectionSnapshot,
   CoreInfo,
+  CoreType,
   LatencyTestResult,
   LogEntry,
   NavTab,
@@ -40,6 +41,7 @@ import type {
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "dark",
+  coreType: "singBox",
   proxyMode: "systemProxy",
   mixedPort: 12334,
   httpPort: 12335,
@@ -57,6 +59,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoConnect: false,
   minimizeToTray: true,
   customCorePath: null,
+  customXrayPath: null,
   allowInsecure: true,
   autoSelect: true,
   maxActiveServers: 0,
@@ -180,7 +183,7 @@ interface LuminaContextValue {
   saveSettings: (next: AppSettings) => Promise<void>;
   saveRouteRules: (next: RouteRule[]) => Promise<void>;
   clearLogs: () => Promise<void>;
-  downloadCore: () => Promise<void>;
+  downloadCore: (coreType?: CoreType) => Promise<void>;
   registerWarpAccount: () => Promise<WarpConfig>;
   addModalOpen: boolean;
   setAddModalOpen: (open: boolean) => void;
@@ -245,7 +248,12 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     uptimeSecs: 0,
   });
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [coreInfo, setCoreInfo] = useState<CoreInfo>({ installed: false });
+  const [coreInfo, setCoreInfo] = useState<CoreInfo>({
+    activeCore: "singBox",
+    installed: false,
+    singbox: { installed: false },
+    xray: { installed: false },
+  });
   const [resolvedAutoNodeName, setResolvedAutoNodeName] = useState<string | null>(null);
   const [pingingAll, setPingingAll] = useState(false);
   const [speedTestProgress, setSpeedTestProgress] =
@@ -908,6 +916,12 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     saveLocalUiPrefs(merged);
     setSettings(merged);
     applyThemeClass(merged.theme);
+    try {
+      const info = await api.getCoreInfo();
+      setCoreInfo(info);
+    } catch {
+      // ignore core info refresh errors
+    }
   }, []);
 
   const saveRouteRules = useCallback(async (next: RouteRule[]) => {
@@ -920,16 +934,23 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     setLogs([]);
   }, []);
 
-  const downloadCore = useCallback(async () => {
-    try {
-      showToast("Downloading sing-box core...", "info");
-      const info = await api.downloadCore();
-      setCoreInfo(info);
-      showToast(`sing-box ${info.version ?? ""} installed`, "success");
-    } catch (err) {
-      showToast(String(err), "error");
-    }
-  }, [showToast]);
+  const downloadCore = useCallback(
+    async (coreType?: CoreType) => {
+      const target = coreType ?? settings.coreType;
+      const label = target === "xray" ? "xray" : "sing-box";
+      try {
+        showToast(`Downloading ${label} core...`, "info");
+        const info = await api.downloadCore(target);
+        setCoreInfo(info);
+        const ver =
+          target === "xray" ? info.xray?.version : info.singbox?.version;
+        showToast(`${label} ${ver ?? ""} installed`, "success");
+      } catch (err) {
+        showToast(String(err), "error");
+      }
+    },
+    [showToast, settings.coreType]
+  );
 
   const registerWarpAccount = useCallback(async () => {
     const warpCfg = await api.registerWarpAccount();

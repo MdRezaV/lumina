@@ -21,7 +21,7 @@ import { ToggleSwitch } from "../components/ToggleSwitch";
 import { Select } from "../components/Select";
 import { api, localService } from "../lib/tauri";
 import { useLumina } from "../store/useLuminaStore";
-import type { AppSettings, ProxySortBy, ThemeMode } from "../types/lumina";
+import type { AppSettings, CoreType, ProxySortBy, ThemeMode } from "../types/lumina";
 
 const THEME_OPTIONS: {
   id: ThemeMode;
@@ -59,7 +59,7 @@ export function SettingsPage() {
   } = useLumina();
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+  const [downloadingCore, setDownloadingCore] = useState<CoreType | null>(null);
   const [copiedConfig, setCopiedConfig] = useState(false);
   const [previewJson, setPreviewJson] = useState<string | null>(null);
   const [serverInput, setServerInput] = useState(serverUrl);
@@ -104,12 +104,12 @@ export function SettingsPage() {
     }
   };
 
-  const handleDownloadCore = async () => {
-    setDownloading(true);
+  const handleDownloadCore = async (coreType: CoreType) => {
+    setDownloadingCore(coreType);
     try {
-      await downloadCore();
+      await downloadCore(coreType);
     } finally {
-      setDownloading(false);
+      setDownloadingCore(null);
     }
   };
 
@@ -118,7 +118,8 @@ export function SettingsPage() {
       const json = await api.exportActiveSingboxConfig();
       await navigator.clipboard.writeText(json);
       setCopiedConfig(true);
-      showToast("Active sing-box JSON copied to clipboard", "success");
+      const label = draft.coreType === "xray" ? "Xray" : "sing-box";
+      showToast(`Active ${label} JSON copied to clipboard`, "success");
       setTimeout(() => setCopiedConfig(false), 2000);
     } catch (err) {
       showToast(String(err), "error");
@@ -142,7 +143,7 @@ export function SettingsPage() {
             Settings
           </h1>
           <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Appearance, inbound ports, DNS, TLS tricks, and sing-box core
+            Appearance, inbound ports, DNS, TLS tricks, and proxy core
           </p>
         </div>
 
@@ -398,26 +399,107 @@ export function SettingsPage() {
             Core engine
           </h2>
 
-          <div className="rounded-lg surface-raised p-3 text-xs space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="text-[var(--text-secondary)]">sing-box</span>
-              <span
-                className={
-                  coreInfo.installed
-                    ? " text-[var(--positive)] font-medium"
-                    : " text-[var(--warning)] font-medium"
-                }
-              >
-                {coreInfo.installed
-                  ? coreInfo.version ?? "installed"
-                  : "not installed"}
-              </span>
+          <div className="space-y-2">
+            <div className="text-xs text-[var(--text-secondary)]">
+              Active proxy core
             </div>
-            {coreInfo.path && (
-              <div className="text-xs text-[var(--text-muted)] truncate">
-                {coreInfo.path}
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  {
+                    id: "singBox" as CoreType,
+                    label: "sing-box",
+                    desc: "All protocols + Clash API",
+                  },
+                  {
+                    id: "xray" as CoreType,
+                    label: "Xray-core",
+                    desc: "XTLS, Reality, XHTTP",
+                  },
+                ] as const
+              ).map((c) => {
+                const active = draft.coreType === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => update("coreType", c.id)}
+                    className={`p-3 rounded-lg border text-left transition-colors duration-150 cursor-pointer ${
+                      active
+                        ? "border-[var(--border-strong)] bg-[var(--bg-raised)]"
+                        : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    <div className="text-sm font-medium text-[var(--text-primary)]">
+                      {c.label}
+                    </div>
+                    <div className="text-xs text-[var(--text-muted)] mt-0.5">
+                      {c.desc}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {(
+              [
+                {
+                  id: "singBox" as CoreType,
+                  label: "sing-box",
+                  info: coreInfo.singbox,
+                },
+                {
+                  id: "xray" as CoreType,
+                  label: "xray",
+                  info: coreInfo.xray,
+                },
+              ] as const
+            ).map((item) => (
+              <div
+                key={item.id}
+                className="rounded-lg surface-raised p-3 text-xs space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--text-primary)]">
+                    {item.label}
+                  </span>
+                  <span
+                    className={
+                      item.info?.installed
+                        ? "text-[var(--positive)] font-medium"
+                        : "text-[var(--warning)] font-medium"
+                    }
+                  >
+                    {item.info?.installed
+                      ? item.info.version ?? "installed"
+                      : "not installed"}
+                  </span>
+                </div>
+                {item.info?.path && (
+                  <div className="text-[11px] text-[var(--text-muted)] truncate">
+                    {item.info.path}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleDownloadCore(item.id)}
+                  disabled={downloadingCore !== null}
+                  className="btn-secondary w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-lg text-xs font-medium disabled:opacity-50 cursor-pointer"
+                >
+                  {downloadingCore === item.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  )}
+                  <span>
+                    {item.info?.installed ? `Update ${item.label}` : `Download ${item.label}`}
+                  </span>
+                </button>
               </div>
-            )}
+            ))}
           </div>
 
           <div className="space-y-1.5">
@@ -425,35 +507,30 @@ export function SettingsPage() {
               htmlFor="custom-core-path"
               className="block text-xs text-[var(--text-secondary)]"
             >
-              Custom binary path (optional)
+              Custom {draft.coreType === "xray" ? "xray" : "sing-box"} binary path (optional)
             </label>
             <input
               id="custom-core-path"
               type="text"
-              value={draft.customCorePath ?? ""}
-              onChange={(e) =>
-                update("customCorePath", e.target.value || null)
+              value={
+                draft.coreType === "xray"
+                  ? draft.customXrayPath ?? ""
+                  : draft.customCorePath ?? ""
               }
-              placeholder="/usr/bin/sing-box"
+              onChange={(e) =>
+                update(
+                  draft.coreType === "xray" ? "customXrayPath" : "customCorePath",
+                  e.target.value || null
+                )
+              }
+              placeholder={
+                draft.coreType === "xray" ? "/usr/bin/xray" : "/usr/bin/sing-box"
+              }
               className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
             />
           </div>
 
           <div className="flex flex-wrap gap-2 pt-1">
-            <button
-              type="button"
-              onClick={handleDownloadCore}
-              disabled={downloading}
-              className="btn-primary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer"
-            >
-              {downloading ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
-              ) : (
-                <Download className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-              )}
-              <span>{coreInfo.installed ? "Update core" : "Download core"}</span>
-            </button>
-
             <button
               type="button"
               onClick={handleExportConfig}
@@ -770,7 +847,7 @@ export function SettingsPage() {
                 id="config-preview-title"
                 className="text-sm font-medium text-[var(--text-primary)]"
               >
-                sing-box configuration
+                {draft.coreType === "xray" ? "Xray" : "sing-box"} configuration
               </h2>
               <button
                 type="button"

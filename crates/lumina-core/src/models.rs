@@ -288,10 +288,19 @@ pub enum ProxySortBy {
     Name,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CoreType {
+    #[default]
+    SingBox,
+    Xray,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
     pub theme: ThemeMode,
+    pub core_type: CoreType,
     pub proxy_mode: ProxyMode,
     pub mixed_port: u16,
     pub http_port: u16,
@@ -310,6 +319,8 @@ pub struct AppSettings {
     pub auto_connect: bool,
     pub minimize_to_tray: bool,
     pub custom_core_path: Option<String>,
+    #[serde(default)]
+    pub custom_xray_path: Option<String>,
     #[serde(default = "default_true")]
     pub allow_insecure: bool,
     #[serde(default = "default_true")]
@@ -350,6 +361,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Dark,
+            core_type: CoreType::SingBox,
             proxy_mode: ProxyMode::SystemProxy,
             mixed_port: 12334,
             http_port: 12335,
@@ -367,6 +379,7 @@ impl Default for AppSettings {
             auto_connect: false,
             minimize_to_tray: true,
             custom_core_path: None,
+            custom_xray_path: None,
             allow_insecure: true,
             auto_select: true,
             max_active_servers: 0,
@@ -443,12 +456,23 @@ pub struct LogEntry {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct CoreInfo {
+pub struct CoreBinaryInfo {
     pub installed: bool,
     pub path: Option<String>,
     pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoreInfo {
+    pub active_core: CoreType,
+    pub installed: bool,
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub singbox: CoreBinaryInfo,
+    pub xray: CoreBinaryInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

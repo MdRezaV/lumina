@@ -7,7 +7,7 @@ use base64::Engine;
 use chrono::Utc;
 use serde::Deserialize;
 
-use crate::models::WarpConfig;
+use crate::models::{CoreType, WarpConfig};
 
 #[derive(Deserialize)]
 struct CfRegResponse {
@@ -37,31 +37,45 @@ struct CfPeer {
     public_key: String,
 }
 
-fn generate_wg_keypair(singbox_bin: &Path) -> Result<(String, String), String> {
-    let output = Command::new(singbox_bin)
-        .args(["generate", "wg-keypair"])
+fn generate_wg_keypair(core_bin: &Path, core_type: &CoreType) -> Result<(String, String), String> {
+    let args: &[&str] = match core_type {
+        CoreType::SingBox => &["generate", "wg-keypair"],
+        CoreType::Xray => &["x25519"],
+    };
+    let output = Command::new(core_bin)
+        .args(args)
         .output()
-        .map_err(|e| format!("Failed to run sing-box generate wg-keypair: {e}"))?;
+        .map_err(|e| format!("Failed to run keypair generator: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("sing-box generate wg-keypair failed: {stderr}"));
+        return Err(format!("Keypair generation failed: {stderr}"));
     }
 
     let text = String::from_utf8_lossy(&output.stdout);
     let mut private_key = None;
     let mut public_key = None;
     for line in text.lines() {
-        if let Some(val) = line.strip_prefix("PrivateKey:") {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed
+            .strip_prefix("PrivateKey:")
+            .or_else(|| trimmed.strip_prefix("Private key:"))
+            .or_else(|| trimmed.strip_prefix("PrivateKey ="))
+        {
             private_key = Some(val.trim().to_string());
-        } else if let Some(val) = line.strip_prefix("PublicKey:") {
+        } else if let Some(val) = trimmed
+            .strip_prefix("PublicKey:")
+            .or_else(|| trimmed.strip_prefix("Public key:"))
+            .or_else(|| trimmed.strip_prefix("Password:"))
+            .or_else(|| trimmed.strip_prefix("PublicKey ="))
+        {
             public_key = Some(val.trim().to_string());
         }
     }
 
     match (private_key, public_key) {
         (Some(priv_k), Some(pub_k)) => Ok((priv_k, pub_k)),
-        _ => Err("Could not parse keypair from sing-box output".to_string()),
+        _ => Err("Could not parse keypair from core output".to_string()),
     }
 }
 
@@ -74,8 +88,8 @@ fn ensure_cidr(addr: &str, suffix: &str) -> String {
     }
 }
 
-pub async fn register_warp(singbox_bin: &Path) -> Result<WarpConfig, String> {
-    let (private_key, public_key) = generate_wg_keypair(singbox_bin)?;
+pub async fn register_warp(core_bin: &Path, core_type: &CoreType) -> Result<WarpConfig, String> {
+    let (private_key, public_key) = generate_wg_keypair(core_bin, core_type)?;
 
     let client = reqwest::Client::builder()
         .user_agent("okhttp/3.12.1")

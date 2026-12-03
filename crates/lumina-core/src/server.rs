@@ -404,10 +404,15 @@ async fn handle_command(
         }
         "clear_logs" => rt.clear_logs().await.map(|_| Value::Null),
         "get_core_info" => serde_json::to_value(rt.get_core_info().await).map_err(|e| e.to_string()),
-        "download_core" => rt
-            .download_core()
-            .await
-            .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+        "download_core" => {
+            let core_type: Option<crate::models::CoreType> = args
+                .get("coreType")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok());
+            rt.download_core(core_type)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+        }
         "export_active_singbox_config" => rt
             .export_active_singbox_config()
             .await
