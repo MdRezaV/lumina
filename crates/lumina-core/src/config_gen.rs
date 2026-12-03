@@ -1,9 +1,45 @@
 use serde_json::{json, Value};
 
 use crate::models::{
-    AppSettings, ChainMode, ChainStatus, Profile, ProxyMode, ProxyNode, ProxyProtocol,
-    RegionPreset, RouteRule, RuleAction, RuleMatchType, WarpConfig,
+    AppSettings, ChainMode, ChainStatus, CoreLogLevel, Ipv6Mode, MuxProtocol, Profile, ProxyMode,
+    ProxyNode, ProxyProtocol, RegionPreset, RouteRule, RuleAction, RuleMatchType, TunStack,
+    WarpConfig,
 };
+
+fn ipv6_strategy_str(mode: &Ipv6Mode) -> &'static str {
+    match mode {
+        Ipv6Mode::Disable => "ipv4_only",
+        Ipv6Mode::PreferIpv4 => "prefer_ipv4",
+        Ipv6Mode::PreferIpv6 => "prefer_ipv6",
+        Ipv6Mode::Ipv6Only => "ipv6_only",
+    }
+}
+
+fn core_log_level_str(level: &CoreLogLevel) -> &'static str {
+    match level {
+        CoreLogLevel::Trace => "trace",
+        CoreLogLevel::Debug => "debug",
+        CoreLogLevel::Info => "info",
+        CoreLogLevel::Warn => "warn",
+        CoreLogLevel::Error => "error",
+    }
+}
+
+fn mux_protocol_str(proto: &MuxProtocol) -> &'static str {
+    match proto {
+        MuxProtocol::H2mux => "h2mux",
+        MuxProtocol::Smux => "smux",
+        MuxProtocol::Yamux => "yamux",
+    }
+}
+
+fn tun_stack_str(stack: &TunStack) -> &'static str {
+    match stack {
+        TunStack::System => "system",
+        TunStack::Gvisor => "gvisor",
+        TunStack::Mixed => "mixed",
+    }
+}
 
 pub fn node_tag(node: &ProxyNode) -> String {
     format!("node-{}", node.id)
@@ -220,8 +256,9 @@ fn build_node_outbound(node: &ProxyNode, settings: &AppSettings) -> Value {
     {
         out["multiplex"] = json!({
             "enabled": true,
-            "protocol": "h2mux",
-            "max_connections": 4
+            "protocol": mux_protocol_str(&settings.mux_protocol),
+            "max_connections": settings.mux_max_connections.max(1),
+            "padding": settings.mux_padding
         });
     }
 
@@ -363,15 +400,19 @@ pub fn generate_singbox_config(
     ];
 
     if settings.proxy_mode == ProxyMode::Tun {
+        let addresses = match settings.ipv6_mode {
+            Ipv6Mode::Disable => json!(["172.19.0.1/30"]),
+            _ => json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"]),
+        };
         inbounds.push(json!({
             "type": "tun",
             "tag": "tun-in",
             "interface_name": "lumina0",
-            "address": ["172.19.0.1/30"],
-            "mtu": 9000,
+            "address": addresses,
+            "mtu": settings.tun_mtu.clamp(1280, 65535),
             "auto_route": true,
-            "strict_route": true,
-            "stack": "system"
+            "strict_route": settings.strict_route,
+            "stack": tun_stack_str(&settings.tun_stack)
         }));
     }
 
@@ -425,9 +466,13 @@ pub fn generate_singbox_config(
             "type": "urltest",
             "tag": "auto",
             "outbounds": if auto_tags.is_empty() { vec!["direct".to_string()] } else { auto_tags },
-            "url": "http://www.gstatic.com/generate_204",
-            "interval": "5m",
-            "tolerance": 50
+            "url": if settings.connection_test_url.trim().is_empty() {
+                "http://www.gstatic.com/generate_204"
+            } else {
+                settings.connection_test_url.trim()
+            },
+            "interval": format!("{}s", settings.url_test_interval_secs.max(30)),
+            "tolerance": settings.url_test_tolerance_ms
         }),
     ];
 
@@ -504,7 +549,7 @@ pub fn generate_singbox_config(
         }),
     ];
 
-    if settings.region_preset != RegionPreset::Global {
+    if settings.bypass_lan && settings.region_preset != RegionPreset::Global {
         route_rules.push(json!({
             "ip_is_private": true,
             "outbound": "direct"
@@ -556,17 +601,24 @@ pub fn generate_singbox_config(
         route_rules.push(obj);
     }
 
+    let mut remote_dns_obj = build_dns_server("remote-dns", &settings.remote_dns, Some("proxy"));
+    remote_dns_obj["strategy"] = json!(ipv6_strategy_str(&settings.remote_dns_domain_strategy));
+    let mut direct_dns_obj = build_dns_server("direct-dns", &settings.direct_dns, None);
+    direct_dns_obj["strategy"] = json!(ipv6_strategy_str(&settings.direct_dns_domain_strategy));
+
     let dns_config = json!({
         "servers": [
-            build_dns_server("remote-dns", &settings.remote_dns, Some("proxy")),
-            build_dns_server("direct-dns", &settings.direct_dns, None)
+            remote_dns_obj,
+            direct_dns_obj
         ],
-        "final": "remote-dns"
+        "final": "remote-dns",
+        "strategy": ipv6_strategy_str(&settings.ipv6_mode),
+        "independent_cache": settings.independent_dns_cache
     });
 
     let mut cfg = json!({
         "log": {
-            "level": "info",
+            "level": core_log_level_str(&settings.core_log_level),
             "timestamp": true
         },
         "dns": dns_config,

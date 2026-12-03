@@ -21,7 +21,16 @@ import { ToggleSwitch } from "../components/ToggleSwitch";
 import { Select } from "../components/Select";
 import { api, localService } from "../lib/tauri";
 import { useLumina } from "../store/useLuminaStore";
-import type { AppSettings, CoreType, ProxySortBy, ThemeMode } from "../types/lumina";
+import type {
+  AppSettings,
+  CoreLogLevel,
+  CoreType,
+  Ipv6Mode,
+  MuxProtocol,
+  ProxySortBy,
+  ThemeMode,
+  TunStack,
+} from "../types/lumina";
 
 const THEME_OPTIONS: {
   id: ThemeMode;
@@ -317,7 +326,7 @@ export function SettingsPage() {
                 htmlFor="clash-port"
                 className="block text-xs text-[var(--text-secondary)]"
               >
-                Clash API port
+                Clash / Xray API port
               </label>
               <input
                 id="clash-port"
@@ -330,12 +339,189 @@ export function SettingsPage() {
               />
             </div>
           </div>
+
+          <div className="pt-2 border-t border-[var(--border-hairline)] space-y-3">
+            <div className="text-xs font-medium text-[var(--text-primary)]">
+              TUN interface
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <span className="block text-xs text-[var(--text-secondary)]">
+                  TUN stack
+                </span>
+                <Select<TunStack>
+                  ariaLabel="TUN stack"
+                  value={draft.tunStack}
+                  onChange={(val) => update("tunStack", val)}
+                  options={[
+                    { value: "system", label: "System" },
+                    { value: "gvisor", label: "gVisor" },
+                    { value: "mixed", label: "Mixed" },
+                  ]}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="tun-mtu"
+                  className="block text-xs text-[var(--text-secondary)]"
+                >
+                  TUN MTU
+                </label>
+                <input
+                  id="tun-mtu"
+                  type="number"
+                  value={draft.tunMtu}
+                  onChange={(e) => update("tunMtu", Number(e.target.value))}
+                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+                />
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={draft.strictRoute}
+              onChange={(val) => update("strictRoute", val)}
+              label="Strict route"
+              description="Prevent traffic leaks outside the TUN interface"
+            />
+          </div>
         </div>
 
-        {/* DNS and TLS */}
+        {/* Connection testing & routing */}
         <div className="surface-card rounded-xl p-5 space-y-4">
           <h2 className="text-base font-medium text-[var(--text-primary)]">
-            DNS and TLS
+            Connection test &amp; routing
+          </h2>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="connection-test-url"
+                className="block text-xs text-[var(--text-secondary)]"
+              >
+                Connection test URL
+              </label>
+              <div className="flex flex-wrap gap-1">
+                {[
+                  { label: "gstatic", url: "http://www.gstatic.com/generate_204" },
+                  { label: "cloudflare", url: "https://cp.cloudflare.com/generate_204" },
+                  { label: "firefox", url: "http://detectportal.firefox.com/success.txt" },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => update("connectionTestUrl", preset.url)}
+                    className="px-2 py-0.5 rounded text-[11px] border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input
+              id="connection-test-url"
+              type="url"
+              value={draft.connectionTestUrl}
+              onChange={(e) => update("connectionTestUrl", e.target.value)}
+              placeholder="http://www.gstatic.com/generate_204"
+              className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="latency-timeout"
+                className="block text-xs text-[var(--text-secondary)]"
+              >
+                Ping timeout (ms)
+              </label>
+              <input
+                id="latency-timeout"
+                type="number"
+                value={draft.latencyTestTimeoutMs}
+                onChange={(e) =>
+                  update("latencyTestTimeoutMs", Number(e.target.value))
+                }
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="urltest-interval"
+                className="block text-xs text-[var(--text-secondary)]"
+              >
+                URL-test interval (s)
+              </label>
+              <input
+                id="urltest-interval"
+                type="number"
+                value={draft.urlTestIntervalSecs}
+                onChange={(e) =>
+                  update("urlTestIntervalSecs", Number(e.target.value))
+                }
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="urltest-tolerance"
+                className="block text-xs text-[var(--text-secondary)]"
+              >
+                URL-test tolerance (ms)
+              </label>
+              <input
+                id="urltest-tolerance"
+                type="number"
+                value={draft.urlTestToleranceMs}
+                onChange={(e) =>
+                  update("urlTestToleranceMs", Number(e.target.value))
+                }
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+            <div>
+              <div className="text-sm font-medium text-[var(--text-primary)]">
+                IPv6 mode
+              </div>
+              <div className="text-xs text-[var(--text-muted)]">
+                How DNS and TUN handle IPv6 addresses
+              </div>
+            </div>
+            <Select<Ipv6Mode>
+              ariaLabel="IPv6 mode"
+              value={draft.ipv6Mode}
+              onChange={(val) => update("ipv6Mode", val)}
+              className="w-full sm:w-44"
+              options={[
+                { value: "disable", label: "Disable (IPv4 only)" },
+                { value: "preferIpv4", label: "Prefer IPv4" },
+                { value: "preferIpv6", label: "Prefer IPv6" },
+                { value: "ipv6Only", label: "IPv6 only" },
+              ]}
+            />
+          </div>
+
+          <ToggleSwitch
+            checked={draft.bypassLan}
+            onChange={(val) => update("bypassLan", val)}
+            label="Bypass LAN / private IPs"
+            description="Route local network traffic directly without going through the proxy"
+          />
+
+          <ToggleSwitch
+            checked={draft.resolveDestination}
+            onChange={(val) => update("resolveDestination", val)}
+            label="Resolve destination"
+            description="Resolve domain names to IPs before matching routing rules"
+          />
+        </div>
+
+        {/* DNS and TLS tricks */}
+        <div className="surface-card rounded-xl p-5 space-y-4">
+          <h2 className="text-base font-medium text-[var(--text-primary)]">
+            DNS &amp; TLS tricks
           </h2>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -371,6 +557,48 @@ export function SettingsPage() {
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <span className="block text-xs text-[var(--text-secondary)]">
+                Remote DNS strategy
+              </span>
+              <Select<Ipv6Mode>
+                ariaLabel="Remote DNS strategy"
+                value={draft.remoteDnsDomainStrategy}
+                onChange={(val) => update("remoteDnsDomainStrategy", val)}
+                options={[
+                  { value: "disable", label: "IPv4 only" },
+                  { value: "preferIpv4", label: "Prefer IPv4" },
+                  { value: "preferIpv6", label: "Prefer IPv6" },
+                  { value: "ipv6Only", label: "IPv6 only" },
+                ]}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <span className="block text-xs text-[var(--text-secondary)]">
+                Direct DNS strategy
+              </span>
+              <Select<Ipv6Mode>
+                ariaLabel="Direct DNS strategy"
+                value={draft.directDnsDomainStrategy}
+                onChange={(val) => update("directDnsDomainStrategy", val)}
+                options={[
+                  { value: "disable", label: "IPv4 only" },
+                  { value: "preferIpv4", label: "Prefer IPv4" },
+                  { value: "preferIpv6", label: "Prefer IPv6" },
+                  { value: "ipv6Only", label: "IPv6 only" },
+                ]}
+              />
+            </div>
+          </div>
+
+          <ToggleSwitch
+            checked={draft.independentDnsCache}
+            onChange={(val) => update("independentDnsCache", val)}
+            label="Independent DNS cache"
+            description="Keep separate DNS caches per DNS server"
+          />
+
           <ToggleSwitch
             checked={draft.allowInsecure}
             onChange={(val) => update("allowInsecure", val)}
@@ -385,12 +613,111 @@ export function SettingsPage() {
             description="Split ClientHello packets to bypass SNI inspection"
           />
 
+          {draft.tlsFragment && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pl-3 border-l-2 border-[var(--border-hairline)]">
+              <div className="space-y-1.5">
+                <span className="block text-xs text-[var(--text-secondary)]">
+                  Packets
+                </span>
+                <Select<string>
+                  ariaLabel="TLS fragment packets"
+                  value={draft.tlsFragmentPackets}
+                  onChange={(val) => update("tlsFragmentPackets", val)}
+                  options={[
+                    { value: "tlshello", label: "tlshello" },
+                    { value: "1-1", label: "1-1" },
+                    { value: "1-2", label: "1-2" },
+                    { value: "1-3", label: "1-3" },
+                    { value: "1-5", label: "1-5" },
+                  ]}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="tls-frag-len"
+                  className="block text-xs text-[var(--text-secondary)]"
+                >
+                  Fragment size
+                </label>
+                <input
+                  id="tls-frag-len"
+                  type="text"
+                  value={draft.tlsFragmentLength}
+                  onChange={(e) => update("tlsFragmentLength", e.target.value)}
+                  placeholder="10-30"
+                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="tls-frag-interval"
+                  className="block text-xs text-[var(--text-secondary)]"
+                >
+                  Fragment sleep
+                </label>
+                <input
+                  id="tls-frag-interval"
+                  type="text"
+                  value={draft.tlsFragmentInterval}
+                  onChange={(e) => update("tlsFragmentInterval", e.target.value)}
+                  placeholder="10-20ms"
+                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
+                />
+              </div>
+            </div>
+          )}
+
           <ToggleSwitch
             checked={draft.enableMux}
             onChange={(val) => update("enableMux", val)}
-            label="Multiplex (h2mux)"
+            label="Multiplex (Mux)"
             description="Multiplex TCP streams over one proxy connection"
           />
+
+          {draft.enableMux && (
+            <div className="space-y-3 pl-3 border-l-2 border-[var(--border-hairline)]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <span className="block text-xs text-[var(--text-secondary)]">
+                    Mux protocol
+                  </span>
+                  <Select<MuxProtocol>
+                    ariaLabel="Mux protocol"
+                    value={draft.muxProtocol}
+                    onChange={(val) => update("muxProtocol", val)}
+                    options={[
+                      { value: "h2mux", label: "h2mux" },
+                      { value: "smux", label: "smux" },
+                      { value: "yamux", label: "yamux" },
+                    ]}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="mux-max-conn"
+                    className="block text-xs text-[var(--text-secondary)]"
+                  >
+                    Max connections / concurrency
+                  </label>
+                  <input
+                    id="mux-max-conn"
+                    type="number"
+                    value={draft.muxMaxConnections}
+                    onChange={(e) =>
+                      update("muxMaxConnections", Number(e.target.value))
+                    }
+                    className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+                  />
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={draft.muxPadding}
+                onChange={(val) => update("muxPadding", val)}
+                label="Mux padding"
+                description="Add random padding to multiplexed frames (sing-box)"
+              />
+            </div>
+          )}
         </div>
 
         {/* Core engine */}
@@ -527,6 +854,30 @@ export function SettingsPage() {
                 draft.coreType === "xray" ? "/usr/bin/xray" : "/usr/bin/sing-box"
               }
               className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
+            />
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+            <div>
+              <div className="text-sm font-medium text-[var(--text-primary)]">
+                Core log level
+              </div>
+              <div className="text-xs text-[var(--text-muted)]">
+                Verbosity of {draft.coreType === "xray" ? "xray" : "sing-box"} logs
+              </div>
+            </div>
+            <Select<CoreLogLevel>
+              ariaLabel="Core log level"
+              value={draft.coreLogLevel}
+              onChange={(val) => update("coreLogLevel", val)}
+              className="w-full sm:w-44"
+              options={[
+                { value: "trace", label: "Trace" },
+                { value: "debug", label: "Debug" },
+                { value: "info", label: "Info" },
+                { value: "warn", label: "Warn" },
+                { value: "error", label: "Error" },
+              ]}
             />
           </div>
 

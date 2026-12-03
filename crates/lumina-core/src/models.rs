@@ -296,6 +296,77 @@ pub enum CoreType {
     Xray,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Ipv6Mode {
+    Disable,
+    #[default]
+    PreferIpv4,
+    PreferIpv6,
+    Ipv6Only,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TunStack {
+    #[default]
+    System,
+    Gvisor,
+    Mixed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum MuxProtocol {
+    #[default]
+    H2mux,
+    Smux,
+    Yamux,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CoreLogLevel {
+    Trace,
+    Debug,
+    #[default]
+    Info,
+    Warn,
+    Error,
+}
+
+fn default_connection_test_url() -> String {
+    "http://www.gstatic.com/generate_204".to_string()
+}
+
+fn default_url_test_interval_secs() -> u32 {
+    300
+}
+
+fn default_url_test_tolerance_ms() -> u32 {
+    50
+}
+
+fn default_latency_timeout_ms() -> u32 {
+    3500
+}
+
+fn default_tun_mtu() -> u32 {
+    9000
+}
+
+fn default_tls_fragment_packets() -> String {
+    "tlshello".to_string()
+}
+
+fn default_tls_padding_size() -> String {
+    "100-200".to_string()
+}
+
+fn default_mux_max_connections() -> u32 {
+    4
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
@@ -355,6 +426,51 @@ pub struct AppSettings {
     pub show_resting_proxies: bool,
     #[serde(default = "default_filter_all")]
     pub log_level_filter: String,
+    // Hiddify-style advanced customizations
+    #[serde(default = "default_connection_test_url")]
+    pub connection_test_url: String,
+    #[serde(default = "default_url_test_interval_secs")]
+    pub url_test_interval_secs: u32,
+    #[serde(default = "default_url_test_tolerance_ms")]
+    pub url_test_tolerance_ms: u32,
+    #[serde(default = "default_latency_timeout_ms")]
+    pub latency_test_timeout_ms: u32,
+    #[serde(default)]
+    pub ipv6_mode: Ipv6Mode,
+    #[serde(default = "default_true")]
+    pub bypass_lan: bool,
+    #[serde(default)]
+    pub resolve_destination: bool,
+    #[serde(default)]
+    pub tun_stack: TunStack,
+    #[serde(default = "default_tun_mtu")]
+    pub tun_mtu: u32,
+    #[serde(default = "default_true")]
+    pub strict_route: bool,
+    #[serde(default)]
+    pub remote_dns_domain_strategy: Ipv6Mode,
+    #[serde(default)]
+    pub direct_dns_domain_strategy: Ipv6Mode,
+    #[serde(default = "default_true")]
+    pub independent_dns_cache: bool,
+    #[serde(default = "default_true")]
+    pub enable_dns_routing: bool,
+    #[serde(default = "default_tls_fragment_packets")]
+    pub tls_fragment_packets: String,
+    #[serde(default)]
+    pub tls_mixed_sni_case: bool,
+    #[serde(default)]
+    pub tls_padding: bool,
+    #[serde(default = "default_tls_padding_size")]
+    pub tls_padding_size: String,
+    #[serde(default)]
+    pub mux_protocol: MuxProtocol,
+    #[serde(default = "default_mux_max_connections")]
+    pub mux_max_connections: u32,
+    #[serde(default)]
+    pub mux_padding: bool,
+    #[serde(default)]
+    pub core_log_level: CoreLogLevel,
 }
 
 impl Default for AppSettings {
@@ -397,6 +513,28 @@ impl Default for AppSettings {
             proxy_protocol_filter: "all".to_string(),
             show_resting_proxies: false,
             log_level_filter: "all".to_string(),
+            connection_test_url: default_connection_test_url(),
+            url_test_interval_secs: default_url_test_interval_secs(),
+            url_test_tolerance_ms: default_url_test_tolerance_ms(),
+            latency_test_timeout_ms: default_latency_timeout_ms(),
+            ipv6_mode: Ipv6Mode::PreferIpv4,
+            bypass_lan: true,
+            resolve_destination: false,
+            tun_stack: TunStack::System,
+            tun_mtu: default_tun_mtu(),
+            strict_route: true,
+            remote_dns_domain_strategy: Ipv6Mode::PreferIpv4,
+            direct_dns_domain_strategy: Ipv6Mode::PreferIpv4,
+            independent_dns_cache: true,
+            enable_dns_routing: true,
+            tls_fragment_packets: default_tls_fragment_packets(),
+            tls_mixed_sni_case: false,
+            tls_padding: false,
+            tls_padding_size: default_tls_padding_size(),
+            mux_protocol: MuxProtocol::H2mux,
+            mux_max_connections: default_mux_max_connections(),
+            mux_padding: false,
+            core_log_level: CoreLogLevel::Info,
         }
     }
 }

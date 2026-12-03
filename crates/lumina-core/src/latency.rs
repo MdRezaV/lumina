@@ -89,14 +89,22 @@ pub async fn test_node_clash_api(
     clash_port: u16,
     tag: &str,
     timeout_ms: u64,
+    test_url: &str,
 ) -> Result<u32, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(timeout_ms + 500))
         .build()
         .map_err(|e| classify_error(&e.to_string()))?;
     let encoded_tag = url::form_urlencoded::byte_serialize(tag.as_bytes()).collect::<String>();
+    let target_url = if test_url.trim().is_empty() {
+        "http://www.gstatic.com/generate_204"
+    } else {
+        test_url.trim()
+    };
+    let encoded_url =
+        url::form_urlencoded::byte_serialize(target_url.as_bytes()).collect::<String>();
     let url = format!(
-        "http://127.0.0.1:{clash_port}/proxies/{encoded_tag}/delay?timeout={timeout_ms}&url=http://www.gstatic.com/generate_204"
+        "http://127.0.0.1:{clash_port}/proxies/{encoded_tag}/delay?timeout={timeout_ms}&url={encoded_url}"
     );
     let resp = client
         .get(url)
@@ -211,15 +219,18 @@ pub async fn test_all_nodes(
     nodes: &[ProxyNode],
     clash_port: Option<u16>,
     timeout_ms: u64,
+    test_url: &str,
 ) -> HashMap<String, LatencyTestResult> {
     let mut results = HashMap::new();
     let mut set = JoinSet::new();
+    let test_url_owned = test_url.to_string();
 
     for node in nodes.iter().cloned() {
+        let test_url_clone = test_url_owned.clone();
         set.spawn(async move {
             let res = if let Some(port) = clash_port {
                 let tag = node_tag(&node);
-                test_node_clash_api(port, &tag, timeout_ms).await
+                test_node_clash_api(port, &tag, timeout_ms, &test_url_clone).await
             } else {
                 test_node_tcp(&node.server, node.port, timeout_ms).await
             };

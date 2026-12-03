@@ -179,7 +179,7 @@ impl LuminaRuntime {
             let guard = self.core.lock().await;
             guard.clash_api_port
         };
-        let reachable = test_all_nodes(&nodes, None, 3000).await;
+        let reachable = test_all_nodes(&nodes, None, 3000, "").await;
         let mut candidates: Vec<(u32, String)> = reachable
             .iter()
             .filter_map(|(id, res)| res.latency_ms.map(|ms| (ms, id.clone())))
@@ -638,8 +638,15 @@ impl LuminaRuntime {
             (node, port)
         };
 
+        let (test_url, timeout_ms) = {
+            let s = self.settings.lock().await;
+            (
+                s.connection_test_url.clone(),
+                s.latency_test_timeout_ms.clamp(500, 30000) as u64,
+            )
+        };
         let node_name = node.name.clone();
-        let result = test_all_nodes(&[node], clash_port, 3500).await;
+        let result = test_all_nodes(&[node], clash_port, timeout_ms, &test_url).await;
         let res = result.get(&node_id).cloned().unwrap_or(LatencyTestResult {
             latency_ms: None,
             error: Some("No test result".to_string()),
@@ -689,7 +696,14 @@ impl LuminaRuntime {
             (profile.nodes.clone(), port)
         };
 
-        let results = test_all_nodes(&nodes, clash_port, 3500).await;
+        let (test_url, timeout_ms) = {
+            let s = self.settings.lock().await;
+            (
+                s.connection_test_url.clone(),
+                s.latency_test_timeout_ms.clamp(500, 30000) as u64,
+            )
+        };
+        let results = test_all_nodes(&nodes, clash_port, timeout_ms, &test_url).await;
 
         let mut fail_count = 0usize;
         let mut first_error: Option<String> = None;

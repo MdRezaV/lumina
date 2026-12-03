@@ -1,9 +1,26 @@
 use serde_json::{json, Value};
 
 use crate::models::{
-    AppSettings, ChainMode, ChainStatus, Profile, ProxyMode, ProxyNode, ProxyProtocol,
-    RegionPreset, RouteRule, RuleAction, RuleMatchType, WarpConfig,
+    AppSettings, ChainMode, ChainStatus, CoreLogLevel, Ipv6Mode, Profile, ProxyMode, ProxyNode,
+    ProxyProtocol, RegionPreset, RouteRule, RuleAction, RuleMatchType, WarpConfig,
 };
+
+fn xray_log_level_str(level: &CoreLogLevel) -> &'static str {
+    match level {
+        CoreLogLevel::Trace | CoreLogLevel::Debug => "debug",
+        CoreLogLevel::Info => "info",
+        CoreLogLevel::Warn => "warning",
+        CoreLogLevel::Error => "error",
+    }
+}
+
+fn xray_dns_query_strategy(mode: &Ipv6Mode) -> &'static str {
+    match mode {
+        Ipv6Mode::Disable => "UseIPv4",
+        Ipv6Mode::Ipv6Only => "UseIPv6",
+        Ipv6Mode::PreferIpv4 | Ipv6Mode::PreferIpv6 => "UseIP",
+    }
+}
 
 fn is_xray_supported(node: &ProxyNode) -> bool {
     !matches!(node.protocol, ProxyProtocol::Hysteria2 | ProxyProtocol::Tuic)
@@ -246,7 +263,7 @@ fn build_xray_node_outbound(
     {
         out["mux"] = json!({
             "enabled": true,
-            "concurrency": 8
+            "concurrency": settings.mux_max_connections.max(1)
         });
     }
 
@@ -379,7 +396,7 @@ pub fn generate_xray_config(
             "protocol": "tun",
             "settings": {
                 "name": "lumina0",
-                "MTU": 9000
+                "MTU": settings.tun_mtu.clamp(1280, 65535)
             },
             "sniffing": {
                 "enabled": true,
@@ -455,12 +472,17 @@ pub fn generate_xray_config(
     }
 
     if settings.tls_fragment {
+        let packets = if settings.tls_fragment_packets.trim().is_empty() {
+            "tlshello"
+        } else {
+            settings.tls_fragment_packets.trim()
+        };
         outbounds.push(json!({
             "tag": "fragment",
             "protocol": "freedom",
             "settings": {
                 "fragment": {
-                    "packets": "tlshello",
+                    "packets": packets,
                     "length": settings.tls_fragment_length,
                     "interval": settings.tls_fragment_interval
                 }
@@ -490,7 +512,7 @@ pub fn generate_xray_config(
         "outboundTag": "api"
     })];
 
-    if settings.region_preset != RegionPreset::Global {
+    if settings.bypass_lan && settings.region_preset != RegionPreset::Global {
         route_rules.push(json!({
             "type": "field",
             "ip": [
@@ -580,9 +602,15 @@ pub fn generate_xray_config(
         "outboundTag": final_outbound
     }));
 
+    let domain_strategy = if settings.resolve_destination {
+        "IPOnDemand"
+    } else {
+        "IPIfNonMatch"
+    };
+
     Ok(json!({
         "log": {
-            "loglevel": "info"
+            "loglevel": xray_log_level_str(&settings.core_log_level)
         },
         "stats": {},
         "api": {
@@ -604,6 +632,7 @@ pub fn generate_xray_config(
             }
         },
         "dns": {
+            "queryStrategy": xray_dns_query_strategy(&settings.ipv6_mode),
             "servers": [
                 format_xray_dns_server(&settings.remote_dns),
                 format_xray_dns_server(&settings.direct_dns)
@@ -612,7 +641,7 @@ pub fn generate_xray_config(
         "inbounds": inbounds,
         "outbounds": outbounds,
         "routing": {
-            "domainStrategy": "IPIfNonMatch",
+            "domainStrategy": domain_strategy,
             "rules": route_rules
         }
     }))

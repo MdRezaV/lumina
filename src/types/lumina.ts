@@ -126,6 +126,14 @@ export interface WarpConfig {
 
 export type CoreType = "singBox" | "xray";
 
+export type Ipv6Mode = "disable" | "preferIpv4" | "preferIpv6" | "ipv6Only";
+
+export type TunStack = "system" | "gvisor" | "mixed";
+
+export type MuxProtocol = "h2mux" | "smux" | "yamux";
+
+export type CoreLogLevel = "trace" | "debug" | "info" | "warn" | "error";
+
 export interface AppSettings {
   theme: ThemeMode;
   coreType: CoreType;
@@ -164,6 +172,28 @@ export interface AppSettings {
   proxyProtocolFilter: string;
   showRestingProxies: boolean;
   logLevelFilter: string;
+  connectionTestUrl: string;
+  urlTestIntervalSecs: number;
+  urlTestToleranceMs: number;
+  latencyTestTimeoutMs: number;
+  ipv6Mode: Ipv6Mode;
+  bypassLan: boolean;
+  resolveDestination: boolean;
+  tunStack: TunStack;
+  tunMtu: number;
+  strictRoute: boolean;
+  remoteDnsDomainStrategy: Ipv6Mode;
+  directDnsDomainStrategy: Ipv6Mode;
+  independentDnsCache: boolean;
+  enableDnsRouting: boolean;
+  tlsFragmentPackets: string;
+  tlsMixedSniCase: boolean;
+  tlsPadding: boolean;
+  tlsPaddingSize: string;
+  muxProtocol: MuxProtocol;
+  muxMaxConnections: number;
+  muxPadding: boolean;
+  coreLogLevel: CoreLogLevel;
 }
 
 export type ConnectionStatus =
