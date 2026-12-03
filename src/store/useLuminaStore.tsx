@@ -40,6 +40,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   minimizeToTray: true,
   customCorePath: null,
   allowInsecure: true,
+  autoSelect: true,
+  maxActiveServers: 0,
+  preferredCountry: null,
   chainStatus: "none",
   extraSecurityMode: "warp",
   extraSecurityProfileId: null,
@@ -60,6 +63,7 @@ interface LuminaContextValue {
   rules: RouteRule[];
   connection: ConnectionSnapshot;
   stats: TrafficStats;
+  resolvedAutoNodeName: string | null;
   logs: LogEntry[];
   coreInfo: CoreInfo;
   toast: { message: string; kind: "info" | "error" | "success" } | null;
@@ -81,6 +85,8 @@ interface LuminaContextValue {
   selectProxyNode: (profileId: string, nodeId: string) => Promise<void>;
   testNodeLatency: (profileId: string, nodeId: string) => Promise<number | null>;
   testAllLatencies: (profileId: string) => Promise<void>;
+  testNodeSpeed: (profileId: string, nodeId: string) => Promise<number | null>;
+  testAllSpeeds: (profileId: string, nodeIds: string[]) => Promise<void>;
   saveSettings: (next: AppSettings) => Promise<void>;
   saveRouteRules: (next: RouteRule[]) => Promise<void>;
   clearLogs: () => Promise<void>;
@@ -124,6 +130,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   });
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [coreInfo, setCoreInfo] = useState<CoreInfo>({ installed: false });
+  const [resolvedAutoNodeName, setResolvedAutoNodeName] = useState<string | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [toast, setToast] = useState<{
     message: string;
@@ -181,6 +188,28 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     applyThemeClass(settings.theme);
   }, [settings.theme]);
+
+  useEffect(() => {
+    if (connection.status !== "connected" || !settings.autoSelect) {
+      setResolvedAutoNodeName(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const name = await api.getActiveAutoNode();
+        if (!cancelled) setResolvedAutoNodeName(name);
+      } catch {
+        // ignore transient errors
+      }
+    };
+    poll();
+    const id = setInterval(poll, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [connection.status, settings.autoSelect]);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? null,
@@ -282,11 +311,15 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const selectProxyNode = useCallback(
     async (profileId: string, nodeId: string) => {
       await api.selectProxyNode(profileId, nodeId);
-      setProfiles((prev) =>
-        prev.map((p) =>
-          p.id === profileId ? { ...p, activeNodeId: nodeId } : p
-        )
-      );
+      const isAuto = nodeId === "auto";
+      setSettings((prev) => ({ ...prev, autoSelect: isAuto }));
+      if (!isAuto) {
+        setProfiles((prev) =>
+          prev.map((p) =>
+            p.id === profileId ? { ...p, activeNodeId: nodeId } : p
+          )
+        );
+      }
     },
     []
   );
@@ -327,6 +360,48 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         )
       );
       showToast("Latency test complete", "success");
+    },
+    [showToast]
+  );
+
+  const testNodeSpeed = useCallback(
+    async (profileId: string, nodeId: string) => {
+      const mbps = await api.testNodeSpeed(profileId, nodeId);
+      if (nodeId !== "auto") {
+        setProfiles((prev) =>
+          prev.map((p) =>
+            p.id === profileId
+              ? {
+                  ...p,
+                  nodes: p.nodes.map((n) =>
+                    n.id === nodeId ? { ...n, speedMbps: mbps } : n
+                  ),
+                }
+              : p
+          )
+        );
+      }
+      return mbps;
+    },
+    []
+  );
+
+  const testAllSpeeds = useCallback(
+    async (profileId: string, nodeIds: string[]) => {
+      const results = await api.testAllSpeeds(profileId, nodeIds);
+      setProfiles((prev) =>
+        prev.map((p) =>
+          p.id === profileId
+            ? {
+                ...p,
+                nodes: p.nodes.map((n) =>
+                  n.id in results ? { ...n, speedMbps: results[n.id] } : n
+                ),
+              }
+            : p
+        )
+      );
+      showToast("Speed test complete", "success");
     },
     [showToast]
   );
@@ -377,6 +452,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     rules,
     connection,
     stats,
+    resolvedAutoNodeName,
     logs,
     coreInfo,
     toast,
@@ -394,6 +470,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     selectProxyNode,
     testNodeLatency,
     testAllLatencies,
+    testNodeSpeed,
+    testAllSpeeds,
     saveSettings,
     saveRouteRules,
     clearLogs,

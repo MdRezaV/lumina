@@ -40,6 +40,8 @@ export interface ProxyNode {
   tls: TlsSettings;
   rawUri: string;
   latencyMs?: number | null;
+  speedMbps?: number | null;
+  countryCode?: string | null;
 }
 
 export interface SubscriptionInfo {
@@ -114,6 +116,9 @@ export interface AppSettings {
   minimizeToTray: boolean;
   customCorePath?: string | null;
   allowInsecure: boolean;
+  autoSelect: boolean;
+  maxActiveServers: number;
+  preferredCountry?: string | null;
   chainStatus: ChainStatus;
   extraSecurityMode: ChainMode;
   extraSecurityProfileId?: string | null;

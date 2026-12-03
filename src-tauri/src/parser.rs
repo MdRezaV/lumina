@@ -139,6 +139,8 @@ fn parse_vless(line: &str) -> Option<ProxyNode> {
         tls,
         raw_uri: line.to_string(),
         latency_ms: None,
+        speed_mbps: None,
+        country_code: None,
     })
 }
 
@@ -250,6 +252,8 @@ fn parse_vmess(line: &str) -> Option<ProxyNode> {
         },
         raw_uri: line.to_string(),
         latency_ms: None,
+        speed_mbps: None,
+        country_code: None,
     })
 }
 
@@ -311,6 +315,8 @@ fn parse_trojan(line: &str) -> Option<ProxyNode> {
         },
         raw_uri: line.to_string(),
         latency_ms: None,
+        speed_mbps: None,
+        country_code: None,
     })
 }
 
@@ -380,6 +386,8 @@ fn parse_shadowsocks(line: &str) -> Option<ProxyNode> {
         tls: TlsSettings::default(),
         raw_uri: line.to_string(),
         latency_ms: None,
+        speed_mbps: None,
+        country_code: None,
     })
 }
 
@@ -427,6 +435,8 @@ fn parse_hysteria2(line: &str) -> Option<ProxyNode> {
         },
         raw_uri: line.to_string(),
         latency_ms: None,
+        speed_mbps: None,
+        country_code: None,
     })
 }
 
@@ -479,7 +489,126 @@ fn parse_tuic(line: &str) -> Option<ProxyNode> {
         },
         raw_uri: line.to_string(),
         latency_ms: None,
+        speed_mbps: None,
+        country_code: None,
     })
+}
+
+pub fn detect_country_code(name: &str) -> Option<String> {
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        if ('\u{1F1E6}'..='\u{1F1FF}').contains(&c) {
+            if let Some(&next) = chars.peek() {
+                if ('\u{1F1E6}'..='\u{1F1FF}').contains(&next) {
+                    let a = ((c as u32) - 0x1F1E6 + b'A' as u32) as u8 as char;
+                    let b = ((next as u32) - 0x1F1E6 + b'A' as u32) as u8 as char;
+                    return Some(format!("{a}{b}"));
+                }
+            }
+        }
+    }
+
+    let lower = name.to_lowercase();
+    const NAME_MAP: &[(&str, &str)] = &[
+        ("germany", "DE"),
+        ("deutschland", "DE"),
+        ("netherlands", "NL"),
+        ("holland", "NL"),
+        ("united states", "US"),
+        ("america", "US"),
+        ("united kingdom", "GB"),
+        ("england", "GB"),
+        ("london", "GB"),
+        ("france", "FR"),
+        ("paris", "FR"),
+        ("finland", "FI"),
+        ("helsinki", "FI"),
+        ("turkey", "TR"),
+        ("turkiye", "TR"),
+        ("istanbul", "TR"),
+        ("singapore", "SG"),
+        ("japan", "JP"),
+        ("tokyo", "JP"),
+        ("canada", "CA"),
+        ("toronto", "CA"),
+        ("sweden", "SE"),
+        ("stockholm", "SE"),
+        ("switzerland", "CH"),
+        ("zurich", "CH"),
+        ("poland", "PL"),
+        ("warsaw", "PL"),
+        ("hong kong", "HK"),
+        ("korea", "KR"),
+        ("seoul", "KR"),
+        ("australia", "AU"),
+        ("sydney", "AU"),
+        ("india", "IN"),
+        ("mumbai", "IN"),
+        ("dubai", "AE"),
+        ("emirates", "AE"),
+        ("austria", "AT"),
+        ("vienna", "AT"),
+        ("italy", "IT"),
+        ("milan", "IT"),
+        ("spain", "ES"),
+        ("madrid", "ES"),
+        ("norway", "NO"),
+        ("ireland", "IE"),
+        ("romania", "RO"),
+        ("russia", "RU"),
+        ("moscow", "RU"),
+        ("iran", "IR"),
+        ("tehran", "IR"),
+    ];
+    for (kw, code) in NAME_MAP {
+        if lower.contains(kw) {
+            return Some((*code).to_string());
+        }
+    }
+
+    const ISO_TOKENS: &[(&str, &str)] = &[
+        ("usa", "US"),
+        ("us", "US"),
+        ("uk", "GB"),
+        ("gb", "GB"),
+        ("de", "DE"),
+        ("nl", "NL"),
+        ("fr", "FR"),
+        ("fi", "FI"),
+        ("tr", "TR"),
+        ("sg", "SG"),
+        ("jp", "JP"),
+        ("ca", "CA"),
+        ("se", "SE"),
+        ("ch", "CH"),
+        ("pl", "PL"),
+        ("hk", "HK"),
+        ("kr", "KR"),
+        ("au", "AU"),
+        ("in", "IN"),
+        ("ae", "AE"),
+        ("uae", "AE"),
+        ("at", "AT"),
+        ("it", "IT"),
+        ("es", "ES"),
+        ("no", "NO"),
+        ("ie", "IE"),
+        ("ro", "RO"),
+        ("ru", "RU"),
+        ("ir", "IR"),
+    ];
+    for token in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if token.is_empty() {
+            continue;
+        }
+        for (iso, code) in ISO_TOKENS {
+            if token == *iso {
+                return Some((*code).to_string());
+            }
+        }
+    }
+
+    None
 }
 
 pub fn parse_single_uri(line: &str) -> Option<ProxyNode> {
@@ -487,7 +616,7 @@ pub fn parse_single_uri(line: &str) -> Option<ProxyNode> {
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
     }
-    if trimmed.starts_with("vless://") {
+    let mut node = if trimmed.starts_with("vless://") {
         parse_vless(trimmed)
     } else if trimmed.starts_with("vmess://") {
         parse_vmess(trimmed)
@@ -501,7 +630,11 @@ pub fn parse_single_uri(line: &str) -> Option<ProxyNode> {
         parse_tuic(trimmed)
     } else {
         None
+    }?;
+    if node.country_code.is_none() {
+        node.country_code = detect_country_code(&node.name);
     }
+    Some(node)
 }
 
 pub fn decode_profile_title(raw: &str) -> String {
@@ -648,6 +781,7 @@ fn parse_singbox_outbound(obj: &Value) -> Option<ProxyNode> {
         _ => TlsSettings::default(),
     };
 
+    let country_code = detect_country_code(&name);
     Some(ProxyNode {
         id: Uuid::new_v4().to_string(),
         name,
@@ -664,6 +798,8 @@ fn parse_singbox_outbound(obj: &Value) -> Option<ProxyNode> {
         tls,
         raw_uri: obj.to_string(),
         latency_ms: None,
+        speed_mbps: None,
+        country_code,
     })
 }
 
@@ -879,5 +1015,13 @@ mod tests {
         assert_eq!(nodes[2].transport.host.as_deref(), Some("ws.example.com"));
         assert_eq!(nodes[3].protocol, ProxyProtocol::Hysteria2);
         assert_eq!(nodes[3].obfs.as_deref(), Some("salamander"));
+    }
+
+    #[test]
+    fn detects_country_codes_from_flags_and_names() {
+        assert_eq!(detect_country_code("🇩🇪 Frankfurt 01"), Some("DE".to_string()));
+        assert_eq!(detect_country_code("Germany VIP"), Some("DE".to_string()));
+        assert_eq!(detect_country_code("NL-Amsterdam-2"), Some("NL".to_string()));
+        assert_eq!(detect_country_code("Random Server"), None);
     }
 }

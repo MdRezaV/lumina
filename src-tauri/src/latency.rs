@@ -14,6 +14,11 @@ struct ClashDelayResponse {
     delay: Option<u32>,
 }
 
+#[derive(Deserialize)]
+struct ClashGroupResponse {
+    now: Option<String>,
+}
+
 pub async fn test_node_tcp(server: &str, port: u16, timeout_ms: u64) -> Option<u32> {
     let addr = format!("{server}:{port}");
     let start = Instant::now();
@@ -38,6 +43,43 @@ pub async fn test_node_clash_api(clash_port: u16, tag: &str, timeout_ms: u64) ->
     }
     let body: ClashDelayResponse = resp.json().await.ok()?;
     body.delay
+}
+
+pub async fn get_clash_group_now(clash_port: u16, group: &str) -> Option<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .ok()?;
+    let encoded = url::form_urlencoded::byte_serialize(group.as_bytes()).collect::<String>();
+    let url = format!("http://127.0.0.1:{clash_port}/proxies/{encoded}");
+    let resp = client.get(url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: ClashGroupResponse = resp.json().await.ok()?;
+    body.now
+}
+
+pub async fn test_speed_via_http_proxy(http_port: u16, download_bytes: usize) -> Option<f64> {
+    let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{http_port}")).ok()?;
+    let client = reqwest::Client::builder()
+        .proxy(proxy)
+        .timeout(Duration::from_secs(15))
+        .build()
+        .ok()?;
+    let url = format!("https://speed.cloudflare.com/__down?bytes={download_bytes}");
+    let start = Instant::now();
+    let resp = client.get(url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    let secs = start.elapsed().as_secs_f64();
+    if secs <= 0.0 || bytes.is_empty() {
+        return None;
+    }
+    let mbps = (bytes.len() as f64 * 8.0) / secs / 1_000_000.0;
+    Some((mbps * 100.0).round() / 100.0)
 }
 
 pub async fn test_all_nodes(

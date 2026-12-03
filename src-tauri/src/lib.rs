@@ -17,10 +17,10 @@ use tokio::sync::Mutex;
 
 use commands::{
     add_profile_from_content, add_profile_from_url, clear_logs, connect, connect_internal,
-    delete_profile, disconnect, download_core, export_active_singbox_config, get_bootstrap_state,
-    get_core_info, register_warp_account, save_route_rules, save_settings, select_proxy_node,
-    set_active_profile, test_all_latencies, test_node_latency, update_profile_meta,
-    update_profile_subscription, AppState,
+    delete_profile, disconnect, download_core, export_active_singbox_config, get_active_auto_node,
+    get_bootstrap_state, get_core_info, register_warp_account, save_route_rules, save_settings,
+    select_proxy_node, set_active_profile, test_all_latencies, test_all_speeds, test_node_latency,
+    test_node_speed, update_profile_meta, update_profile_subscription, AppState,
 };
 use core_manager::{stop_core, CoreState};
 use models::ConnectionStatus;
@@ -37,7 +37,14 @@ pub fn run() {
                 .expect("Failed to resolve app_data_dir");
             let storage = Arc::new(Storage::new(app_data_dir).expect("Failed to init storage"));
 
-            let profiles = storage.load_profiles();
+            let mut profiles = storage.load_profiles();
+            for p in &mut profiles {
+                for n in &mut p.nodes {
+                    if n.country_code.is_none() {
+                        n.country_code = parser::detect_country_code(&n.name);
+                    }
+                }
+            }
             let mut persisted_state = storage.load_state();
             if persisted_state.active_profile_id.is_none() {
                 persisted_state.active_profile_id = profiles.first().map(|p| p.id.clone());
@@ -142,6 +149,9 @@ pub fn run() {
             select_proxy_node,
             test_node_latency,
             test_all_latencies,
+            test_node_speed,
+            test_all_speeds,
+            get_active_auto_node,
             connect,
             disconnect,
             save_settings,

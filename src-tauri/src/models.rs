@@ -51,6 +51,10 @@ pub struct ProxyNode {
     pub tls: TlsSettings,
     pub raw_uri: String,
     pub latency_ms: Option<u32>,
+    #[serde(default)]
+    pub speed_mbps: Option<f64>,
+    #[serde(default)]
+    pub country_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -232,6 +236,12 @@ pub struct AppSettings {
     pub custom_core_path: Option<String>,
     #[serde(default = "default_true")]
     pub allow_insecure: bool,
+    #[serde(default = "default_true")]
+    pub auto_select: bool,
+    #[serde(default)]
+    pub max_active_servers: u32,
+    #[serde(default)]
+    pub preferred_country: Option<String>,
     #[serde(default)]
     pub chain_status: ChainStatus,
     #[serde(default)]
@@ -267,6 +277,9 @@ impl Default for AppSettings {
             minimize_to_tray: true,
             custom_core_path: None,
             allow_insecure: true,
+            auto_select: true,
+            max_active_servers: 0,
+            preferred_country: None,
             chain_status: ChainStatus::None,
             extra_security_mode: ChainMode::Warp,
             extra_security_profile_id: None,

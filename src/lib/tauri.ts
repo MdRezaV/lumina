@@ -32,6 +32,14 @@ export const api = {
     invoke<number | null>("test_node_latency", { profileId, nodeId }),
   testAllLatencies: (profileId: string) =>
     invoke<Record<string, number | null>>("test_all_latencies", { profileId }),
+  testNodeSpeed: (profileId: string, nodeId: string) =>
+    invoke<number | null>("test_node_speed", { profileId, nodeId }),
+  testAllSpeeds: (profileId: string, nodeIds: string[]) =>
+    invoke<Record<string, number | null>>("test_all_speeds", {
+      profileId,
+      nodeIds,
+    }),
+  getActiveAutoNode: () => invoke<string | null>("get_active_auto_node"),
   connect: () => invoke<void>("connect"),
   disconnect: () => invoke<void>("disconnect"),
   saveSettings: (settings: AppSettings) =>

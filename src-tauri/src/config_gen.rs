@@ -374,17 +374,44 @@ pub fn generate_singbox_config(
         }));
     }
 
-    let node_tags: Vec<String> = profile.nodes.iter().map(node_tag).collect();
+    let all_node_tags: Vec<String> = profile.nodes.iter().map(node_tag).collect();
     let mut selector_outbounds = vec!["auto".to_string()];
-    selector_outbounds.extend(node_tags.clone());
+    selector_outbounds.extend(all_node_tags.clone());
 
-    let default_tag = profile
-        .active_node_id
-        .as_ref()
-        .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
-        .map(node_tag)
-        .or_else(|| node_tags.first().cloned())
-        .unwrap_or_else(|| "direct".to_string());
+    // Filter candidates for the "auto" (urltest) group by country & max_active_servers
+    let mut auto_candidates: Vec<&ProxyNode> = if let Some(ref cc) = settings.preferred_country {
+        let matched: Vec<&ProxyNode> = profile
+            .nodes
+            .iter()
+            .filter(|n| n.country_code.as_deref() == Some(cc.as_str()))
+            .collect();
+        if matched.is_empty() {
+            profile.nodes.iter().collect()
+        } else {
+            matched
+        }
+    } else {
+        profile.nodes.iter().collect()
+    };
+
+    if settings.max_active_servers > 0 {
+        auto_candidates.sort_by_key(|n| n.latency_ms.unwrap_or(u32::MAX));
+        auto_candidates.truncate(settings.max_active_servers as usize);
+    }
+
+    let auto_tags: Vec<String> = auto_candidates.into_iter().map(node_tag).collect();
+
+    let default_tag = if settings.auto_select {
+        "auto".to_string()
+    } else {
+        profile
+            .active_node_id
+            .as_ref()
+            .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
+            .map(node_tag)
+            .or_else(|| all_node_tags.first().cloned())
+            .unwrap_or_else(|| "direct".to_string())
+    };
 
     let mut outbounds = vec![
         json!({
@@ -396,7 +423,7 @@ pub fn generate_singbox_config(
         json!({
             "type": "urltest",
             "tag": "auto",
-            "outbounds": if node_tags.is_empty() { vec!["direct".to_string()] } else { node_tags },
+            "outbounds": if auto_tags.is_empty() { vec!["direct".to_string()] } else { auto_tags },
             "url": "http://www.gstatic.com/generate_204",
             "interval": "5m",
             "tolerance": 50
@@ -602,6 +629,8 @@ mod tests {
                     },
                     raw_uri: "vless://...".into(),
                     latency_ms: None,
+                    speed_mbps: None,
+                    country_code: Some("DE".into()),
                 },
                 ProxyNode {
                     id: "n2".into(),
@@ -627,6 +656,8 @@ mod tests {
                     },
                     raw_uri: "hy2://...".into(),
                     latency_ms: None,
+                    speed_mbps: None,
+                    country_code: Some("NL".into()),
                 },
             ],
             active_node_id: Some("n1".into()),
@@ -641,6 +672,7 @@ mod tests {
         let profile = sample_profile();
         let settings = AppSettings {
             region_preset: RegionPreset::Iran,
+            auto_select: false,
             ..Default::default()
         };
         let rules = vec![RouteRule {
@@ -710,5 +742,20 @@ mod tests {
         assert_eq!(unblocker_cfg["endpoints"][0]["tag"], "unblocker-out");
         assert!(unblocker_cfg["endpoints"][0].get("detour").is_none());
         assert_eq!(unblocker_cfg["outbounds"][2]["detour"], "unblocker-out");
+    }
+
+    #[test]
+    fn filters_auto_group_by_country_and_limit() {
+        let profile = sample_profile();
+        let settings = AppSettings {
+            auto_select: true,
+            preferred_country: Some("NL".into()),
+            max_active_servers: 1,
+            ..Default::default()
+        };
+        let cfg = generate_singbox_config(&profile, &[], &settings, &[]);
+        let outbounds = cfg["outbounds"].as_array().unwrap();
+        assert_eq!(outbounds[0]["default"], "auto");
+        assert_eq!(outbounds[1]["outbounds"], json!(["node-n2"]));
     }
 }

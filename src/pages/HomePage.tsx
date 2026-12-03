@@ -25,6 +25,7 @@ export function HomePage() {
     activeProfile,
     activeNode,
     connection,
+    resolvedAutoNodeName,
     settings,
     coreInfo,
     toggleConnect,
@@ -250,7 +251,7 @@ export function HomePage() {
             </div>
           )}
 
-          {activeNode && (
+          {(settings.autoSelect || activeNode) && (
             <div className="surface-card rounded-xl flex items-center divide-x divide-[var(--border-hairline)] overflow-hidden">
               <button
                 type="button"
@@ -258,10 +259,16 @@ export function HomePage() {
                 className="h-9 flex items-center gap-2.5 px-3.5 text-xs text-[var(--text-primary)] interactive-hover cursor-pointer"
               >
                 <span className="font-medium max-w-[220px] truncate">
-                  {activeNode.name}
+                  {settings.autoSelect
+                    ? resolvedAutoNodeName
+                      ? `Auto · ${resolvedAutoNodeName}`
+                      : "Auto (Best)"
+                    : activeNode?.name}
                 </span>
                 <span className="font-mono text-xs text-[var(--text-muted)]">
-                  {activeNode.protocol}
+                  {settings.autoSelect
+                    ? settings.preferredCountry ?? "ALL"
+                    : activeNode?.protocol}
                 </span>
                 <ChevronRight
                   className="w-3.5 h-3.5 text-[var(--text-muted)]"
@@ -270,18 +277,20 @@ export function HomePage() {
                 />
               </button>
 
-              <button
-                type="button"
-                onClick={handlePing}
-                aria-label="Test active node latency"
-                title="Test latency"
-                className="h-9 flex items-center gap-2 px-3 interactive-hover font-mono text-xs tabular-nums cursor-pointer"
-              >
-                <SignalBars latencyMs={activeNode.latencyMs} />
-                <span className={latency.colorClass}>
-                  {pinging ? "..." : latency.label}
-                </span>
-              </button>
+              {activeNode && (
+                <button
+                  type="button"
+                  onClick={handlePing}
+                  aria-label="Test active node latency"
+                  title="Test latency"
+                  className="h-9 flex items-center gap-2 px-3 interactive-hover font-mono text-xs tabular-nums cursor-pointer"
+                >
+                  <SignalBars latencyMs={activeNode.latencyMs} />
+                  <span className={latency.colorClass}>
+                    {pinging ? "..." : latency.label}
+                  </span>
+                </button>
+              )}
             </div>
           )}
         </div>

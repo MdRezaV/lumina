@@ -13,7 +13,7 @@ use crate::core_manager::{
     download_singbox_core, emit_status, find_core_binary, get_core_info as query_core_info,
     push_log, start_core, stop_core, switch_active_proxy, SharedCore,
 };
-use crate::latency::test_all_nodes;
+use crate::latency::{get_clash_group_now, test_all_nodes, test_speed_via_http_proxy};
 use crate::models::{
     AppSettings, BootstrapState, ConnectionStatus, CoreInfo, LogLevel, PersistedState, Profile,
     ProxyMode, RouteRule, SubscriptionInfo, WarpConfig,
@@ -309,7 +309,18 @@ pub async fn select_proxy_node(
     profile_id: String,
     node_id: String,
 ) -> Result<(), String> {
-    let (selected_tag, selected_name) = {
+    let is_auto = node_id == "auto";
+    let (selected_tag, selected_name) = if is_auto {
+        let mut settings = state.settings.lock().await;
+        settings.auto_select = true;
+        state.storage.save_settings(&settings)?;
+        ("auto".to_string(), "Auto (Best)".to_string())
+    } else {
+        {
+            let mut settings = state.settings.lock().await;
+            settings.auto_select = false;
+            state.storage.save_settings(&settings)?;
+        }
         let mut profiles = state.profiles.lock().await;
         let profile = profiles
             .iter_mut()
@@ -331,7 +342,7 @@ pub async fn select_proxy_node(
         let mut guard = state.core.lock().await;
         let connected = guard.connection.status == ConnectionStatus::Connected;
         if connected && guard.connection.active_profile_id.as_deref() == Some(&profile_id) {
-            guard.connection.active_node_id = Some(node_id);
+            guard.connection.active_node_id = if is_auto { None } else { Some(node_id) };
             guard.connection.active_node_name = Some(selected_name.clone());
             emit_status(&guard, &app);
         }
@@ -566,6 +577,119 @@ pub async fn register_warp_account(state: State<'_, AppState>) -> Result<WarpCon
     guard.warp_config = Some(warp_cfg.clone());
     state.storage.save_settings(&guard)?;
     Ok(warp_cfg)
+}
+
+#[tauri::command]
+pub async fn test_node_speed(
+    state: State<'_, AppState>,
+    profile_id: String,
+    node_id: String,
+) -> Result<Option<f64>, String> {
+    let (clash_port, http_port, prev_tag) = {
+        let guard = state.core.lock().await;
+        if guard.connection.status != ConnectionStatus::Connected {
+            return Err("Connect first to run speed test through the tunnel.".to_string());
+        }
+        let settings = state.settings.lock().await;
+        let prev = if settings.auto_select {
+            "auto".to_string()
+        } else if let Some(ref aid) = guard.connection.active_node_id {
+            format!("node-{aid}")
+        } else {
+            "auto".to_string()
+        };
+        (guard.clash_api_port, settings.http_port, prev)
+    };
+
+    let target_tag = if node_id == "auto" {
+        "auto".to_string()
+    } else {
+        format!("node-{node_id}")
+    };
+    let _ = switch_active_proxy(clash_port, &target_tag).await;
+    let speed = test_speed_via_http_proxy(http_port, 2_000_000).await;
+    let _ = switch_active_proxy(clash_port, &prev_tag).await;
+
+    if node_id != "auto" {
+        let mut profiles = state.profiles.lock().await;
+        if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+            if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node_id) {
+                n.speed_mbps = speed;
+            }
+            let _ = state.storage.save_profiles(&profiles);
+        }
+    }
+
+    Ok(speed)
+}
+
+#[tauri::command]
+pub async fn test_all_speeds(
+    state: State<'_, AppState>,
+    profile_id: String,
+    node_ids: Vec<String>,
+) -> Result<HashMap<String, Option<f64>>, String> {
+    let (clash_port, http_port, prev_tag) = {
+        let guard = state.core.lock().await;
+        if guard.connection.status != ConnectionStatus::Connected {
+            return Err("Connect first to run speed test through the tunnel.".to_string());
+        }
+        let settings = state.settings.lock().await;
+        let prev = if settings.auto_select {
+            "auto".to_string()
+        } else if let Some(ref aid) = guard.connection.active_node_id {
+            format!("node-{aid}")
+        } else {
+            "auto".to_string()
+        };
+        (guard.clash_api_port, settings.http_port, prev)
+    };
+
+    let mut results = HashMap::new();
+    for nid in node_ids.into_iter().take(10) {
+        let tag = format!("node-{nid}");
+        let _ = switch_active_proxy(clash_port, &tag).await;
+        let speed = test_speed_via_http_proxy(http_port, 1_000_000).await;
+        results.insert(nid, speed);
+    }
+    let _ = switch_active_proxy(clash_port, &prev_tag).await;
+
+    let mut profiles = state.profiles.lock().await;
+    if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+        for n in &mut profile.nodes {
+            if let Some(s) = results.get(&n.id) {
+                n.speed_mbps = *s;
+            }
+        }
+        let _ = state.storage.save_profiles(&profiles);
+    }
+
+    Ok(results)
+}
+
+#[tauri::command]
+pub async fn get_active_auto_node(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let (is_connected, clash_port, active_profile_id) = {
+        let guard = state.core.lock().await;
+        (
+            guard.connection.status == ConnectionStatus::Connected,
+            guard.clash_api_port,
+            guard.connection.active_profile_id.clone(),
+        )
+    };
+    if !is_connected {
+        return Ok(None);
+    }
+    let Some(now_tag) = get_clash_group_now(clash_port, "auto").await else {
+        return Ok(None);
+    };
+    let node_id = now_tag.strip_prefix("node-").unwrap_or(&now_tag);
+    let profiles = state.profiles.lock().await;
+    let name = active_profile_id
+        .and_then(|pid| profiles.iter().find(|p| p.id == pid))
+        .and_then(|p| p.nodes.iter().find(|n| n.id == node_id))
+        .map(|n| n.name.clone());
+    Ok(name)
 }
 
 #[allow(dead_code)]
