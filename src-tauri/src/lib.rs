@@ -40,6 +40,20 @@ fn set_local_boot_enabled(enabled: bool) -> Result<ServiceStatus, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Keep a single client: a second launch hands over to the running one
+        // and brings its window forward instead of opening a new one.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            let start_hidden = argv.iter().any(|arg| arg == "--minimized");
+            if start_hidden {
+                return;
+            }
+            eprintln!("lumina: another instance is already running, showing this window");
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             // Started from the desktop autostart entry: stay in the tray

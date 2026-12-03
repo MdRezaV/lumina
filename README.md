@@ -69,6 +69,8 @@ machines.
   the sidebar, streamed from the daemon over SSE.
 - **System integration** — minimize to the system tray, auto-connect on daemon
   startup, optional start-on-boot via a systemd user unit.
+- **Single instance** — launching Lumina again brings the running window
+  forward instead of opening a second client.
 - **Optional password login** — protect the local control API with a
   username/password; sessions use hashed tokens and the endpoint is protected
   against brute-force attempts.
