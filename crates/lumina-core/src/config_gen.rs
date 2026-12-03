@@ -341,7 +341,8 @@ pub fn generate_singbox_config(
     rules: &[RouteRule],
 ) -> Value {
     let listen_addr = if settings.allow_lan {
-        "0.0.0.0"
+        let host = settings.proxy_listen_host.trim();
+        if host.is_empty() { "0.0.0.0" } else { host }
     } else {
         "127.0.0.1"
     };

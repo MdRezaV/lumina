@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lumina-core",
+    "crates/luminad",
+    "src-tauri",
+]
+
+[profile.dev]
+incremental = false
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0

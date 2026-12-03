@@ -117,6 +117,7 @@ export interface AppSettings {
   httpPort: number;
   clashApiPort: number;
   allowLan: boolean;
+  proxyListenHost: string;
   remoteDns: string;
   directDns: string;
   fakeIp: boolean;
@@ -180,6 +181,22 @@ export interface CoreInfo {
   installed: boolean;
   path?: string | null;
   version?: string | null;
+}
+
+export interface AuthStatus {
+  authRequired: boolean;
+  authenticated: boolean;
+  enabled: boolean;
+  username?: string | null;
+}
+
+export interface ServiceStatus {
+  installed: boolean;
+  active: boolean;
+  enabled: boolean;
+  unitPath?: string | null;
+  binaryPath?: string | null;
+  controlUrl: string;
 }
 
 export interface BootstrapState {

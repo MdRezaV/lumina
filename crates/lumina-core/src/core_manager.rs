@@ -10,13 +10,13 @@ use chrono::Utc;
 use flate2::read::GzDecoder;
 use serde::Deserialize;
 use tar::Archive;
-use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, Mutex};
 
 use crate::models::{
-    AppSettings, ConnectionSnapshot, ConnectionStatus, CoreInfo, LogEntry, LogLevel, TrafficStats,
+    AppSettings, ConnectionSnapshot, ConnectionStatus, CoreInfo, LogEntry, LogLevel, LuminaEvent,
+    TrafficStats,
 };
 use crate::system_proxy::clear_system_proxy;
 
@@ -62,9 +62,11 @@ impl Default for CoreState {
 
 pub type SharedCore = Arc<Mutex<CoreState>>;
 
+pub type EventSender = broadcast::Sender<LuminaEvent>;
+
 pub fn push_log(
     state: &mut CoreState,
-    app: Option<&AppHandle>,
+    events: Option<&EventSender>,
     level: LogLevel,
     source: &str,
     message: impl Into<String>,
@@ -79,13 +81,13 @@ pub fn push_log(
         state.logs.pop_front();
     }
     state.logs.push_back(entry.clone());
-    if let Some(handle) = app {
-        let _ = handle.emit("lumina://log", entry);
+    if let Some(tx) = events {
+        let _ = tx.send(LuminaEvent::Log(entry));
     }
 }
 
-pub fn emit_status(state: &CoreState, app: &AppHandle) {
-    let _ = app.emit("lumina://status", state.connection.clone());
+pub fn emit_status(state: &CoreState, events: &EventSender) {
+    let _ = events.send(LuminaEvent::Status(state.connection.clone()));
 }
 
 fn bin_name() -> &'static str {
@@ -166,14 +168,14 @@ fn target_asset_suffix() -> Result<&'static str, String> {
 pub async fn download_singbox_core(
     app_data_dir: &Path,
     core: &SharedCore,
-    app: &AppHandle,
+    events: &EventSender,
 ) -> Result<CoreInfo, String> {
     let suffix = target_asset_suffix()?;
     {
         let mut guard = core.lock().await;
         push_log(
             &mut guard,
-            Some(app),
+            Some(events),
             LogLevel::Info,
             "core",
             "Fetching latest sing-box release metadata from GitHub...",
@@ -207,7 +209,7 @@ pub async fn download_singbox_core(
         let mut guard = core.lock().await;
         push_log(
             &mut guard,
-            Some(app),
+            Some(events),
             LogLevel::Info,
             "core",
             format!("Downloading {} ({})...", asset.name, release.tag_name),
@@ -273,7 +275,7 @@ pub async fn download_singbox_core(
         let mut guard = core.lock().await;
         push_log(
             &mut guard,
-            Some(app),
+            Some(events),
             LogLevel::Info,
             "core",
             format!("Installed sing-box {} to {}", release.tag_name, target_bin.display()),
@@ -285,7 +287,7 @@ pub async fn download_singbox_core(
 
 pub async fn start_core(
     core: &SharedCore,
-    app: &AppHandle,
+    events: &EventSender,
     app_data_dir: &Path,
     settings: &AppSettings,
     config_json: serde_json::Value,
@@ -293,7 +295,7 @@ pub async fn start_core(
     node_id: Option<String>,
     node_name: Option<String>,
 ) -> Result<(), String> {
-    stop_core(core, app, false).await?;
+    stop_core(core, events, false).await?;
 
     let bin = find_core_binary(app_data_dir, settings).ok_or_else(|| {
         "sing-box core is not installed. Download it from Home or Settings.".to_string()
@@ -316,10 +318,10 @@ pub async fn start_core(
             connected_since: None,
         };
         guard.clash_api_port = settings.clash_api_port;
-        emit_status(&guard, app);
+        emit_status(&guard, events);
         push_log(
             &mut guard,
-            Some(app),
+            Some(events),
             LogLevel::Info,
             "core",
             format!("Starting sing-box using {}", bin.display()),
@@ -338,19 +340,19 @@ pub async fn start_core(
 
     if let Some(stdout) = child.stdout.take() {
         let core_clone = Arc::clone(core);
-        let app_clone = app.clone();
+        let events_clone = events.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let mut guard = core_clone.lock().await;
-                push_log(&mut guard, Some(&app_clone), LogLevel::Info, "sing-box", line);
+                push_log(&mut guard, Some(&events_clone), LogLevel::Info, "sing-box", line);
             }
         });
     }
 
     if let Some(stderr) = child.stderr.take() {
         let core_clone = Arc::clone(core);
-        let app_clone = app.clone();
+        let events_clone = events.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -362,7 +364,7 @@ pub async fn start_core(
                     LogLevel::Info
                 };
                 let mut guard = core_clone.lock().await;
-                push_log(&mut guard, Some(&app_clone), level, "sing-box", line);
+                push_log(&mut guard, Some(&events_clone), level, "sing-box", line);
             }
         });
     }
@@ -391,15 +393,15 @@ pub async fn start_core(
             active_node_name: node_name,
             connected_since: None,
         };
-        emit_status(&guard, app);
-        push_log(&mut guard, Some(app), LogLevel::Error, "core", msg.clone());
+        emit_status(&guard, events);
+        push_log(&mut guard, Some(events), LogLevel::Error, "core", msg.clone());
         return Err(msg);
     }
 
     let now_ts = Utc::now().timestamp();
     let clash_port = settings.clash_api_port;
     let core_for_stats = Arc::clone(core);
-    let app_for_stats = app.clone();
+    let events_for_stats = events.clone();
 
     let stats_task = tokio::spawn(async move {
         let client = reqwest::Client::new();
@@ -430,7 +432,7 @@ pub async fn start_core(
                                     total_down,
                                     uptime_secs: uptime,
                                 };
-                                let _ = app_for_stats.emit("lumina://stats", stats);
+                                let _ = events_for_stats.send(LuminaEvent::Stats(stats));
                             }
                         }
                     }
@@ -462,10 +464,10 @@ pub async fn start_core(
             active_node_name: node_name,
             connected_since: Some(now_ts),
         };
-        emit_status(&guard, app);
+        emit_status(&guard, events);
         push_log(
             &mut guard,
-            Some(app),
+            Some(events),
             LogLevel::Info,
             "core",
             "Connected successfully",
@@ -477,14 +479,14 @@ pub async fn start_core(
 
 pub async fn stop_core(
     core: &SharedCore,
-    app: &AppHandle,
+    events: &EventSender,
     clear_proxy: bool,
 ) -> Result<(), String> {
     let (mut child_opt, stats_opt) = {
         let mut guard = core.lock().await;
         if guard.child.is_some() {
             guard.connection.status = ConnectionStatus::Disconnecting;
-            emit_status(&guard, app);
+            emit_status(&guard, events);
         }
         (guard.child.take(), guard.stats_task.take())
     };
@@ -512,10 +514,10 @@ pub async fn stop_core(
             active_node_name: guard.connection.active_node_name.clone(),
             connected_since: None,
         };
-        emit_status(&guard, app);
-        let _ = app.emit("lumina://stats", TrafficStats::default());
+        emit_status(&guard, events);
+        let _ = events.send(LuminaEvent::Stats(TrafficStats::default()));
         if child_opt.is_some() {
-            push_log(&mut guard, Some(app), LogLevel::Info, "core", "Disconnected");
+            push_log(&mut guard, Some(events), LogLevel::Info, "core", "Disconnected");
         }
     }
 

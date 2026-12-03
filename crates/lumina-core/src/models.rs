@@ -206,6 +206,10 @@ fn default_speed_test_limit() -> u32 {
     10
 }
 
+fn default_listen_host() -> String {
+    "0.0.0.0".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum SpeedTestDirection {
@@ -260,6 +264,8 @@ pub struct AppSettings {
     pub http_port: u16,
     pub clash_api_port: u16,
     pub allow_lan: bool,
+    #[serde(default = "default_listen_host")]
+    pub proxy_listen_host: String,
     pub remote_dns: String,
     pub direct_dns: String,
     pub fake_ip: bool,
@@ -308,6 +314,7 @@ impl Default for AppSettings {
             http_port: 12335,
             clash_api_port: 16756,
             allow_lan: false,
+            proxy_listen_host: "0.0.0.0".to_string(),
             remote_dns: "https://1.1.1.1/dns-query".to_string(),
             direct_dns: "1.1.1.1".to_string(),
             fake_ip: false,
@@ -415,4 +422,33 @@ pub struct BootstrapState {
 #[serde(rename_all = "camelCase")]
 pub struct PersistedState {
     pub active_profile_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", content = "payload", rename_all = "camelCase")]
+pub enum LuminaEvent {
+    Status(ConnectionSnapshot),
+    Stats(TrafficStats),
+    Log(LogEntry),
+    SpeedProgress(SpeedTestProgress),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthStatus {
+    pub auth_required: bool,
+    pub authenticated: bool,
+    pub enabled: bool,
+    pub username: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceStatus {
+    pub installed: bool,
+    pub active: bool,
+    pub enabled: bool,
+    pub unit_path: Option<String>,
+    pub binary_path: Option<String>,
+    pub control_url: String,
 }

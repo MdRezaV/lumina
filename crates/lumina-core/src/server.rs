@@ -1,0 +1,517 @@
+use std::convert::Infallible;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::extract::{ConnectInfo, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures::stream::Stream;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+use tower_http::cors::CorsLayer;
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::models::{AppSettings, LuminaEvent, RouteRule, SpeedTestDirection};
+use crate::runtime::LuminaRuntime;
+
+const COOKIE_NAME: &str = "lumina_session";
+
+#[derive(Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub remember: bool,
+}
+
+#[derive(Deserialize)]
+pub struct SetPasswordRequest {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisableAuthRequest {
+    pub current_password: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CommandRequest {
+    pub cmd: String,
+    #[serde(default)]
+    pub args: Value,
+}
+
+#[derive(Deserialize)]
+pub struct EventsQuery {
+    pub token: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ApiResponse<T: Serialize> {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn ok_json<T: Serialize>(data: T) -> Response {
+    Json(ApiResponse {
+        ok: true,
+        data: Some(data),
+        error: None,
+    })
+    .into_response()
+}
+
+fn err_json(status: StatusCode, msg: impl Into<String>) -> Response {
+    (
+        status,
+        Json(ApiResponse::<Value> {
+            ok: false,
+            data: None,
+            error: Some(msg.into()),
+        }),
+    )
+        .into_response()
+}
+
+fn extract_token(headers: &HeaderMap, query_token: Option<&str>) -> Option<String> {
+    if let Some(auth_val) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        if let Some(bearer) = auth_val.strip_prefix("Bearer ").or_else(|| auth_val.strip_prefix("bearer ")) {
+            let trimmed = bearer.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for part in cookie_hdr.split(';') {
+            let trimmed = part.trim();
+            if let Some(val) = trimmed.strip_prefix(&format!("{COOKIE_NAME}=")) {
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    query_token
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn client_ip(headers: &HeaderMap, addr: SocketAddr) -> IpAddr {
+    if let Some(fwd) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .and_then(|s| s.trim().parse::<IpAddr>().ok())
+    {
+        return fwd;
+    }
+    addr.ip()
+}
+
+fn check_auth(
+    rt: &LuminaRuntime,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+) -> Result<Option<String>, Response> {
+    let token = extract_token(headers, query_token);
+    if !rt.auth.is_enabled() {
+        return Ok(token);
+    }
+    match token.as_deref().and_then(|t| rt.auth.verify_token(t)) {
+        Some(_) => Ok(token),
+        None => Err(err_json(StatusCode::UNAUTHORIZED, "Authentication required.")),
+    }
+}
+
+async fn health() -> Response {
+    ok_json(json!({ "status": "ok" }))
+}
+
+async fn auth_status(
+    State(rt): State<Arc<LuminaRuntime>>,
+    headers: HeaderMap,
+) -> Response {
+    let token = extract_token(&headers, None);
+    ok_json(rt.auth.status(token.as_deref()))
+}
+
+async fn auth_login(
+    State(rt): State<Arc<LuminaRuntime>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> Response {
+    let ip = client_ip(&headers, addr);
+    match rt
+        .auth
+        .login(ip, &req.username, &req.password, req.remember)
+        .await
+    {
+        Ok(res) => {
+            let cookie = format!(
+                "{COOKIE_NAME}={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
+                res.token, res.max_age_secs
+            );
+            let mut resp = ok_json(&res);
+            if let Ok(val) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().insert(header::SET_COOKIE, val);
+            }
+            resp
+        }
+        Err(msg) => {
+            let status = if msg.contains("Locked") || msg.contains("Too many") {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::UNAUTHORIZED
+            };
+            err_json(status, msg)
+        }
+    }
+}
+
+async fn auth_logout(
+    State(rt): State<Arc<LuminaRuntime>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(tok) = extract_token(&headers, None) {
+        let _ = rt.auth.logout(&tok);
+    }
+    let clear_cookie = format!("{COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+    let mut resp = ok_json(json!({ "loggedOut": true }));
+    if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+async fn auth_set_password(
+    State(rt): State<Arc<LuminaRuntime>>,
+    headers: HeaderMap,
+    Json(req): Json<SetPasswordRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&rt, &headers, None) {
+        return resp;
+    }
+    match rt.auth.set_password(&req.username, &req.password) {
+        Ok(()) => ok_json(json!({ "enabled": true })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn auth_change_password(
+    State(rt): State<Arc<LuminaRuntime>>,
+    headers: HeaderMap,
+    Json(req): Json<ChangePasswordRequest>,
+) -> Response {
+    let token = match check_auth(&rt, &headers, None) {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+    match rt
+        .auth
+        .change_password(&req.current_password, &req.new_password, token.as_deref())
+    {
+        Ok(()) => ok_json(json!({ "changed": true })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn auth_disable(
+    State(rt): State<Arc<LuminaRuntime>>,
+    headers: HeaderMap,
+    Json(req): Json<DisableAuthRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&rt, &headers, None) {
+        return resp;
+    }
+    match rt.auth.disable(req.current_password.as_deref()) {
+        Ok(()) => ok_json(json!({ "enabled": false })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+fn str_arg(args: &Value, key: &str) -> Result<String, String> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string)
+        .ok_or_else(|| format!("Missing string argument '{key}'"))
+}
+
+async fn handle_command(
+    State(rt): State<Arc<LuminaRuntime>>,
+    headers: HeaderMap,
+    Json(req): Json<CommandRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&rt, &headers, None) {
+        return resp;
+    }
+
+    let args = &req.args;
+    let res: Result<Value, String> = match req.cmd.as_str() {
+        "get_bootstrap_state" => rt
+            .get_bootstrap_state()
+            .await
+            .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+        "add_profile_from_content" => {
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            match str_arg(args, "content") {
+                Ok(content) => rt
+                    .add_profile_from_content(name, content)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                Err(e) => Err(e),
+            }
+        }
+        "add_profile_from_url" => {
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            match str_arg(args, "url") {
+                Ok(url) => rt
+                    .add_profile_from_url(name, url)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                Err(e) => Err(e),
+            }
+        }
+        "update_profile_subscription" => match str_arg(args, "profileId") {
+            Ok(id) => rt
+                .update_profile_subscription(id)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+            Err(e) => Err(e),
+        },
+        "update_profile_meta" => match (str_arg(args, "profileId"), str_arg(args, "name")) {
+            (Ok(id), Ok(name)) => {
+                let url = args
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string);
+                rt.update_profile_meta(id, name, url)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+            }
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        },
+        "delete_profile" => match str_arg(args, "profileId") {
+            Ok(id) => rt.delete_profile(id).await.map(|_| Value::Null),
+            Err(e) => Err(e),
+        },
+        "set_active_profile" => match str_arg(args, "profileId") {
+            Ok(id) => rt.set_active_profile(id).await.map(|_| Value::Null),
+            Err(e) => Err(e),
+        },
+        "select_proxy_node" => match (str_arg(args, "profileId"), str_arg(args, "nodeId")) {
+            (Ok(pid), Ok(nid)) => rt.select_proxy_node(pid, nid).await.map(|_| Value::Null),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        },
+        "test_node_latency" => match (str_arg(args, "profileId"), str_arg(args, "nodeId")) {
+            (Ok(pid), Ok(nid)) => rt
+                .test_node_latency(pid, nid)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        },
+        "test_all_latencies" => match str_arg(args, "profileId") {
+            Ok(pid) => rt
+                .test_all_latencies(pid)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+            Err(e) => Err(e),
+        },
+        "test_node_speed" => match (str_arg(args, "profileId"), str_arg(args, "nodeId")) {
+            (Ok(pid), Ok(nid)) => rt
+                .test_node_speed(pid, nid)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        },
+        "start_speed_test" => {
+            let pid = str_arg(args, "profileId");
+            let node_ids: Result<Vec<String>, String> = serde_json::from_value(
+                args.get("nodeIds").cloned().unwrap_or(Value::Array(vec![])),
+            )
+            .map_err(|e| e.to_string());
+            let dir: Result<SpeedTestDirection, String> = serde_json::from_value(
+                args.get("direction")
+                    .cloned()
+                    .unwrap_or(json!("download")),
+            )
+            .map_err(|e| e.to_string());
+            let size_mb = args.get("sizeMb").and_then(|v| v.as_u64()).unwrap_or(5) as u32;
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as u32;
+            match (pid, node_ids, dir) {
+                (Ok(p), Ok(n), Ok(d)) => rt
+                    .start_speed_test(p, n, d, size_mb, limit)
+                    .await
+                    .map(|_| Value::Null),
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
+            }
+        }
+        "cancel_speed_test" => {
+            rt.cancel_speed_test();
+            Ok(Value::Null)
+        }
+        "get_active_auto_node" => rt
+            .get_active_auto_node()
+            .await
+            .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+        "connect" => rt.connect().await.map(|_| Value::Null),
+        "disconnect" => rt.disconnect().await.map(|_| Value::Null),
+        "save_settings" => {
+            let parsed: Result<AppSettings, String> = serde_json::from_value(
+                args.get("settings").cloned().unwrap_or(Value::Null),
+            )
+            .map_err(|e| e.to_string());
+            match parsed {
+                Ok(s) => rt
+                    .save_settings(s)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                Err(e) => Err(e),
+            }
+        }
+        "save_route_rules" => {
+            let parsed: Result<Vec<RouteRule>, String> = serde_json::from_value(
+                args.get("rules").cloned().unwrap_or(Value::Array(vec![])),
+            )
+            .map_err(|e| e.to_string());
+            match parsed {
+                Ok(r) => rt
+                    .save_route_rules(r)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                Err(e) => Err(e),
+            }
+        }
+        "clear_logs" => rt.clear_logs().await.map(|_| Value::Null),
+        "get_core_info" => serde_json::to_value(rt.get_core_info().await).map_err(|e| e.to_string()),
+        "download_core" => rt
+            .download_core()
+            .await
+            .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+        "export_active_singbox_config" => rt
+            .export_active_singbox_config()
+            .await
+            .map(Value::String),
+        "register_warp_account" => rt
+            .register_warp_account()
+            .await
+            .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+        "get_service_status" => {
+            serde_json::to_value(rt.get_service_status()).map_err(|e| e.to_string())
+        }
+        "set_start_on_boot" => {
+            let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            rt.set_start_on_boot(enabled)
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+        }
+        other => Err(format!("Unknown command: {other}")),
+    };
+
+    match res {
+        Ok(data) => ok_json(data),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn sse_events(
+    State(rt): State<Arc<LuminaRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<EventsQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Response> {
+    check_auth(&rt, &headers, query.token.as_deref())?;
+    let rx = rt.events.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
+        Ok(ev) => {
+            let name = match &ev {
+                LuminaEvent::Status(_) => "status",
+                LuminaEvent::Stats(_) => "stats",
+                LuminaEvent::Log(_) => "log",
+                LuminaEvent::SpeedProgress(_) => "speed-progress",
+            };
+            let json = serde_json::to_string(&ev).unwrap_or_default();
+            Some(Ok(Event::default().event(name).data(json)))
+        }
+        Err(_) => None,
+    });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+pub fn build_router(rt: Arc<LuminaRuntime>, web_dir: Option<PathBuf>) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin([
+            HeaderValue::from_static("http://localhost:1420"),
+            HeaderValue::from_static("http://127.0.0.1:1420"),
+            HeaderValue::from_static("tauri://localhost"),
+            HeaderValue::from_static("https://tauri.localhost"),
+        ])
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
+        .allow_credentials(true);
+
+    let mut router = Router::new()
+        .route("/api/health", get(health))
+        .route("/api/auth/status", get(auth_status))
+        .route("/api/auth/login", post(auth_login))
+        .route("/api/auth/logout", post(auth_logout))
+        .route("/api/auth/set-password", post(auth_set_password))
+        .route("/api/auth/change-password", post(auth_change_password))
+        .route("/api/auth/disable", post(auth_disable))
+        .route("/api/command", post(handle_command))
+        .route("/api/events", get(sse_events))
+        .layer(cors)
+        .with_state(rt);
+
+    if let Some(dir) = web_dir {
+        if dir.is_dir() {
+            let index = dir.join("index.html");
+            let serve = ServeDir::new(dir).not_found_service(ServeFile::new(index));
+            router = router.fallback_service(serve);
+        }
+    }
+
+    router
+}
+
+pub async fn serve_http(
+    rt: Arc<LuminaRuntime>,
+    bind: IpAddr,
+    port: u16,
+    web_dir: Option<PathBuf>,
+) -> Result<(), String> {
+    let addr = SocketAddr::new(bind, port);
+    let router = build_router(rt, web_dir);
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("Failed to bind {addr}: {e}"))?;
+    eprintln!("luminad listening on http://{addr}");
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .map_err(|e| format!("HTTP server error: {e}"))
+}
+
+pub fn default_bind_addr() -> IpAddr {
+    IpAddr::V4(Ipv4Addr::LOCALHOST)
+}

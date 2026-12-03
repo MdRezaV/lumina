@@ -1,0 +1,836 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use tokio::sync::{broadcast, Mutex};
+use uuid::Uuid;
+
+use crate::auth::AuthManager;
+use crate::config_gen::{generate_singbox_config, node_tag};
+use crate::core_manager::{
+    download_singbox_core, emit_status, find_core_binary, get_core_info as query_core_info,
+    push_log, start_core, stop_core, switch_active_proxy, CoreState, EventSender, SharedCore,
+};
+use crate::latency::{
+    get_clash_group_now, test_all_nodes, test_speed_via_http_proxy, test_upload_via_http_proxy,
+};
+use crate::models::{
+    AppSettings, BootstrapState, ConnectionStatus, CoreInfo, LogLevel, LuminaEvent,
+    PersistedState, Profile, ProxyMode, ProxyNode, RouteRule, ServiceStatus, SpeedTestDirection,
+    SpeedTestProgress, SubscriptionInfo, WarpConfig,
+};
+use crate::parser::{
+    decode_profile_title, detect_country_code, parse_content, parse_subscription_userinfo,
+};
+use crate::service;
+use crate::storage::Storage;
+use crate::system_proxy::{apply_system_proxy, clear_system_proxy};
+use crate::warp::register_warp;
+
+pub struct LuminaRuntime {
+    pub storage: Arc<Storage>,
+    pub core: SharedCore,
+    pub profiles: Arc<Mutex<Vec<Profile>>>,
+    pub active_profile_id: Arc<Mutex<Option<String>>>,
+    pub settings: Arc<Mutex<AppSettings>>,
+    pub rules: Arc<Mutex<Vec<RouteRule>>>,
+    pub auth: Arc<AuthManager>,
+    pub events: EventSender,
+    pub speed_test_cancel: Arc<AtomicBool>,
+    pub speed_test_running: Arc<AtomicBool>,
+}
+
+impl LuminaRuntime {
+    pub fn init(data_dir: PathBuf) -> Result<Self, String> {
+        let storage = Arc::new(Storage::new(data_dir.clone())?);
+        let auth = Arc::new(AuthManager::new(data_dir)?);
+
+        let mut profiles = storage.load_profiles();
+        for p in &mut profiles {
+            for n in &mut p.nodes {
+                if n.country_code.is_none() {
+                    n.country_code = detect_country_code(&n.name);
+                }
+            }
+        }
+        let mut persisted_state = storage.load_state();
+        if persisted_state.active_profile_id.is_none() {
+            persisted_state.active_profile_id = profiles.first().map(|p| p.id.clone());
+        }
+        let settings = storage.load_settings();
+        let rules = storage.load_rules();
+        let (events, _) = broadcast::channel(256);
+
+        Ok(Self {
+            storage,
+            core: Arc::new(Mutex::new(CoreState::default())),
+            profiles: Arc::new(Mutex::new(profiles)),
+            active_profile_id: Arc::new(Mutex::new(persisted_state.active_profile_id)),
+            settings: Arc::new(Mutex::new(settings)),
+            rules: Arc::new(Mutex::new(rules)),
+            auth,
+            events,
+            speed_test_cancel: Arc::new(AtomicBool::new(false)),
+            speed_test_running: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub fn app_data_dir(&self) -> PathBuf {
+        self.storage.base_dir().to_path_buf()
+    }
+
+    pub async fn get_bootstrap_state(&self) -> Result<BootstrapState, String> {
+        let profiles = self.profiles.lock().await.clone();
+        let active_profile_id = self.active_profile_id.lock().await.clone();
+        let settings = self.settings.lock().await.clone();
+        let rules = self.rules.lock().await.clone();
+        let core_guard = self.core.lock().await;
+        let connection = core_guard.connection.clone();
+        let logs = core_guard.logs.iter().cloned().collect();
+        drop(core_guard);
+        let core_info = query_core_info(&self.app_data_dir(), &settings);
+
+        Ok(BootstrapState {
+            profiles,
+            active_profile_id,
+            settings,
+            rules,
+            connection,
+            core_info,
+            logs,
+        })
+    }
+
+    pub async fn add_profile_from_content(
+        &self,
+        name: String,
+        content: String,
+    ) -> Result<Profile, String> {
+        let nodes = parse_content(&content);
+        if nodes.is_empty() {
+            return Err("No valid proxy nodes found in the provided content.".to_string());
+        }
+        let first_node_id = nodes.first().map(|n| n.id.clone());
+        let profile = Profile {
+            id: Uuid::new_v4().to_string(),
+            name: if name.trim().is_empty() {
+                format!("Profile {}", Utc::now().format("%m-%d %H:%M"))
+            } else {
+                name.trim().to_string()
+            },
+            url: None,
+            nodes,
+            active_node_id: first_node_id,
+            subscription_info: None,
+            last_updated: Utc::now().to_rfc3339(),
+            auto_update_hours: 0,
+        };
+
+        let mut profiles = self.profiles.lock().await;
+        profiles.push(profile.clone());
+        self.storage.save_profiles(&profiles)?;
+
+        let mut active_id = self.active_profile_id.lock().await;
+        if active_id.is_none() {
+            *active_id = Some(profile.id.clone());
+            self.storage.save_state(&PersistedState {
+                active_profile_id: active_id.clone(),
+            })?;
+        }
+        Ok(profile)
+    }
+
+    async fn fetch_subscription(
+        url: &str,
+    ) -> Result<(Vec<ProxyNode>, Option<SubscriptionInfo>, Option<String>, u32), String> {
+        let client = reqwest::Client::builder()
+            .user_agent("HiddifyNext/2.0.5 (Lumina)")
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+
+        let resp = client
+            .get(url.trim())
+            .send()
+            .await
+            .map_err(|e| format!("Failed to fetch subscription URL: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Subscription server returned error: {e}"))?;
+
+        let sub_info = resp
+            .headers()
+            .get("subscription-userinfo")
+            .and_then(|v| v.to_str().ok())
+            .map(parse_subscription_userinfo);
+
+        let remote_title = resp
+            .headers()
+            .get("profile-title")
+            .and_then(|v| v.to_str().ok())
+            .map(decode_profile_title)
+            .filter(|s| !s.is_empty());
+
+        let update_interval = resp
+            .headers()
+            .get("profile-update-interval")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(12);
+
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("Failed to read subscription body: {e}"))?;
+
+        let nodes = parse_content(&body);
+        if nodes.is_empty() {
+            return Err("Subscription returned no supported proxy nodes.".to_string());
+        }
+
+        Ok((nodes, sub_info, remote_title, update_interval))
+    }
+
+    pub async fn add_profile_from_url(&self, name: String, url: String) -> Result<Profile, String> {
+        let trimmed_url = url.trim().to_string();
+        if !(trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://")) {
+            return Err("Subscription URL must start with http:// or https://".to_string());
+        }
+
+        let (nodes, sub_info, remote_title, update_interval) =
+            Self::fetch_subscription(&trimmed_url).await?;
+        let first_node_id = nodes.first().map(|n| n.id.clone());
+        let resolved_name = if !name.trim().is_empty() {
+            name.trim().to_string()
+        } else if let Some(title) = remote_title {
+            title
+        } else {
+            url::Url::parse(&trimmed_url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_string()))
+                .unwrap_or_else(|| "Subscription".to_string())
+        };
+
+        let profile = Profile {
+            id: Uuid::new_v4().to_string(),
+            name: resolved_name,
+            url: Some(trimmed_url),
+            nodes,
+            active_node_id: first_node_id,
+            subscription_info: sub_info,
+            last_updated: Utc::now().to_rfc3339(),
+            auto_update_hours: update_interval,
+        };
+
+        let mut profiles = self.profiles.lock().await;
+        profiles.push(profile.clone());
+        self.storage.save_profiles(&profiles)?;
+
+        let mut active_id = self.active_profile_id.lock().await;
+        if active_id.is_none() {
+            *active_id = Some(profile.id.clone());
+            self.storage.save_state(&PersistedState {
+                active_profile_id: active_id.clone(),
+            })?;
+        }
+        Ok(profile)
+    }
+
+    pub async fn update_profile_subscription(&self, profile_id: String) -> Result<Profile, String> {
+        let sub_url = {
+            let profiles = self.profiles.lock().await;
+            profiles
+                .iter()
+                .find(|p| p.id == profile_id)
+                .and_then(|p| p.url.clone())
+                .ok_or_else(|| "Profile has no subscription URL to update.".to_string())?
+        };
+
+        let (nodes, sub_info, _, update_interval) = Self::fetch_subscription(&sub_url).await?;
+
+        let mut profiles = self.profiles.lock().await;
+        let profile = profiles
+            .iter_mut()
+            .find(|p| p.id == profile_id)
+            .ok_or_else(|| "Profile not found".to_string())?;
+
+        let prev_active_name = profile
+            .active_node_id
+            .as_ref()
+            .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
+            .map(|n| n.name.clone());
+
+        profile.nodes = nodes;
+        profile.auto_update_hours = update_interval;
+        profile.active_node_id = prev_active_name
+            .and_then(|name| profile.nodes.iter().find(|n| n.name == name))
+            .or_else(|| profile.nodes.first())
+            .map(|n| n.id.clone());
+        if sub_info.is_some() {
+            profile.subscription_info = sub_info;
+        }
+        profile.last_updated = Utc::now().to_rfc3339();
+        let updated = profile.clone();
+        self.storage.save_profiles(&profiles)?;
+        Ok(updated)
+    }
+
+    pub async fn update_profile_meta(
+        &self,
+        profile_id: String,
+        name: String,
+        url: Option<String>,
+    ) -> Result<Profile, String> {
+        let mut profiles = self.profiles.lock().await;
+        let profile = profiles
+            .iter_mut()
+            .find(|p| p.id == profile_id)
+            .ok_or_else(|| "Profile not found".to_string())?;
+
+        if !name.trim().is_empty() {
+            profile.name = name.trim().to_string();
+        }
+        profile.url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        let updated = profile.clone();
+        self.storage.save_profiles(&profiles)?;
+        Ok(updated)
+    }
+
+    pub async fn delete_profile(&self, profile_id: String) -> Result<(), String> {
+        let mut profiles = self.profiles.lock().await;
+        profiles.retain(|p| p.id != profile_id);
+        self.storage.save_profiles(&profiles)?;
+
+        let mut active_id = self.active_profile_id.lock().await;
+        if active_id.as_deref() == Some(&profile_id) {
+            *active_id = profiles.first().map(|p| p.id.clone());
+            self.storage.save_state(&PersistedState {
+                active_profile_id: active_id.clone(),
+            })?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_active_profile(&self, profile_id: String) -> Result<(), String> {
+        let profiles = self.profiles.lock().await;
+        if !profiles.iter().any(|p| p.id == profile_id) {
+            return Err("Profile not found".to_string());
+        }
+        drop(profiles);
+
+        let mut active_id = self.active_profile_id.lock().await;
+        *active_id = Some(profile_id);
+        self.storage.save_state(&PersistedState {
+            active_profile_id: active_id.clone(),
+        })?;
+        Ok(())
+    }
+
+    pub async fn select_proxy_node(
+        &self,
+        profile_id: String,
+        node_id: String,
+    ) -> Result<(), String> {
+        let is_auto = node_id == "auto";
+        let (selected_tag, selected_name) = if is_auto {
+            let mut settings = self.settings.lock().await;
+            settings.auto_select = true;
+            self.storage.save_settings(&settings)?;
+            ("auto".to_string(), "Auto (Best)".to_string())
+        } else {
+            {
+                let mut settings = self.settings.lock().await;
+                settings.auto_select = false;
+                self.storage.save_settings(&settings)?;
+            }
+            let mut profiles = self.profiles.lock().await;
+            let profile = profiles
+                .iter_mut()
+                .find(|p| p.id == profile_id)
+                .ok_or_else(|| "Profile not found".to_string())?;
+            let node = profile
+                .nodes
+                .iter()
+                .find(|n| n.id == node_id)
+                .ok_or_else(|| "Node not found".to_string())?;
+            let tag = node_tag(node);
+            let name = node.name.clone();
+            profile.active_node_id = Some(node_id.clone());
+            self.storage.save_profiles(&profiles)?;
+            (tag, name)
+        };
+
+        let (is_connected, clash_port) = {
+            let mut guard = self.core.lock().await;
+            let connected = guard.connection.status == ConnectionStatus::Connected;
+            if connected && guard.connection.active_profile_id.as_deref() == Some(&profile_id) {
+                guard.connection.active_node_id = if is_auto { None } else { Some(node_id) };
+                guard.connection.active_node_name = Some(selected_name);
+                emit_status(&guard, &self.events);
+            }
+            (connected, guard.clash_api_port)
+        };
+
+        if is_connected {
+            let _ = switch_active_proxy(clash_port, &selected_tag).await;
+        }
+        Ok(())
+    }
+
+    pub async fn test_node_latency(
+        &self,
+        profile_id: String,
+        node_id: String,
+    ) -> Result<Option<u32>, String> {
+        let (node, clash_port) = {
+            let profiles = self.profiles.lock().await;
+            let profile = profiles
+                .iter()
+                .find(|p| p.id == profile_id)
+                .ok_or_else(|| "Profile not found".to_string())?;
+            let node = profile
+                .nodes
+                .iter()
+                .find(|n| n.id == node_id)
+                .cloned()
+                .ok_or_else(|| "Node not found".to_string())?;
+            let guard = self.core.lock().await;
+            let port = if guard.connection.status == ConnectionStatus::Connected {
+                Some(guard.clash_api_port)
+            } else {
+                None
+            };
+            (node, port)
+        };
+
+        let result = test_all_nodes(&[node], clash_port, 3500).await;
+        let latency = result.get(&node_id).copied().flatten();
+
+        let mut profiles = self.profiles.lock().await;
+        if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+            if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node_id) {
+                n.latency_ms = latency;
+            }
+            let _ = self.storage.save_profiles(&profiles);
+        }
+        Ok(latency)
+    }
+
+    pub async fn test_all_latencies(
+        &self,
+        profile_id: String,
+    ) -> Result<HashMap<String, Option<u32>>, String> {
+        let (nodes, clash_port) = {
+            let profiles = self.profiles.lock().await;
+            let profile = profiles
+                .iter()
+                .find(|p| p.id == profile_id)
+                .ok_or_else(|| "Profile not found".to_string())?;
+            let guard = self.core.lock().await;
+            let port = if guard.connection.status == ConnectionStatus::Connected {
+                Some(guard.clash_api_port)
+            } else {
+                None
+            };
+            (profile.nodes.clone(), port)
+        };
+
+        let results = test_all_nodes(&nodes, clash_port, 3500).await;
+
+        let mut profiles = self.profiles.lock().await;
+        if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+            for n in &mut profile.nodes {
+                if let Some(lat) = results.get(&n.id) {
+                    n.latency_ms = *lat;
+                }
+            }
+            let _ = self.storage.save_profiles(&profiles);
+        }
+        Ok(results)
+    }
+
+    pub async fn test_node_speed(
+        &self,
+        profile_id: String,
+        node_id: String,
+    ) -> Result<(Option<f64>, Option<f64>), String> {
+        let (clash_port, http_port, prev_tag, direction, size_bytes) = {
+            let guard = self.core.lock().await;
+            if guard.connection.status != ConnectionStatus::Connected {
+                return Err("Connect first to run speed test through the tunnel.".to_string());
+            }
+            let settings = self.settings.lock().await;
+            let prev = if settings.auto_select {
+                "auto".to_string()
+            } else if let Some(ref aid) = guard.connection.active_node_id {
+                format!("node-{aid}")
+            } else {
+                "auto".to_string()
+            };
+            let bytes = (settings.speed_test_size_mb.clamp(1, 50) as usize) * 1_000_000;
+            (
+                guard.clash_api_port,
+                settings.http_port,
+                prev,
+                settings.speed_test_direction.clone(),
+                bytes,
+            )
+        };
+
+        let target_tag = if node_id == "auto" {
+            "auto".to_string()
+        } else {
+            format!("node-{node_id}")
+        };
+        let _ = switch_active_proxy(clash_port, &target_tag).await;
+
+        let down = if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
+            test_speed_via_http_proxy(http_port, size_bytes).await
+        } else {
+            None
+        };
+        let up = if matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both) {
+            test_upload_via_http_proxy(http_port, size_bytes).await
+        } else {
+            None
+        };
+
+        let _ = switch_active_proxy(clash_port, &prev_tag).await;
+
+        if node_id != "auto" {
+            let mut profiles = self.profiles.lock().await;
+            if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+                if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node_id) {
+                    if down.is_some() {
+                        n.speed_mbps = down;
+                    }
+                    if up.is_some() {
+                        n.upload_mbps = up;
+                    }
+                }
+                let _ = self.storage.save_profiles(&profiles);
+            }
+        }
+        Ok((down, up))
+    }
+
+    pub async fn start_speed_test(
+        &self,
+        profile_id: String,
+        node_ids: Vec<String>,
+        direction: SpeedTestDirection,
+        size_mb: u32,
+        limit: u32,
+    ) -> Result<(), String> {
+        if self.speed_test_running.load(Ordering::SeqCst) {
+            return Err("A speed test is already running.".to_string());
+        }
+
+        let (clash_port, http_port, prev_tag) = {
+            let guard = self.core.lock().await;
+            if guard.connection.status != ConnectionStatus::Connected {
+                return Err("Connect first to run speed test through the tunnel.".to_string());
+            }
+            let mut settings = self.settings.lock().await;
+            settings.speed_test_direction = direction.clone();
+            settings.speed_test_size_mb = size_mb.clamp(1, 50);
+            settings.speed_test_limit = limit;
+            self.storage.save_settings(&settings)?;
+
+            let prev = if settings.auto_select {
+                "auto".to_string()
+            } else if let Some(ref aid) = guard.connection.active_node_id {
+                format!("node-{aid}")
+            } else {
+                "auto".to_string()
+            };
+            (guard.clash_api_port, settings.http_port, prev)
+        };
+
+        let targets: Vec<String> = if limit > 0 {
+            node_ids.into_iter().take(limit as usize).collect()
+        } else {
+            node_ids
+        };
+        let total = targets.len();
+        if total == 0 {
+            return Err("No servers selected for speed test.".to_string());
+        }
+
+        self.speed_test_cancel.store(false, Ordering::SeqCst);
+        self.speed_test_running.store(true, Ordering::SeqCst);
+
+        let cancel_flag = Arc::clone(&self.speed_test_cancel);
+        let running_flag = Arc::clone(&self.speed_test_running);
+        let profiles_arc = Arc::clone(&self.profiles);
+        let storage_arc = Arc::clone(&self.storage);
+        let core_arc = Arc::clone(&self.core);
+        let events_tx = self.events.clone();
+        let size_bytes = (size_mb.clamp(1, 50) as usize) * 1_000_000;
+
+        tokio::spawn(async move {
+            let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
+                running: true,
+                profile_id: profile_id.clone(),
+                completed: 0,
+                total,
+                current_node_id: targets.first().cloned(),
+                last_node_id: None,
+                download_mbps: None,
+                upload_mbps: None,
+            }));
+
+            let mut completed = 0usize;
+            for (idx, nid) in targets.iter().enumerate() {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                let still_connected = {
+                    let g = core_arc.lock().await;
+                    g.connection.status == ConnectionStatus::Connected
+                };
+                if !still_connected {
+                    break;
+                }
+
+                let tag = format!("node-{nid}");
+                let _ = switch_active_proxy(clash_port, &tag).await;
+
+                let down = if matches!(
+                    direction,
+                    SpeedTestDirection::Download | SpeedTestDirection::Both
+                ) {
+                    test_speed_via_http_proxy(http_port, size_bytes).await
+                } else {
+                    None
+                };
+
+                let up = if !cancel_flag.load(Ordering::SeqCst)
+                    && matches!(
+                        direction,
+                        SpeedTestDirection::Upload | SpeedTestDirection::Both
+                    ) {
+                    test_upload_via_http_proxy(http_port, size_bytes).await
+                } else {
+                    None
+                };
+
+                {
+                    let mut profiles = profiles_arc.lock().await;
+                    if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+                        if let Some(n) = profile.nodes.iter_mut().find(|n| &n.id == nid) {
+                            if down.is_some() {
+                                n.speed_mbps = down;
+                            }
+                            if up.is_some() {
+                                n.upload_mbps = up;
+                            }
+                        }
+                        let _ = storage_arc.save_profiles(&profiles);
+                    }
+                }
+
+                completed += 1;
+                let next_node = targets.get(idx + 1).cloned();
+                let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
+                    running: true,
+                    profile_id: profile_id.clone(),
+                    completed,
+                    total,
+                    current_node_id: next_node,
+                    last_node_id: Some(nid.clone()),
+                    download_mbps: down,
+                    upload_mbps: up,
+                }));
+            }
+
+            let _ = switch_active_proxy(clash_port, &prev_tag).await;
+            running_flag.store(false, Ordering::SeqCst);
+            let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
+                running: false,
+                profile_id,
+                completed,
+                total,
+                current_node_id: None,
+                last_node_id: None,
+                download_mbps: None,
+                upload_mbps: None,
+            }));
+        });
+
+        Ok(())
+    }
+
+    pub fn cancel_speed_test(&self) {
+        self.speed_test_cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub async fn get_active_auto_node(&self) -> Result<Option<String>, String> {
+        let (is_connected, clash_port, active_profile_id) = {
+            let guard = self.core.lock().await;
+            (
+                guard.connection.status == ConnectionStatus::Connected,
+                guard.clash_api_port,
+                guard.connection.active_profile_id.clone(),
+            )
+        };
+        if !is_connected {
+            return Ok(None);
+        }
+        let Some(now_tag) = get_clash_group_now(clash_port, "auto").await else {
+            return Ok(None);
+        };
+        let node_id = now_tag.strip_prefix("node-").unwrap_or(&now_tag);
+        let profiles = self.profiles.lock().await;
+        let name = active_profile_id
+            .and_then(|pid| profiles.iter().find(|p| p.id == pid))
+            .and_then(|p| p.nodes.iter().find(|n| n.id == node_id))
+            .map(|n| n.name.clone());
+        Ok(name)
+    }
+
+    pub async fn connect(&self) -> Result<(), String> {
+        let active_id = self
+            .active_profile_id
+            .lock()
+            .await
+            .clone()
+            .ok_or_else(|| "No active profile selected. Add or select a profile first.".to_string())?;
+
+        let (profile, all_profiles) = {
+            let profiles = self.profiles.lock().await;
+            let p = profiles
+                .iter()
+                .find(|p| p.id == active_id)
+                .cloned()
+                .ok_or_else(|| "Active profile not found.".to_string())?;
+            (p, profiles.clone())
+        };
+
+        if profile.nodes.is_empty() {
+            return Err("Active profile has no proxy nodes.".to_string());
+        }
+
+        let active_node = profile
+            .active_node_id
+            .as_ref()
+            .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
+            .or_else(|| profile.nodes.first());
+
+        let node_id = active_node.map(|n| n.id.clone());
+        let node_name = active_node.map(|n| n.name.clone());
+
+        let settings = self.settings.lock().await.clone();
+        let rules = self.rules.lock().await.clone();
+        let config = generate_singbox_config(&profile, &all_profiles, &settings, &rules);
+
+        start_core(
+            &self.core,
+            &self.events,
+            &self.app_data_dir(),
+            &settings,
+            config,
+            profile.id,
+            node_id,
+            node_name,
+        )
+        .await?;
+
+        if settings.proxy_mode == ProxyMode::SystemProxy {
+            if let Err(err) =
+                apply_system_proxy("127.0.0.1", settings.http_port, settings.mixed_port)
+            {
+                let mut guard = self.core.lock().await;
+                push_log(
+                    &mut guard,
+                    Some(&self.events),
+                    LogLevel::Warn,
+                    "system-proxy",
+                    format!("Could not set OS system proxy automatically: {err}"),
+                );
+            }
+        } else {
+            let _ = clear_system_proxy();
+        }
+
+        Ok(())
+    }
+
+    pub async fn disconnect(&self) -> Result<(), String> {
+        stop_core(&self.core, &self.events, true).await
+    }
+
+    pub async fn save_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {
+        self.storage.save_settings(&settings)?;
+        let mut guard = self.settings.lock().await;
+        *guard = settings.clone();
+        Ok(settings)
+    }
+
+    pub async fn save_route_rules(&self, rules: Vec<RouteRule>) -> Result<Vec<RouteRule>, String> {
+        self.storage.save_rules(&rules)?;
+        let mut guard = self.rules.lock().await;
+        *guard = rules.clone();
+        Ok(rules)
+    }
+
+    pub async fn clear_logs(&self) -> Result<(), String> {
+        let mut guard = self.core.lock().await;
+        guard.logs.clear();
+        Ok(())
+    }
+
+    pub async fn get_core_info(&self) -> CoreInfo {
+        let settings = self.settings.lock().await.clone();
+        query_core_info(&self.app_data_dir(), &settings)
+    }
+
+    pub async fn download_core(&self) -> Result<CoreInfo, String> {
+        download_singbox_core(&self.app_data_dir(), &self.core, &self.events).await
+    }
+
+    pub async fn export_active_singbox_config(&self) -> Result<String, String> {
+        let active_id = self
+            .active_profile_id
+            .lock()
+            .await
+            .clone()
+            .ok_or_else(|| "No active profile selected.".to_string())?;
+        let profiles = self.profiles.lock().await;
+        let profile = profiles
+            .iter()
+            .find(|p| p.id == active_id)
+            .ok_or_else(|| "Active profile not found.".to_string())?;
+        let settings = self.settings.lock().await.clone();
+        let rules = self.rules.lock().await.clone();
+        let cfg = generate_singbox_config(profile, &profiles, &settings, &rules);
+        serde_json::to_string_pretty(&cfg).map_err(|e| format!("Serialization failed: {e}"))
+    }
+
+    pub async fn register_warp_account(&self) -> Result<WarpConfig, String> {
+        let settings_snapshot = self.settings.lock().await.clone();
+        let bin = find_core_binary(&self.app_data_dir(), &settings_snapshot).ok_or_else(|| {
+            "sing-box core is not installed. Download it first to generate WARP keys.".to_string()
+        })?;
+        let warp_cfg = register_warp(&bin).await?;
+        let mut guard = self.settings.lock().await;
+        guard.warp_config = Some(warp_cfg.clone());
+        self.storage.save_settings(&guard)?;
+        Ok(warp_cfg)
+    }
+
+    pub fn get_service_status(&self) -> ServiceStatus {
+        service::service_status()
+    }
+
+    pub fn set_start_on_boot(&self, enabled: bool) -> Result<ServiceStatus, String> {
+        if enabled {
+            service::enable_on_boot()?;
+        } else {
+            service::disable_on_boot()?;
+        }
+        Ok(service::service_status())
+    }
+}

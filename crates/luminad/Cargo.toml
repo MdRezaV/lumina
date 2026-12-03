@@ -1,0 +1,8 @@
+[package]
+name = "luminad"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+lumina-core = { path = "../lumina-core" }
+tokio = { version = "1", features = ["full"] }

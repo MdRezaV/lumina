@@ -8,13 +8,19 @@ import React, {
 } from "react";
 import {
   api,
+  authApi,
+  getServerUrl,
+  localService,
   onLogEvent,
   onSpeedProgressEvent,
   onStatsEvent,
   onStatusEvent,
+  onUnauthorized,
+  setServerUrl as persistServerUrl,
 } from "../lib/tauri";
 import type {
   AppSettings,
+  AuthStatus,
   ConnectionSnapshot,
   CoreInfo,
   LogEntry,
@@ -22,6 +28,7 @@ import type {
   Profile,
   ProxyNode,
   RouteRule,
+  ServiceStatus,
   SpeedTestDirection,
   SpeedTestProgress,
   ThemeMode,
@@ -36,6 +43,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   httpPort: 12335,
   clashApiPort: 16756,
   allowLan: false,
+  proxyListenHost: "0.0.0.0",
   remoteDns: "https://1.1.1.1/dns-query",
   directDns: "1.1.1.1",
   fakeIp: false,
@@ -117,6 +125,22 @@ interface LuminaContextValue {
   registerWarpAccount: () => Promise<WarpConfig>;
   addModalOpen: boolean;
   setAddModalOpen: (open: boolean) => void;
+  serverUrl: string;
+  serviceReachable: boolean;
+  authStatus: AuthStatus | null;
+  serviceStatus: ServiceStatus | null;
+  updateServerUrl: (url: string) => Promise<void>;
+  checkConnectionAndAuth: () => Promise<void>;
+  login: (username: string, password: string, remember: boolean) => Promise<void>;
+  logout: () => Promise<void>;
+  setAuthPassword: (username: string, password: string) => Promise<void>;
+  changeAuthPassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  disableAuth: (currentPassword: string) => Promise<void>;
+  refreshServiceStatus: () => Promise<void>;
+  toggleStartOnBoot: (enabled: boolean) => Promise<void>;
+  startLocalService: () => Promise<void>;
+  stopLocalService: () => Promise<void>;
+  restartLocalService: () => Promise<void>;
 }
 
 const LuminaContext = createContext<LuminaContextValue | null>(null);
@@ -158,6 +182,10 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const [speedTestProgress, setSpeedTestProgress] =
     useState<SpeedTestProgress | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [serverUrl, setServerUrlState] = useState<string>(() => getServerUrl());
+  const [serviceReachable, setServiceReachable] = useState(true);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null);
   const [toast, setToast] = useState<{
     message: string;
     kind: "info" | "error" | "success";
@@ -175,6 +203,20 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const refreshServiceStatus = useCallback(async () => {
+    try {
+      const local = await localService.getStatus();
+      if (local) {
+        setServiceStatus(local);
+        return;
+      }
+      const remote = await api.getServiceStatus();
+      setServiceStatus(remote);
+    } catch {
+      // ignore if unreachable or unauthenticated
+    }
+  }, []);
+
   const refreshBootstrap = useCallback(async () => {
     try {
       const data = await api.getBootstrapState();
@@ -186,6 +228,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       setCoreInfo(data.coreInfo);
       setLogs(data.logs);
       applyThemeClass(data.settings.theme);
+      setServiceReachable(true);
     } catch (err) {
       showToast(String(err), "error");
     } finally {
@@ -193,8 +236,153 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     }
   }, [showToast]);
 
+  const checkConnectionAndAuth = useCallback(async () => {
+    setLoading(true);
+    try {
+      const st = await authApi.status();
+      setServiceReachable(true);
+      setAuthStatus(st);
+      if (!st.authRequired || st.authenticated) {
+        await Promise.all([refreshBootstrap(), refreshServiceStatus()]);
+      } else {
+        const local = await localService.getStatus().catch(() => null);
+        if (local) setServiceStatus(local);
+        setLoading(false);
+      }
+    } catch {
+      setServiceReachable(false);
+      setAuthStatus(null);
+      const local = await localService.getStatus().catch(() => null);
+      if (local) setServiceStatus(local);
+      setLoading(false);
+    }
+  }, [refreshBootstrap, refreshServiceStatus]);
+
+  const updateServerUrl = useCallback(
+    async (url: string) => {
+      const normalized = persistServerUrl(url);
+      setServerUrlState(normalized);
+      await checkConnectionAndAuth();
+    },
+    [checkConnectionAndAuth]
+  );
+
+  const login = useCallback(
+    async (username: string, password: string, remember: boolean) => {
+      await authApi.login(username, password, remember);
+      await checkConnectionAndAuth();
+    },
+    [checkConnectionAndAuth]
+  );
+
+  const logout = useCallback(async () => {
+    await authApi.logout();
+    setAuthStatus((prev) =>
+      prev
+        ? { ...prev, authenticated: false }
+        : { authRequired: true, authenticated: false, enabled: true }
+    );
+  }, []);
+
+  const setAuthPassword = useCallback(
+    async (username: string, password: string) => {
+      await authApi.setPassword(username, password);
+      const st = await authApi.status();
+      setAuthStatus(st);
+      showToast("Login protection enabled", "success");
+    },
+    [showToast]
+  );
+
+  const changeAuthPassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      await authApi.changePassword(currentPassword, newPassword);
+      showToast("Password updated", "success");
+    },
+    [showToast]
+  );
+
+  const disableAuth = useCallback(
+    async (currentPassword: string) => {
+      await authApi.disable(currentPassword);
+      const st = await authApi.status();
+      setAuthStatus(st);
+      showToast("Login protection disabled", "info");
+    },
+    [showToast]
+  );
+
+  const toggleStartOnBoot = useCallback(
+    async (enabled: boolean) => {
+      try {
+        const st = localService.isAvailable()
+          ? await localService.setBootEnabled(enabled)
+          : await api.setStartOnBoot(enabled);
+        setServiceStatus(st);
+        showToast(
+          enabled
+            ? "luminad service will start on boot"
+            : "Start on boot disabled",
+          "success"
+        );
+      } catch (err) {
+        showToast(String(err), "error");
+      }
+    },
+    [showToast]
+  );
+
+  const startLocalService = useCallback(async () => {
+    try {
+      const st = await localService.start();
+      setServiceStatus(st);
+      await new Promise((r) => setTimeout(r, 400));
+      await checkConnectionAndAuth();
+      showToast("luminad service started", "success");
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  }, [checkConnectionAndAuth, showToast]);
+
+  const stopLocalService = useCallback(async () => {
+    try {
+      const st = await localService.stop();
+      setServiceStatus(st);
+      setServiceReachable(false);
+      showToast("luminad service stopped", "info");
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  }, [showToast]);
+
+  const restartLocalService = useCallback(async () => {
+    try {
+      const st = await localService.restart();
+      setServiceStatus(st);
+      await new Promise((r) => setTimeout(r, 500));
+      await checkConnectionAndAuth();
+      showToast("luminad service restarted", "success");
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  }, [checkConnectionAndAuth, showToast]);
+
   useEffect(() => {
-    refreshBootstrap();
+    checkConnectionAndAuth();
+    return onUnauthorized(() => {
+      setAuthStatus((prev) =>
+        prev
+          ? { ...prev, authenticated: false }
+          : { authRequired: true, authenticated: false, enabled: true }
+      );
+    });
+  }, [checkConnectionAndAuth]);
+
+  const isAuthorized =
+    serviceReachable && (!authStatus?.authRequired || authStatus?.authenticated);
+
+  useEffect(() => {
+    if (!isAuthorized) return;
     const unlisteners: Promise<() => void>[] = [
       onStatusEvent((snap) => {
         setConnection(snap);
@@ -246,7 +434,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unlisteners.forEach((p) => p.then((unlisten) => unlisten()));
     };
-  }, [refreshBootstrap]);
+  }, [isAuthorized, showToast]);
 
   useEffect(() => {
     applyThemeClass(settings.theme);
@@ -560,6 +748,22 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     registerWarpAccount,
     addModalOpen,
     setAddModalOpen,
+    serverUrl,
+    serviceReachable,
+    authStatus,
+    serviceStatus,
+    updateServerUrl,
+    checkConnectionAndAuth,
+    login,
+    logout,
+    setAuthPassword,
+    changeAuthPassword,
+    disableAuth,
+    refreshServiceStatus,
+    toggleStartOnBoot,
+    startLocalService,
+    stopLocalService,
+    restartLocalService,
   };
 
   return (

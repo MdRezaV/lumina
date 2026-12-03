@@ -5,12 +5,20 @@ import {
   Download,
   Eye,
   FileJson,
+  KeyRound,
   Loader2,
+  LogOut,
+  Play,
+  Power,
+  RotateCw,
   Save,
+  Server,
+  ShieldCheck,
+  Square,
   X,
 } from "lucide-react";
 import { ToggleSwitch } from "../components/ToggleSwitch";
-import { api } from "../lib/tauri";
+import { api, localService } from "../lib/tauri";
 import { useLumina } from "../store/useLuminaStore";
 import type { AppSettings, ThemeMode } from "../types/lumina";
 
@@ -35,16 +43,39 @@ export function SettingsPage() {
     coreInfo,
     downloadCore,
     showToast,
+    authStatus,
+    serviceStatus,
+    serverUrl,
+    updateServerUrl,
+    toggleStartOnBoot,
+    startLocalService,
+    stopLocalService,
+    restartLocalService,
+    setAuthPassword,
+    changeAuthPassword,
+    disableAuth,
+    logout,
   } = useLumina();
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [copiedConfig, setCopiedConfig] = useState(false);
   const [previewJson, setPreviewJson] = useState<string | null>(null);
+  const [serverInput, setServerInput] = useState(serverUrl);
+  const [authUsername, setAuthUsername] = useState(authStatus?.username || "admin");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [disablePassword, setDisablePassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
 
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
+
+  useEffect(() => {
+    setServerInput(serverUrl);
+  }, [serverUrl]);
 
   const isDirty = useMemo(
     () => JSON.stringify(draft) !== JSON.stringify(settings),
@@ -182,22 +213,41 @@ export function SettingsPage() {
             checked={draft.minimizeToTray}
             onChange={(val) => update("minimizeToTray", val)}
             label="Minimize to system tray on close"
-            description="Keep tunnel running when window closes"
+            description="Keep UI running in tray when window closes"
           />
+        </div>
+
+        {/* Inbound ports & proxy listener */}
+        <div className="surface-card rounded-xl p-5 space-y-4">
+          <h2 className="text-base font-medium text-[var(--text-primary)]">
+            Inbound ports &amp; listener
+          </h2>
 
           <ToggleSwitch
             checked={draft.allowLan}
             onChange={(val) => update("allowLan", val)}
-            label="Allow LAN connections"
-            description="Bind listeners on 0.0.0.0 instead of 127.0.0.1"
+            label="Listen on host (LAN)"
+            description="Disabled by default (127.0.0.1 only). Enable to expose V2Ray/sing-box proxy ports on a host interface."
           />
-        </div>
 
-        {/* Inbound ports */}
-        <div className="surface-card rounded-xl p-5 space-y-4">
-          <h2 className="text-base font-medium text-[var(--text-primary)]">
-            Inbound ports
-          </h2>
+          {draft.allowLan && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="proxy-listen-host"
+                className="block text-xs text-[var(--text-secondary)]"
+              >
+                Listen host address
+              </label>
+              <input
+                id="proxy-listen-host"
+                type="text"
+                value={draft.proxyListenHost}
+                onChange={(e) => update("proxyListenHost", e.target.value)}
+                placeholder="0.0.0.0"
+                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-3 gap-3">
             <div className="space-y-1.5">
@@ -400,6 +450,274 @@ export function SettingsPage() {
               <span>Preview JSON</span>
             </button>
           </div>
+        </div>
+
+        {/* Service & boot */}
+        <div className="surface-card rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Server className="w-4 h-4 text-[var(--text-secondary)]" strokeWidth={1.5} />
+              <h2 className="text-base font-medium text-[var(--text-primary)]">
+                Service &amp; boot
+              </h2>
+            </div>
+            {serviceStatus && (
+              <span
+                className={`text-xs font-medium px-2.5 py-0.5 rounded-full border ${
+                  serviceStatus.active
+                    ? "border-[var(--positive)]/40 text-[var(--positive)] bg-[var(--positive)]/10"
+                    : "border-[var(--border-hairline)] text-[var(--text-secondary)]"
+                }`}
+              >
+                {serviceStatus.active ? "Running" : "Stopped"}
+              </span>
+            )}
+          </div>
+
+          <ToggleSwitch
+            checked={serviceStatus?.enabled ?? false}
+            onChange={toggleStartOnBoot}
+            label="Start service on boot"
+            description="Runs luminad.service in the background on login without launching the UI."
+          />
+
+          {localService.isAvailable() && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={startLocalService}
+                className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>Start service</span>
+              </button>
+              <button
+                type="button"
+                onClick={restartLocalService}
+                className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
+              >
+                <RotateCw className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>Restart</span>
+              </button>
+              <button
+                type="button"
+                onClick={stopLocalService}
+                className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
+              >
+                <Square className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>Stop</span>
+              </button>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="service-url"
+              className="block text-xs text-[var(--text-secondary)]"
+            >
+              Service endpoint URL
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="service-url"
+                type="url"
+                value={serverInput}
+                onChange={(e) => setServerInput(e.target.value)}
+                placeholder="http://127.0.0.1:17420"
+                className="surface-input flex-1 h-10 px-3.5 rounded-lg text-sm font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => updateServerUrl(serverInput)}
+                className="btn-secondary h-10 px-4 rounded-lg text-sm font-medium cursor-pointer"
+              >
+                Reconnect
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Security & login */}
+        <div className="surface-card rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[var(--text-secondary)]" strokeWidth={1.5} />
+              <h2 className="text-base font-medium text-[var(--text-primary)]">
+                Security &amp; login
+              </h2>
+            </div>
+            {authStatus?.enabled && (
+              <button
+                type="button"
+                onClick={logout}
+                className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>Sign out</span>
+              </button>
+            )}
+          </div>
+
+          {!authStatus?.enabled ? (
+            <div className="space-y-3">
+              <p className="text-xs text-[var(--text-secondary)]">
+                Protect remote or server deployments with a password (PBKDF2-SHA256 + brute-force lockout).
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <input
+                  type="text"
+                  value={authUsername}
+                  onChange={(e) => setAuthUsername(e.target.value)}
+                  placeholder="Username"
+                  className="surface-input h-10 px-3.5 rounded-lg text-sm"
+                />
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="New password (min 6 chars)"
+                  className="surface-input h-10 px-3.5 rounded-lg text-sm"
+                />
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Confirm password"
+                  className="surface-input h-10 px-3.5 rounded-lg text-sm"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={async () => {
+                  if (newPassword.length < 6) {
+                    showToast("Password must be at least 6 characters", "error");
+                    return;
+                  }
+                  if (newPassword !== confirmPassword) {
+                    showToast("Passwords do not match", "error");
+                    return;
+                  }
+                  setAuthBusy(true);
+                  try {
+                    await setAuthPassword(authUsername.trim() || "admin", newPassword);
+                    setNewPassword("");
+                    setConfirmPassword("");
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : String(err), "error");
+                  } finally {
+                    setAuthBusy(false);
+                  }
+                }}
+                className="btn-primary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>Enable login protection</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="text-xs text-[var(--text-secondary)]">
+                Signed in as{" "}
+                <span className="font-mono text-[var(--text-primary)]">
+                  {authStatus.username ?? "admin"}
+                </span>
+                . Login protection is active.
+              </div>
+
+              <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  Change password
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type="password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Current password"
+                    className="surface-input h-10 px-3.5 rounded-lg text-sm"
+                  />
+                  <input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="New password"
+                    className="surface-input h-10 px-3.5 rounded-lg text-sm"
+                  />
+                  <input
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Confirm new password"
+                    className="surface-input h-10 px-3.5 rounded-lg text-sm"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={async () => {
+                    if (newPassword.length < 6) {
+                      showToast("New password must be at least 6 characters", "error");
+                      return;
+                    }
+                    if (newPassword !== confirmPassword) {
+                      showToast("New passwords do not match", "error");
+                      return;
+                    }
+                    setAuthBusy(true);
+                    try {
+                      await changeAuthPassword(currentPassword, newPassword);
+                      setCurrentPassword("");
+                      setNewPassword("");
+                      setConfirmPassword("");
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : String(err), "error");
+                    } finally {
+                      setAuthBusy(false);
+                    }
+                  }}
+                  className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>Update password</span>
+                </button>
+              </div>
+
+              <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  Disable login protection
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={disablePassword}
+                    onChange={(e) => setDisablePassword(e.target.value)}
+                    placeholder="Enter current password to disable"
+                    className="surface-input flex-1 h-10 px-3.5 rounded-lg text-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={authBusy || !disablePassword}
+                    onClick={async () => {
+                      setAuthBusy(true);
+                      try {
+                        await disableAuth(disablePassword);
+                        setDisablePassword("");
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : String(err), "error");
+                      } finally {
+                        setAuthBusy(false);
+                      }
+                    }}
+                    className="btn-secondary h-10 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    <Power className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>Disable</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

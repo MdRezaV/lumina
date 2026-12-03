@@ -1,41 +1,251 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSettings,
+  AuthStatus,
   BootstrapState,
   ConnectionSnapshot,
   CoreInfo,
   LogEntry,
   Profile,
   RouteRule,
+  ServiceStatus,
   SpeedTestDirection,
   SpeedTestProgress,
   TrafficStats,
   WarpConfig,
 } from "../types/lumina";
 
+const SERVER_URL_KEY = "lumina.serverUrl";
+const TOKEN_LOCAL_KEY = "lumina.authToken";
+const TOKEN_SESSION_KEY = "lumina.authToken.session";
+
+export const DEFAULT_SERVER_URL = "http://127.0.0.1:17420";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function getServerUrl(): string {
+  if (typeof window === "undefined") return DEFAULT_SERVER_URL;
+  const saved = window.localStorage.getItem(SERVER_URL_KEY);
+  if (saved && saved.trim()) return saved.replace(/\/+$/, "");
+  if (!isTauriRuntime() && window.location?.origin?.startsWith("http")) {
+    return window.location.origin.replace(/\/+$/, "");
+  }
+  return DEFAULT_SERVER_URL;
+}
+
+export function setServerUrl(url: string): string {
+  const normalized = (url.trim() || DEFAULT_SERVER_URL).replace(/\/+$/, "");
+  if (typeof window !== "undefined") {
+    window.localStorage.setItem(SERVER_URL_KEY, normalized);
+  }
+  reconnectEventStream();
+  return normalized;
+}
+
+export function getAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return (
+    window.localStorage.getItem(TOKEN_LOCAL_KEY) ||
+    window.sessionStorage.getItem(TOKEN_SESSION_KEY)
+  );
+}
+
+export function setAuthToken(token: string | null, remember: boolean): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem(TOKEN_LOCAL_KEY);
+  window.sessionStorage.removeItem(TOKEN_SESSION_KEY);
+  if (token) {
+    if (remember) {
+      window.localStorage.setItem(TOKEN_LOCAL_KEY, token);
+    } else {
+      window.sessionStorage.setItem(TOKEN_SESSION_KEY, token);
+    }
+  }
+  reconnectEventStream();
+}
+
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+export function onUnauthorized(cb: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(cb);
+  return () => unauthorizedListeners.delete(cb);
+}
+
+function notifyUnauthorized() {
+  for (const cb of unauthorizedListeners) {
+    try {
+      cb();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status = 500) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+interface ApiEnvelope<T> {
+  ok: boolean;
+  data?: T;
+  error?: string;
+}
+
+async function requestJson<T>(
+  path: string,
+  init: RequestInit = {}
+): Promise<T> {
+  const baseUrl = getServerUrl();
+  const headers = new Headers(init.headers);
+  if (!headers.has("Content-Type") && init.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  const token = getAuthToken();
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers,
+      credentials: "include",
+    });
+  } catch (err) {
+    throw new ApiError(
+      err instanceof Error ? err.message : "Failed to reach luminad service",
+      0
+    );
+  }
+
+  let payload: ApiEnvelope<T> | null = null;
+  try {
+    payload = (await res.json()) as ApiEnvelope<T>;
+  } catch {
+    payload = null;
+  }
+
+  if (res.status === 401 && !path.startsWith("/api/auth/")) {
+    setAuthToken(null, false);
+    notifyUnauthorized();
+  }
+
+  if (!res.ok || !payload?.ok) {
+    throw new ApiError(
+      payload?.error || `Request failed (${res.status})`,
+      res.status
+    );
+  }
+
+  return payload.data as T;
+}
+
+function callCommand<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  return requestJson<T>("/api/command", {
+    method: "POST",
+    body: JSON.stringify({ cmd, args }),
+  });
+}
+
+export const authApi = {
+  status: () => requestJson<AuthStatus>("/api/auth/status"),
+  login: async (username: string, password: string, remember: boolean) => {
+    const data = await requestJson<{
+      token: string;
+      username: string;
+      expiresAt: number;
+      maxAgeSecs: number;
+    }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password, remember }),
+    });
+    setAuthToken(data.token, remember);
+    return data;
+  },
+  logout: async () => {
+    try {
+      await requestJson<{ loggedOut: boolean }>("/api/auth/logout", {
+        method: "POST",
+        body: "{}",
+      });
+    } finally {
+      setAuthToken(null, false);
+    }
+  },
+  setPassword: (username: string, password: string) =>
+    requestJson<{ enabled: boolean }>("/api/auth/set-password", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    requestJson<{ changed: boolean }>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+  disable: (currentPassword: string) =>
+    requestJson<{ enabled: boolean }>("/api/auth/disable", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword }),
+    }),
+};
+
+export const localService = {
+  isAvailable: isTauriRuntime,
+  getStatus: async (): Promise<ServiceStatus | null> => {
+    if (!isTauriRuntime()) return null;
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<ServiceStatus>("get_local_service_status");
+  },
+  start: async (): Promise<ServiceStatus> => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<ServiceStatus>("start_local_service");
+  },
+  stop: async (): Promise<ServiceStatus> => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<ServiceStatus>("stop_local_service");
+  },
+  restart: async (): Promise<ServiceStatus> => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<ServiceStatus>("restart_local_service");
+  },
+  setBootEnabled: async (enabled: boolean): Promise<ServiceStatus> => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<ServiceStatus>("set_local_boot_enabled", { enabled });
+  },
+};
+
 export const api = {
-  getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
+  getBootstrapState: () => callCommand<BootstrapState>("get_bootstrap_state"),
   addProfileFromContent: (name: string, content: string) =>
-    invoke<Profile>("add_profile_from_content", { name, content }),
+    callCommand<Profile>("add_profile_from_content", { name, content }),
   addProfileFromUrl: (name: string, url: string) =>
-    invoke<Profile>("add_profile_from_url", { name, url }),
+    callCommand<Profile>("add_profile_from_url", { name, url }),
   updateProfileSubscription: (profileId: string) =>
-    invoke<Profile>("update_profile_subscription", { profileId }),
+    callCommand<Profile>("update_profile_subscription", { profileId }),
   updateProfileMeta: (profileId: string, name: string, url: string | null) =>
-    invoke<Profile>("update_profile_meta", { profileId, name, url }),
+    callCommand<Profile>("update_profile_meta", { profileId, name, url }),
   deleteProfile: (profileId: string) =>
-    invoke<void>("delete_profile", { profileId }),
+    callCommand<void>("delete_profile", { profileId }),
   setActiveProfile: (profileId: string) =>
-    invoke<void>("set_active_profile", { profileId }),
+    callCommand<void>("set_active_profile", { profileId }),
   selectProxyNode: (profileId: string, nodeId: string) =>
-    invoke<void>("select_proxy_node", { profileId, nodeId }),
+    callCommand<void>("select_proxy_node", { profileId, nodeId }),
   testNodeLatency: (profileId: string, nodeId: string) =>
-    invoke<number | null>("test_node_latency", { profileId, nodeId }),
+    callCommand<number | null>("test_node_latency", { profileId, nodeId }),
   testAllLatencies: (profileId: string) =>
-    invoke<Record<string, number | null>>("test_all_latencies", { profileId }),
+    callCommand<Record<string, number | null>>("test_all_latencies", {
+      profileId,
+    }),
   testNodeSpeed: (profileId: string, nodeId: string) =>
-    invoke<[number | null, number | null]>("test_node_speed", {
+    callCommand<[number | null, number | null]>("test_node_speed", {
       profileId,
       nodeId,
     }),
@@ -46,49 +256,138 @@ export const api = {
     sizeMb: number,
     limit: number
   ) =>
-    invoke<void>("start_speed_test", {
+    callCommand<void>("start_speed_test", {
       profileId,
       nodeIds,
       direction,
       sizeMb,
       limit,
     }),
-  cancelSpeedTest: () => invoke<void>("cancel_speed_test"),
-  getActiveAutoNode: () => invoke<string | null>("get_active_auto_node"),
-  connect: () => invoke<void>("connect"),
-  disconnect: () => invoke<void>("disconnect"),
+  cancelSpeedTest: () => callCommand<void>("cancel_speed_test"),
+  getActiveAutoNode: () => callCommand<string | null>("get_active_auto_node"),
+  connect: () => callCommand<void>("connect"),
+  disconnect: () => callCommand<void>("disconnect"),
   saveSettings: (settings: AppSettings) =>
-    invoke<AppSettings>("save_settings", { settings }),
+    callCommand<AppSettings>("save_settings", { settings }),
   saveRouteRules: (rules: RouteRule[]) =>
-    invoke<RouteRule[]>("save_route_rules", { rules }),
-  clearLogs: () => invoke<void>("clear_logs"),
-  getCoreInfo: () => invoke<CoreInfo>("get_core_info"),
-  downloadCore: () => invoke<CoreInfo>("download_core"),
+    callCommand<RouteRule[]>("save_route_rules", { rules }),
+  clearLogs: () => callCommand<void>("clear_logs"),
+  getCoreInfo: () => callCommand<CoreInfo>("get_core_info"),
+  downloadCore: () => callCommand<CoreInfo>("download_core"),
   exportActiveSingboxConfig: () =>
-    invoke<string>("export_active_singbox_config"),
-  registerWarpAccount: () => invoke<WarpConfig>("register_warp_account"),
+    callCommand<string>("export_active_singbox_config"),
+  registerWarpAccount: () => callCommand<WarpConfig>("register_warp_account"),
+  getServiceStatus: () => callCommand<ServiceStatus>("get_service_status"),
+  setStartOnBoot: (enabled: boolean) =>
+    callCommand<ServiceStatus>("set_start_on_boot", { enabled }),
 };
 
-export function onStatusEvent(
-  cb: (status: ConnectionSnapshot) => void
-): Promise<UnlistenFn> {
-  return listen<ConnectionSnapshot>("lumina://status", (e) => cb(e.payload));
-}
+// Shared SSE client for /api/events
+type EventName = "status" | "stats" | "log" | "speed-progress";
+const eventListeners: Record<EventName, Set<(payload: unknown) => void>> = {
+  status: new Set(),
+  stats: new Set(),
+  log: new Set(),
+  "speed-progress": new Set(),
+};
 
-export function onStatsEvent(
-  cb: (stats: TrafficStats) => void
-): Promise<UnlistenFn> {
-  return listen<TrafficStats>("lumina://stats", (e) => cb(e.payload));
-}
+let eventSource: EventSource | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function onLogEvent(cb: (entry: LogEntry) => void): Promise<UnlistenFn> {
-  return listen<LogEntry>("lumina://log", (e) => cb(e.payload));
-}
-
-export function onSpeedProgressEvent(
-  cb: (progress: SpeedTestProgress) => void
-): Promise<UnlistenFn> {
-  return listen<SpeedTestProgress>("lumina://speed-progress", (e) =>
-    cb(e.payload)
+function hasAnyEventListeners(): boolean {
+  return (
+    eventListeners.status.size > 0 ||
+    eventListeners.stats.size > 0 ||
+    eventListeners.log.size > 0 ||
+    eventListeners["speed-progress"].size > 0
   );
+}
+
+function closeEventStream() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+}
+
+export function reconnectEventStream() {
+  closeEventStream();
+  if (hasAnyEventListeners()) {
+    ensureEventStream();
+  }
+}
+
+function ensureEventStream() {
+  if (typeof window === "undefined" || eventSource) return;
+  const baseUrl = getServerUrl();
+  const token = getAuthToken();
+  const url = token
+    ? `${baseUrl}/api/events?token=${encodeURIComponent(token)}`
+    : `${baseUrl}/api/events`;
+
+  const es = new EventSource(url, { withCredentials: true });
+  eventSource = es;
+
+  const attach = (name: EventName) => {
+    es.addEventListener(name, (e: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(e.data) as { event: string; payload: unknown };
+        for (const cb of eventListeners[name]) {
+          cb(parsed.payload);
+        }
+      } catch {
+        // ignore malformed event payload
+      }
+    });
+  };
+
+  attach("status");
+  attach("stats");
+  attach("log");
+  attach("speed-progress");
+
+  es.onerror = () => {
+    if (eventSource === es) {
+      es.close();
+      eventSource = null;
+    }
+    if (!reconnectTimer && hasAnyEventListeners()) {
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        ensureEventStream();
+      }, 2500);
+    }
+  };
+}
+
+function subscribeEvent<T>(name: EventName, cb: (payload: T) => void): Promise<() => void> {
+  const fn = cb as (payload: unknown) => void;
+  eventListeners[name].add(fn);
+  ensureEventStream();
+  return Promise.resolve(() => {
+    eventListeners[name].delete(fn);
+    if (!hasAnyEventListeners()) {
+      closeEventStream();
+    }
+  });
+}
+
+export function onStatusEvent(cb: (status: ConnectionSnapshot) => void) {
+  return subscribeEvent<ConnectionSnapshot>("status", cb);
+}
+
+export function onStatsEvent(cb: (stats: TrafficStats) => void) {
+  return subscribeEvent<TrafficStats>("stats", cb);
+}
+
+export function onLogEvent(cb: (entry: LogEntry) => void) {
+  return subscribeEvent<LogEntry>("log", cb);
+}
+
+export function onSpeedProgressEvent(cb: (progress: SpeedTestProgress) => void) {
+  return subscribeEvent<SpeedTestProgress>("speed-progress", cb);
 }
