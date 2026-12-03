@@ -583,10 +583,62 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  function normalizeLatencyResult(raw: unknown): LatencyTestResult {
+    if (raw && typeof raw === "object") {
+      const obj = raw as { latencyMs?: unknown; error?: unknown };
+      return {
+        latencyMs: typeof obj.latencyMs === "number" ? obj.latencyMs : null,
+        error: typeof obj.error === "string" ? obj.error : null,
+      };
+    }
+    if (typeof raw === "number") {
+      return { latencyMs: raw, error: null };
+    }
+    return {
+      latencyMs: null,
+      error: "Test failed (restart luminad service for detailed errors)",
+    };
+  }
+
+  function normalizeSpeedResult(raw: unknown): SpeedTestNodeResult {
+    if (Array.isArray(raw)) {
+      const down = typeof raw[0] === "number" ? raw[0] : null;
+      const up = typeof raw[1] === "number" ? raw[1] : null;
+      return {
+        downloadMbps: down,
+        uploadMbps: up,
+        error:
+          down == null && up == null
+            ? "Speed test failed (restart luminad service for detailed errors)"
+            : null,
+      };
+    }
+    if (raw && typeof raw === "object") {
+      const obj = raw as {
+        downloadMbps?: unknown;
+        uploadMbps?: unknown;
+        error?: unknown;
+      };
+      return {
+        downloadMbps:
+          typeof obj.downloadMbps === "number" ? obj.downloadMbps : null,
+        uploadMbps: typeof obj.uploadMbps === "number" ? obj.uploadMbps : null,
+        error: typeof obj.error === "string" ? obj.error : null,
+      };
+    }
+    return {
+      downloadMbps: null,
+      uploadMbps: null,
+      error: "Speed test failed",
+    };
+  }
+
   const testNodeLatency = useCallback(
     async (profileId: string, nodeId: string): Promise<LatencyTestResult> => {
       try {
-        const res = await api.testNodeLatency(profileId, nodeId);
+        const res = normalizeLatencyResult(
+          await api.testNodeLatency(profileId, nodeId)
+        );
         let nodeName = "";
         setProfiles((prev) =>
           prev.map((p) =>
@@ -629,12 +681,15 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       if (pingingAll) return;
       setPingingAll(true);
       try {
-        const results = await api.testAllLatencies(profileId);
+        const rawResults = await api.testAllLatencies(profileId);
+        const normalized: Record<string, LatencyTestResult> = {};
         let okCount = 0;
         let failCount = 0;
         let firstError: string | null = null;
 
-        for (const res of Object.values(results)) {
+        for (const [id, raw] of Object.entries(rawResults ?? {})) {
+          const res = normalizeLatencyResult(raw);
+          normalized[id] = res;
           if (res.latencyMs !== null && res.latencyMs !== undefined) {
             okCount += 1;
           } else {
@@ -651,11 +706,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
               ? {
                   ...p,
                   nodes: p.nodes.map((n) =>
-                    n.id in results
+                    n.id in normalized
                       ? {
                           ...n,
-                          latencyMs: results[n.id].latencyMs ?? null,
-                          lastError: results[n.id].error ?? null,
+                          latencyMs: normalized[n.id].latencyMs ?? null,
+                          lastError: normalized[n.id].error ?? null,
                         }
                       : n
                   ),
@@ -689,7 +744,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const testNodeSpeed = useCallback(
     async (profileId: string, nodeId: string): Promise<SpeedTestNodeResult> => {
       try {
-        const res = await api.testNodeSpeed(profileId, nodeId);
+        const res = normalizeSpeedResult(
+          await api.testNodeSpeed(profileId, nodeId)
+        );
         if (nodeId !== "auto") {
           setProfiles((prev) =>
             prev.map((p) =>
