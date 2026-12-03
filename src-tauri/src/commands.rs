@@ -18,7 +18,7 @@ use crate::models::{
     AppSettings, BootstrapState, ConnectionStatus, CoreInfo, LogLevel, PersistedState, Profile,
     ProxyMode, RouteRule, SubscriptionInfo,
 };
-use crate::parser::{parse_content, parse_subscription_userinfo};
+use crate::parser::{decode_profile_title, parse_content, parse_subscription_userinfo};
 use crate::storage::Storage;
 use crate::system_proxy::{apply_system_proxy, clear_system_proxy};
 
@@ -103,7 +103,7 @@ pub async fn add_profile_from_content(
 
 async fn fetch_subscription(
     url: &str,
-) -> Result<(Vec<crate::models::ProxyNode>, Option<SubscriptionInfo>, Option<String>), String> {
+) -> Result<(Vec<crate::models::ProxyNode>, Option<SubscriptionInfo>, Option<String>, u32), String> {
     let client = reqwest::Client::builder()
         .user_agent("HiddifyNext/2.0.5 (Lumina)")
         .timeout(Duration::from_secs(20))
@@ -128,8 +128,15 @@ async fn fetch_subscription(
         .headers()
         .get("profile-title")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string())
+        .map(decode_profile_title)
         .filter(|s| !s.is_empty());
+
+    let update_interval = resp
+        .headers()
+        .get("profile-update-interval")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(12);
 
     let body = resp
         .text()
@@ -141,7 +148,7 @@ async fn fetch_subscription(
         return Err("Subscription returned no supported proxy nodes.".to_string());
     }
 
-    Ok((nodes, sub_info, remote_title))
+    Ok((nodes, sub_info, remote_title, update_interval))
 }
 
 #[tauri::command]
@@ -155,7 +162,7 @@ pub async fn add_profile_from_url(
         return Err("Subscription URL must start with http:// or https://".to_string());
     }
 
-    let (nodes, sub_info, remote_title) = fetch_subscription(&trimmed_url).await?;
+    let (nodes, sub_info, remote_title, update_interval) = fetch_subscription(&trimmed_url).await?;
     let first_node_id = nodes.first().map(|n| n.id.clone());
     let resolved_name = if !name.trim().is_empty() {
         name.trim().to_string()
@@ -176,7 +183,7 @@ pub async fn add_profile_from_url(
         active_node_id: first_node_id,
         subscription_info: sub_info,
         last_updated: Utc::now().to_rfc3339(),
-        auto_update_hours: 12,
+        auto_update_hours: update_interval,
     };
 
     let mut profiles = state.profiles.lock().await;
@@ -208,7 +215,7 @@ pub async fn update_profile_subscription(
             .ok_or_else(|| "Profile has no subscription URL to update.".to_string())?
     };
 
-    let (nodes, sub_info, _) = fetch_subscription(&sub_url).await?;
+    let (nodes, sub_info, _, update_interval) = fetch_subscription(&sub_url).await?;
 
     let mut profiles = state.profiles.lock().await;
     let profile = profiles
@@ -223,6 +230,7 @@ pub async fn update_profile_subscription(
         .map(|n| n.name.clone());
 
     profile.nodes = nodes;
+    profile.auto_update_hours = update_interval;
     profile.active_node_id = prev_active_name
         .and_then(|name| profile.nodes.iter().find(|n| n.name == name))
         .or_else(|| profile.nodes.first())

@@ -504,10 +504,196 @@ pub fn parse_single_uri(line: &str) -> Option<ProxyNode> {
     }
 }
 
+pub fn decode_profile_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("base64:")
+        .or_else(|| trimmed.strip_prefix("BASE64:"))
+    {
+        if let Some(bytes) = decode_base64_flexible(rest) {
+            let decoded = String::from_utf8_lossy(&bytes).trim().to_string();
+            if !decoded.is_empty() {
+                return decoded;
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn json_str(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn parse_singbox_outbound(obj: &Value) -> Option<ProxyNode> {
+    let kind = obj.get("type")?.as_str()?.trim().to_lowercase();
+    let protocol = match kind.as_str() {
+        "vless" => ProxyProtocol::Vless,
+        "vmess" => ProxyProtocol::Vmess,
+        "trojan" => ProxyProtocol::Trojan,
+        "shadowsocks" => ProxyProtocol::Shadowsocks,
+        "hysteria2" => ProxyProtocol::Hysteria2,
+        "tuic" => ProxyProtocol::Tuic,
+        "wireguard" => ProxyProtocol::Wireguard,
+        _ => return None,
+    };
+
+    let server = json_str(obj, "server")?;
+    let port = obj.get("server_port").and_then(|p| p.as_u64())? as u16;
+    let name = json_str(obj, "tag").unwrap_or_else(|| format!("{server}:{port}"));
+
+    let uuid_or_password = match protocol {
+        ProxyProtocol::Vless | ProxyProtocol::Vmess => json_str(obj, "uuid")?,
+        ProxyProtocol::Trojan | ProxyProtocol::Shadowsocks | ProxyProtocol::Hysteria2 => {
+            json_str(obj, "password").unwrap_or_default()
+        }
+        ProxyProtocol::Tuic => {
+            let uuid = json_str(obj, "uuid").unwrap_or_default();
+            let pwd = json_str(obj, "password").unwrap_or_default();
+            if pwd.is_empty() {
+                uuid
+            } else {
+                format!("{uuid}:{pwd}")
+            }
+        }
+        ProxyProtocol::Wireguard => json_str(obj, "private_key").unwrap_or_default(),
+    };
+
+    let method = match protocol {
+        ProxyProtocol::Vmess => json_str(obj, "security"),
+        ProxyProtocol::Shadowsocks => json_str(obj, "method"),
+        _ => None,
+    };
+
+    let flow = json_str(obj, "flow");
+    let congestion_control = json_str(obj, "congestion_control");
+
+    let (obfs, obfs_password) = match obj.get("obfs") {
+        Some(obfs_obj) if obfs_obj.is_object() => {
+            (json_str(obfs_obj, "type"), json_str(obfs_obj, "password"))
+        }
+        _ => (None, None),
+    };
+
+    let transport = match obj.get("transport") {
+        Some(tr) if tr.is_object() => {
+            let network = json_str(tr, "type")
+                .map(|s| s.to_lowercase())
+                .unwrap_or_else(|| "tcp".to_string());
+            let path = json_str(tr, "path");
+            let service_name = json_str(tr, "service_name");
+            let host = json_str(tr, "host")
+                .or_else(|| {
+                    tr.get("host")
+                        .and_then(|h| h.as_array())
+                        .and_then(|arr| arr.first())
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    tr.get("headers")
+                        .and_then(|h| h.get("Host").or_else(|| h.get("host")))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                });
+            TransportSettings {
+                network,
+                path,
+                host,
+                service_name,
+            }
+        }
+        _ => TransportSettings {
+            network: if matches!(protocol, ProxyProtocol::Hysteria2 | ProxyProtocol::Tuic) {
+                "udp".to_string()
+            } else {
+                "tcp".to_string()
+            },
+            ..Default::default()
+        },
+    };
+
+    let tls = match obj.get("tls") {
+        Some(t) if t.is_object() => {
+            let enabled = t.get("enabled").and_then(|b| b.as_bool()).unwrap_or(false);
+            let server_name = json_str(t, "server_name");
+            let insecure = t.get("insecure").and_then(|b| b.as_bool()).unwrap_or(false);
+            let alpn = t
+                .get("alpn")
+                .and_then(|a| a.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let fingerprint = t.get("utls").and_then(|u| json_str(u, "fingerprint"));
+            let reality_public_key = t.get("reality").and_then(|r| json_str(r, "public_key"));
+            let reality_short_id = t.get("reality").and_then(|r| json_str(r, "short_id"));
+            TlsSettings {
+                enabled,
+                server_name,
+                insecure,
+                alpn,
+                fingerprint,
+                reality_public_key,
+                reality_short_id,
+            }
+        }
+        _ => TlsSettings::default(),
+    };
+
+    Some(ProxyNode {
+        id: Uuid::new_v4().to_string(),
+        name,
+        protocol,
+        server,
+        port,
+        uuid_or_password,
+        method,
+        flow,
+        obfs,
+        obfs_password,
+        congestion_control,
+        transport,
+        tls,
+        raw_uri: obj.to_string(),
+        latency_ms: None,
+    })
+}
+
+fn parse_singbox_json(input: &str) -> Option<Vec<ProxyNode>> {
+    let val: Value = serde_json::from_str(input).ok()?;
+    let outbounds = if let Some(arr) = val.get("outbounds").and_then(|o| o.as_array()) {
+        arr
+    } else if let Some(arr) = val.as_array() {
+        arr
+    } else {
+        return None;
+    };
+    let nodes: Vec<ProxyNode> = outbounds.iter().filter_map(parse_singbox_outbound).collect();
+    if nodes.is_empty() {
+        None
+    } else {
+        Some(nodes)
+    }
+}
+
 pub fn parse_content(input: &str) -> Vec<ProxyNode> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Vec::new();
+    }
+
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if let Some(nodes) = parse_singbox_json(trimmed) {
+            return nodes;
+        }
     }
 
     // Try plain-text lines first if any known scheme is present
@@ -526,7 +712,14 @@ pub fn parse_content(input: &str) -> Vec<ProxyNode> {
     let text = if has_scheme {
         trimmed.to_string()
     } else if let Some(decoded) = decode_base64_flexible(trimmed) {
-        String::from_utf8_lossy(&decoded).into_owned()
+        let decoded_str = String::from_utf8_lossy(&decoded).into_owned();
+        let decoded_trimmed = decoded_str.trim();
+        if decoded_trimmed.starts_with('{') || decoded_trimmed.starts_with('[') {
+            if let Some(nodes) = parse_singbox_json(decoded_trimmed) {
+                return nodes;
+            }
+        }
+        decoded_str
     } else {
         trimmed.to_string()
     };
@@ -617,5 +810,74 @@ mod tests {
         assert_eq!(info.download, Some(2097152));
         assert_eq!(info.total, Some(10737418240));
         assert_eq!(info.expire, Some(1800000000));
+    }
+
+    #[test]
+    fn decodes_base64_profile_title() {
+        assert_eq!(decode_profile_title("base64:U3Vic2NyaXB0aW9u"), "Subscription");
+        assert_eq!(decode_profile_title("My Server"), "My Server");
+    }
+
+    #[test]
+    fn parses_singbox_json_subscription() {
+        let json = r#"{
+            "outbounds": [
+                {"type": "selector", "tag": "proxy", "outbounds": ["Best Latency", "DE-1"]},
+                {"type": "urltest", "tag": "Best Latency", "outbounds": ["DE-1"]},
+                {"type": "direct", "tag": "direct"},
+                {
+                    "type": "vless",
+                    "tag": "DE-1",
+                    "server": "de.example.com",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "flow": "xtls-rprx-vision",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "cdn.example.com",
+                        "alpn": ["h2", "http/1.1"],
+                        "utls": {"enabled": true, "fingerprint": "chrome"}
+                    }
+                },
+                {
+                    "type": "vless",
+                    "tag": "HTTP-Node",
+                    "server": "1.2.3.4",
+                    "server_port": 80,
+                    "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                    "transport": {"type": "http", "host": ["speed.example.com"], "path": "/v"}
+                },
+                {
+                    "type": "vmess",
+                    "tag": "WS-Node",
+                    "server": "5.6.7.8",
+                    "server_port": 8080,
+                    "uuid": "bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+                    "security": "auto",
+                    "transport": {"type": "ws", "path": "/ws", "headers": {"Host": "ws.example.com"}}
+                },
+                {
+                    "type": "hysteria2",
+                    "tag": "HY2-Node",
+                    "server": "hy.example.com",
+                    "server_port": 8443,
+                    "password": "secret",
+                    "obfs": {"type": "salamander", "password": "opwd"},
+                    "tls": {"enabled": true, "server_name": "hy.example.com"}
+                }
+            ]
+        }"#;
+        let nodes = parse_content(json);
+        assert_eq!(nodes.len(), 4);
+        assert_eq!(nodes[0].name, "DE-1");
+        assert_eq!(nodes[0].protocol, ProxyProtocol::Vless);
+        assert_eq!(nodes[0].flow.as_deref(), Some("xtls-rprx-vision"));
+        assert_eq!(nodes[0].tls.fingerprint.as_deref(), Some("chrome"));
+        assert_eq!(nodes[1].transport.network, "http");
+        assert_eq!(nodes[1].transport.host.as_deref(), Some("speed.example.com"));
+        assert_eq!(nodes[2].protocol, ProxyProtocol::Vmess);
+        assert_eq!(nodes[2].transport.host.as_deref(), Some("ws.example.com"));
+        assert_eq!(nodes[3].protocol, ProxyProtocol::Hysteria2);
+        assert_eq!(nodes[3].obfs.as_deref(), Some("salamander"));
     }
 }
