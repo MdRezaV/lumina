@@ -370,8 +370,19 @@ pub async fn start_core(
     // Brief wait to verify the process did not immediately exit on bad config / port conflict
     tokio::time::sleep(Duration::from_millis(350)).await;
     if let Ok(Some(status)) = child.try_wait() {
-        let msg = format!("sing-box exited immediately with status {status}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
         let mut guard = core.lock().await;
+        let last_err = guard
+            .logs
+            .iter()
+            .rev()
+            .find(|l| l.source == "sing-box" && l.level == LogLevel::Error)
+            .or_else(|| guard.logs.back().filter(|l| l.source == "sing-box"))
+            .map(|l| l.message.clone());
+        let msg = match last_err {
+            Some(detail) => format!("sing-box exited ({status}): {detail}"),
+            None => format!("sing-box exited immediately with status {status}"),
+        };
         guard.connection = ConnectionSnapshot {
             status: ConnectionStatus::Error,
             error: Some(msg.clone()),

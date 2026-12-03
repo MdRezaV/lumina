@@ -228,12 +228,69 @@ fn build_node_outbound(node: &ProxyNode, settings: &AppSettings) -> Value {
     out
 }
 
-fn action_to_tag(action: &RuleAction) -> &'static str {
-    match action {
-        RuleAction::Proxy => "proxy",
-        RuleAction::Direct => "direct",
-        RuleAction::Block => "block",
+fn build_dns_server(tag: &str, raw: &str, detour: Option<&str>) -> Value {
+    let trimmed = raw.trim();
+    let mut obj = if trimmed.eq_ignore_ascii_case("local") {
+        json!({
+            "type": "local",
+            "tag": tag
+        })
+    } else if let Ok(parsed) = url::Url::parse(trimmed) {
+        let host = parsed.host_str().unwrap_or("1.1.1.1").to_string();
+        match parsed.scheme() {
+            "https" => {
+                let path = parsed.path();
+                let mut o = json!({
+                    "type": "https",
+                    "tag": tag,
+                    "server": host,
+                    "server_port": parsed.port().unwrap_or(443),
+                    "path": if path.is_empty() { "/dns-query" } else { path }
+                });
+                if host.parse::<std::net::IpAddr>().is_err() && tag != "direct-dns" {
+                    o["domain_resolver"] = json!("direct-dns");
+                }
+                o
+            }
+            "tls" => {
+                let mut o = json!({
+                    "type": "tls",
+                    "tag": tag,
+                    "server": host,
+                    "server_port": parsed.port().unwrap_or(853)
+                });
+                if host.parse::<std::net::IpAddr>().is_err() && tag != "direct-dns" {
+                    o["domain_resolver"] = json!("direct-dns");
+                }
+                o
+            }
+            "tcp" => json!({
+                "type": "tcp",
+                "tag": tag,
+                "server": host,
+                "server_port": parsed.port().unwrap_or(53)
+            }),
+            _ => json!({
+                "type": "udp",
+                "tag": tag,
+                "server": host,
+                "server_port": parsed.port().unwrap_or(53)
+            }),
+        }
+    } else {
+        json!({
+            "type": "udp",
+            "tag": tag,
+            "server": trimmed
+        })
+    };
+
+    if let Some(d) = detour {
+        if d != "direct" {
+            obj["detour"] = json!(d);
+        }
     }
+    obj
 }
 
 pub fn generate_singbox_config(
@@ -252,15 +309,13 @@ pub fn generate_singbox_config(
             "type": "mixed",
             "tag": "mixed-in",
             "listen": listen_addr,
-            "listen_port": settings.mixed_port,
-            "sniff": true
+            "listen_port": settings.mixed_port
         }),
         json!({
             "type": "http",
             "tag": "http-in",
             "listen": listen_addr,
-            "listen_port": settings.http_port,
-            "sniff": true
+            "listen_port": settings.http_port
         }),
     ];
 
@@ -273,8 +328,7 @@ pub fn generate_singbox_config(
             "mtu": 9000,
             "auto_route": true,
             "strict_route": true,
-            "stack": "system",
-            "sniff": true
+            "stack": "system"
         }));
     }
 
@@ -312,13 +366,16 @@ pub fn generate_singbox_config(
     }
 
     outbounds.push(json!({ "type": "direct", "tag": "direct" }));
-    outbounds.push(json!({ "type": "block", "tag": "block" }));
-    outbounds.push(json!({ "type": "dns", "tag": "dns-out" }));
 
-    let mut route_rules = vec![json!({
-        "protocol": "dns",
-        "outbound": "dns-out"
-    })];
+    let mut route_rules = vec![
+        json!({
+            "action": "sniff"
+        }),
+        json!({
+            "protocol": "dns",
+            "action": "hijack-dns"
+        }),
+    ];
 
     if settings.region_preset != RegionPreset::Global {
         route_rules.push(json!({
@@ -351,41 +408,31 @@ pub fn generate_singbox_config(
 
     for rule in rules.iter().filter(|r| r.enabled && !r.value.trim().is_empty()) {
         let val = rule.value.trim();
-        let target = action_to_tag(&rule.action);
-        let obj = match rule.match_type {
-            RuleMatchType::Domain => json!({ "domain": [val], "outbound": target }),
-            RuleMatchType::DomainSuffix => json!({ "domain_suffix": [val], "outbound": target }),
-            RuleMatchType::DomainKeyword => json!({ "domain_keyword": [val], "outbound": target }),
-            RuleMatchType::IpCidr => json!({ "ip_cidr": [val], "outbound": target }),
+        let mut obj = match rule.match_type {
+            RuleMatchType::Domain => json!({ "domain": [val] }),
+            RuleMatchType::DomainSuffix => json!({ "domain_suffix": [val] }),
+            RuleMatchType::DomainKeyword => json!({ "domain_keyword": [val] }),
+            RuleMatchType::IpCidr => json!({ "ip_cidr": [val] }),
             RuleMatchType::Port => {
                 if let Ok(port) = val.parse::<u16>() {
-                    json!({ "port": [port], "outbound": target })
+                    json!({ "port": [port] })
                 } else {
                     continue;
                 }
             }
         };
+        match rule.action {
+            RuleAction::Proxy => obj["outbound"] = json!("proxy"),
+            RuleAction::Direct => obj["outbound"] = json!("direct"),
+            RuleAction::Block => obj["action"] = json!("reject"),
+        }
         route_rules.push(obj);
     }
 
     let dns_config = json!({
         "servers": [
-            {
-                "tag": "remote-dns",
-                "address": settings.remote_dns,
-                "detour": "proxy"
-            },
-            {
-                "tag": "direct-dns",
-                "address": settings.direct_dns,
-                "detour": "direct"
-            }
-        ],
-        "rules": [
-            {
-                "outbound": "any",
-                "server": "direct-dns"
-            }
+            build_dns_server("remote-dns", &settings.remote_dns, Some("proxy")),
+            build_dns_server("direct-dns", &settings.direct_dns, None)
         ],
         "final": "remote-dns"
     });
@@ -401,6 +448,7 @@ pub fn generate_singbox_config(
         "route": {
             "rules": route_rules,
             "auto_detect_interface": true,
+            "default_domain_resolver": "direct-dns",
             "final": "proxy"
         },
         "experimental": {
@@ -501,6 +549,11 @@ mod tests {
 
         let cfg = generate_singbox_config(&profile, &settings, &rules);
         assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 2);
+        assert_eq!(cfg["dns"]["servers"][0]["type"], "https");
+        assert_eq!(cfg["dns"]["servers"][1]["type"], "udp");
+        assert_eq!(cfg["route"]["default_domain_resolver"], "direct-dns");
+        assert_eq!(cfg["route"]["rules"][0]["action"], "sniff");
+        assert_eq!(cfg["route"]["rules"][1]["action"], "hijack-dns");
         let outbounds = cfg["outbounds"].as_array().unwrap();
         assert_eq!(outbounds[0]["tag"], "proxy");
         assert_eq!(outbounds[0]["default"], "node-n1");
