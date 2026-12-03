@@ -1,19 +1,63 @@
-import { useState } from "react";
-import { Check, Copy, Download, FileJson, Loader2, Save } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  Check,
+  Copy,
+  Download,
+  Eye,
+  FileJson,
+  Loader2,
+  Save,
+  X,
+} from "lucide-react";
+import { ToggleSwitch } from "../components/ToggleSwitch";
 import { api } from "../lib/tauri";
 import { useLumina } from "../store/useLuminaStore";
 import type { AppSettings, ThemeMode } from "../types/lumina";
 
+const THEME_OPTIONS: {
+  id: ThemeMode;
+  label: string;
+  bg: string;
+  card: string;
+  dot: string;
+}[] = [
+  { id: "system", label: "System", bg: "#1E293B", card: "#334155", dot: "#5B7CFA" },
+  { id: "dark", label: "Dark", bg: "#0B1120", card: "#131B2E", dot: "#5B7CFA" },
+  { id: "black", label: "AMOLED", bg: "#000000", card: "#0A0D14", dot: "#22C55E" },
+  { id: "light", label: "Light", bg: "#F4F6FA", card: "#FFFFFF", dot: "#3B5BDB" },
+];
+
 export function SettingsPage() {
-  const { settings, saveSettings, coreInfo, downloadCore, showToast } =
-    useLumina();
+  const {
+    settings,
+    saveSettings,
+    previewTheme,
+    coreInfo,
+    downloadCore,
+    showToast,
+  } = useLumina();
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [copiedConfig, setCopiedConfig] = useState(false);
+  const [previewJson, setPreviewJson] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraft(settings);
+  }, [settings]);
+
+  const isDirty = useMemo(
+    () => JSON.stringify(draft) !== JSON.stringify(settings),
+    [draft, settings]
+  );
 
   const update = <K extends keyof AppSettings>(key: K, val: AppSettings[K]) => {
     setDraft((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const handleThemeSelect = (theme: ThemeMode) => {
+    update("theme", theme);
+    previewTheme(theme);
   };
 
   const handleSave = async () => {
@@ -49,6 +93,15 @@ export function SettingsPage() {
     }
   };
 
+  const handlePreviewConfig = async () => {
+    try {
+      const json = await api.exportActiveSingboxConfig();
+      setPreviewJson(json);
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  };
+
   return (
     <div className="h-full flex flex-col p-6 gap-5 overflow-y-auto">
       <div className="flex items-center justify-between">
@@ -62,16 +115,21 @@ export function SettingsPage() {
         </div>
 
         <button
+          type="button"
           onClick={handleSave}
-          disabled={saving}
-          className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60 cursor-pointer"
+          disabled={saving || !isDirty}
+          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer disabled:opacity-50 ${
+            isDirty
+              ? "bg-[var(--accent)] text-white shadow-sm hover:opacity-95"
+              : "surface-card text-[var(--text-secondary)]"
+          }`}
         >
           {saving ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <Save className="w-3.5 h-3.5" />
+            <Save className="w-3.5 h-3.5" aria-hidden="true" />
           )}
-          <span>Save Changes</span>
+          <span>{isDirty ? "Save Changes" : "Saved"}</span>
         </button>
       </div>
 
@@ -82,49 +140,61 @@ export function SettingsPage() {
             General & Appearance
           </h2>
 
-          <div className="space-y-1.5">
-            <label className="text-xs text-[var(--text-secondary)]">
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-[var(--text-secondary)]">
               Theme
-            </label>
-            <div className="grid grid-cols-4 gap-1.5">
-              {(["system", "dark", "black", "light"] as ThemeMode[]).map(
-                (t) => (
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              {THEME_OPTIONS.map((t) => {
+                const active = draft.theme === t.id;
+                return (
                   <button
-                    key={t}
+                    key={t.id}
                     type="button"
-                    onClick={() => update("theme", t)}
-                    className={`py-2 rounded-xl text-xs font-medium capitalize border cursor-pointer ${
-                      draft.theme === t
-                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                        : "border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                    aria-pressed={active}
+                    onClick={() => handleThemeSelect(t.id)}
+                    className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                      active
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                        : "border-[var(--border-subtle)] hover:border-[var(--border-hover)]"
                     }`}
                   >
-                    {t}
+                    <div
+                      className="h-7 w-full rounded-lg border border-black/10 p-1.5 flex items-center justify-between mb-1.5"
+                      style={{ backgroundColor: t.bg }}
+                      aria-hidden="true"
+                    >
+                      <span
+                        className="w-3.5 h-3.5 rounded-sm"
+                        style={{ backgroundColor: t.card }}
+                      />
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: t.dot }}
+                      />
+                    </div>
+                    <div className="text-[11px] font-semibold text-[var(--text-primary)] text-center">
+                      {t.label}
+                    </div>
                   </button>
-                )
-              )}
+                );
+              })}
             </div>
           </div>
 
-          <label className="flex items-center justify-between text-xs text-[var(--text-primary)] cursor-pointer">
-            <span>Minimize to system tray on close</span>
-            <input
-              type="checkbox"
-              checked={draft.minimizeToTray}
-              onChange={(e) => update("minimizeToTray", e.target.checked)}
-              className="accent-[var(--accent)]"
-            />
-          </label>
+          <ToggleSwitch
+            checked={draft.minimizeToTray}
+            onChange={(val) => update("minimizeToTray", val)}
+            label="Minimize to system tray on close"
+            description="Keep tunnel running in background when window is closed"
+          />
 
-          <label className="flex items-center justify-between text-xs text-[var(--text-primary)] cursor-pointer">
-            <span>Allow LAN connections (bind 0.0.0.0)</span>
-            <input
-              type="checkbox"
-              checked={draft.allowLan}
-              onChange={(e) => update("allowLan", e.target.checked)}
-              className="accent-[var(--accent)]"
-            />
-          </label>
+          <ToggleSwitch
+            checked={draft.allowLan}
+            onChange={(val) => update("allowLan", val)}
+            label="Allow LAN connections"
+            description="Bind local proxy listeners on 0.0.0.0 instead of 127.0.0.1"
+          />
         </div>
 
         {/* Inbound & Ports */}
@@ -135,93 +205,107 @@ export function SettingsPage() {
 
           <div className="grid grid-cols-3 gap-3">
             <div className="space-y-1">
-              <label className="text-[11px] text-[var(--text-secondary)]">
+              <label
+                htmlFor="mixed-port"
+                className="text-[11px] font-medium text-[var(--text-secondary)]"
+              >
                 Mixed Port
               </label>
               <input
+                id="mixed-port"
                 type="number"
                 value={draft.mixedPort}
                 onChange={(e) => update("mixedPort", Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs tabular-nums text-[var(--text-primary)]"
+                className="surface-input w-full px-3 py-2 rounded-xl text-xs tabular-nums focus:outline-none"
               />
             </div>
             <div className="space-y-1">
-              <label className="text-[11px] text-[var(--text-secondary)]">
+              <label
+                htmlFor="http-port"
+                className="text-[11px] font-medium text-[var(--text-secondary)]"
+              >
                 HTTP Port
               </label>
               <input
+                id="http-port"
                 type="number"
                 value={draft.httpPort}
                 onChange={(e) => update("httpPort", Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs tabular-nums text-[var(--text-primary)]"
+                className="surface-input w-full px-3 py-2 rounded-xl text-xs tabular-nums focus:outline-none"
               />
             </div>
             <div className="space-y-1">
-              <label className="text-[11px] text-[var(--text-secondary)]">
+              <label
+                htmlFor="clash-port"
+                className="text-[11px] font-medium text-[var(--text-secondary)]"
+              >
                 Clash API Port
               </label>
               <input
+                id="clash-port"
                 type="number"
                 value={draft.clashApiPort}
                 onChange={(e) =>
                   update("clashApiPort", Number(e.target.value))
                 }
-                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs tabular-nums text-[var(--text-primary)]"
+                className="surface-input w-full px-3 py-2 rounded-xl text-xs tabular-nums focus:outline-none"
               />
             </div>
           </div>
         </div>
 
         {/* DNS & TLS Tricks */}
-        <div className="surface-card rounded-2xl p-4 space-y-3.5">
+        <div className="surface-card rounded-2xl p-4 space-y-4">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">
             DNS & TLS Tricks
           </h2>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="text-[11px] text-[var(--text-secondary)]">
+              <label
+                htmlFor="remote-dns"
+                className="text-[11px] font-medium text-[var(--text-secondary)]"
+              >
                 Remote DNS
               </label>
               <input
+                id="remote-dns"
                 type="text"
                 value={draft.remoteDns}
                 onChange={(e) => update("remoteDns", e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                className="surface-input w-full px-3 py-2 rounded-xl text-xs focus:outline-none"
               />
             </div>
             <div className="space-y-1">
-              <label className="text-[11px] text-[var(--text-secondary)]">
+              <label
+                htmlFor="direct-dns"
+                className="text-[11px] font-medium text-[var(--text-secondary)]"
+              >
                 Direct DNS
               </label>
               <input
+                id="direct-dns"
                 type="text"
                 value={draft.directDns}
                 onChange={(e) => update("directDns", e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                className="surface-input w-full px-3 py-2 rounded-xl text-xs focus:outline-none"
               />
             </div>
           </div>
 
-          <label className="flex items-center justify-between text-xs text-[var(--text-primary)] cursor-pointer">
-            <span>Enable TLS Fragment</span>
-            <input
-              type="checkbox"
-              checked={draft.tlsFragment}
-              onChange={(e) => update("tlsFragment", e.target.checked)}
-              className="accent-[var(--accent)]"
-            />
-          </label>
+          <ToggleSwitch
+            checked={draft.tlsFragment}
+            onChange={(val) => update("tlsFragment", val)}
+            label="Enable TLS Fragment"
+            description="Split TLS ClientHello packets to bypass SNI inspection"
+          />
 
-          <label className="flex items-center justify-between text-xs text-[var(--text-primary)] cursor-pointer">
-            <span>Enable Multiplex (h2mux)</span>
-            <input
-              type="checkbox"
-              checked={draft.enableMux}
-              onChange={(e) => update("enableMux", e.target.checked)}
-              className="accent-[var(--accent)]"
-            />
-          </label>
+          <ToggleSwitch
+            checked={draft.enableMux}
+            onChange={(val) => update("enableMux", val)}
+            label="Enable Multiplex (h2mux)"
+            description="Multiplex TCP streams over a single proxy connection"
+          />
         </div>
 
         {/* Core Engine */}
@@ -230,12 +314,14 @@ export function SettingsPage() {
             sing-box Core Engine
           </h2>
 
-          <div className="rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)] p-3 text-xs space-y-1">
+          <div className="rounded-xl surface-elevated p-3 text-xs space-y-1">
             <div className="flex items-center justify-between">
               <span className="text-[var(--text-secondary)]">Status</span>
               <span
                 className={
-                  coreInfo.installed ? "text-emerald-400 font-medium" : "text-amber-400 font-medium"
+                  coreInfo.installed
+                    ? "text-emerald-500 font-semibold"
+                    : "text-amber-500 font-semibold"
                 }
               >
                 {coreInfo.installed
@@ -251,17 +337,21 @@ export function SettingsPage() {
           </div>
 
           <div className="space-y-1">
-            <label className="text-[11px] text-[var(--text-secondary)]">
+            <label
+              htmlFor="custom-core-path"
+              className="text-[11px] font-medium text-[var(--text-secondary)]"
+            >
               Custom sing-box binary path (optional)
             </label>
             <input
+              id="custom-core-path"
               type="text"
               value={draft.customCorePath ?? ""}
               onChange={(e) =>
                 update("customCorePath", e.target.value || null)
               }
               placeholder="/usr/bin/sing-box"
-              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)]"
+              className="surface-input w-full px-3 py-2 rounded-xl text-xs font-mono focus:outline-none"
             />
           </div>
 
@@ -273,9 +363,9 @@ export function SettingsPage() {
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
               {downloading ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
               )}
               <span>{coreInfo.installed ? "Update Core" : "Download Core"}</span>
             </button>
@@ -286,16 +376,61 @@ export function SettingsPage() {
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl surface-elevated text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer"
             >
               {copiedConfig ? (
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
               ) : (
-                <FileJson className="w-3.5 h-3.5" />
+                <FileJson className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              <span>Copy sing-box JSON</span>
-              <Copy className="w-3 h-3 text-[var(--text-muted)]" />
+              <span>Copy JSON</span>
+              <Copy className="w-3 h-3 text-[var(--text-muted)]" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePreviewConfig}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl surface-elevated text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Preview JSON</span>
             </button>
           </div>
         </div>
       </div>
+
+      {previewJson && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewJson(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="config-preview-title"
+            className="surface-card w-full max-w-2xl max-h-[80vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-subtle)]">
+              <h2
+                id="config-preview-title"
+                className="text-sm font-semibold text-[var(--text-primary)]"
+              >
+                Generated sing-box Configuration
+              </h2>
+              <button
+                type="button"
+                aria-label="Close config preview"
+                onClick={() => setPreviewJson(null)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] interactive-hover cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <pre className="flex-1 overflow-auto p-4 text-[11px] font-mono text-[var(--text-primary)] select-text">
+              {previewJson}
+            </pre>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

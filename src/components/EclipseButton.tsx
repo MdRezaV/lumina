@@ -20,7 +20,7 @@ export function EclipseButton({
   const isError = status === "error";
 
   const ringColor = isConnected
-    ? "#10B981"
+    ? "#22C55E"
     : isTransitioning
       ? "#F59E0B"
       : isError
@@ -44,14 +44,28 @@ export function EclipseButton({
             ? "Connection Failed"
             : "Tap to Connect";
 
+  const subtitleText =
+    status === "connected"
+      ? "Tunnel active & protected"
+      : status === "connecting"
+        ? "Establishing secure route"
+        : status === "disconnecting"
+          ? "Closing active tunnel"
+          : status === "error"
+            ? "Check logs or node settings"
+            : disabled
+              ? "Add a profile and core to start"
+              : "Ready to connect";
+
   return (
-    <div className="flex flex-col items-center gap-4">
+    <div className="flex flex-col items-center gap-3.5">
       <button
         type="button"
         disabled={disabled || isTransitioning}
         onClick={onClick}
         aria-label={statusText}
-        className="relative group w-44 h-44 rounded-full flex items-center justify-center focus:outline-none cursor-pointer disabled:cursor-not-allowed transition-transform active:scale-[0.97]"
+        aria-pressed={isConnected}
+        className="relative group w-44 h-44 rounded-full flex items-center justify-center cursor-pointer disabled:cursor-not-allowed transition-transform duration-150 active:scale-[0.97]"
       >
         {/* Outer eclipse corona glow */}
         <div
@@ -68,6 +82,7 @@ export function EclipseButton({
           className={`absolute inset-0 w-full h-full ${
             isTransitioning ? "animate-spin-slow" : ""
           }`}
+          aria-hidden="true"
         >
           <defs>
             <linearGradient
@@ -86,15 +101,16 @@ export function EclipseButton({
             </linearGradient>
           </defs>
 
-          {/* Subtle outer track */}
+          {/* Outer compass track */}
           <circle
             cx="90"
             cy="90"
-            r="82"
+            r="83"
             fill="none"
             stroke="currentColor"
-            strokeOpacity="0.08"
-            strokeWidth="2"
+            strokeOpacity="0.1"
+            strokeWidth="1.5"
+            strokeDasharray="3 5"
           />
 
           {/* Primary eclipse arc */}
@@ -115,20 +131,21 @@ export function EclipseButton({
         <div
           className={`relative z-10 w-32 h-32 rounded-full flex flex-col items-center justify-center border transition-all duration-300 shadow-xl ${
             isConnected
-              ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-300"
+              ? "bg-emerald-500/15 border-emerald-500/45"
               : isError
-                ? "bg-rose-500/12 border-rose-400/35 text-rose-300"
-                : "bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] group-hover:border-indigo-400/40"
+                ? "bg-rose-500/12 border-rose-500/40"
+                : "bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] group-hover:border-[var(--accent)]"
           }`}
         >
           <Power
-            className={`w-9 h-9 transition-transform duration-300 group-hover:scale-105 ${
+            aria-hidden="true"
+            className={`w-9 h-9 transition-transform duration-200 group-hover:scale-105 ${
               isConnected
-                ? "text-emerald-400"
+                ? "text-emerald-500"
                 : isTransitioning
-                  ? "text-amber-400"
+                  ? "text-amber-500"
                   : isError
-                    ? "text-rose-400"
+                    ? "text-rose-500"
                     : "text-[var(--accent)]"
             }`}
           />
@@ -139,14 +156,15 @@ export function EclipseButton({
         <div
           className={`text-sm font-semibold tracking-tight ${
             isConnected
-              ? "text-emerald-400"
+              ? "text-emerald-500"
               : isError
-                ? "text-rose-400"
+                ? "text-rose-500"
                 : "text-[var(--text-primary)]"
           }`}
         >
           {statusText}
         </div>
+        <div className="text-xs text-[var(--text-muted)]">{subtitleText}</div>
       </div>
     </div>
   );

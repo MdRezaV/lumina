@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { Plus, Shield, Trash2 } from "lucide-react";
+import { Check, Plus, Shield, Trash2 } from "lucide-react";
+import { ToggleSwitch } from "../components/ToggleSwitch";
 import { useLumina } from "../store/useLuminaStore";
 import type {
   RegionPreset,
@@ -82,16 +83,23 @@ export function RoutingPage() {
             return (
               <button
                 key={p.id}
+                type="button"
+                aria-pressed={active}
                 onClick={() => handleRegionChange(p.id)}
                 className={`surface-card rounded-2xl p-3 text-left transition-all cursor-pointer ${
                   active
                     ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                    : "hover:border-white/20"
+                    : "hover:border-[var(--border-hover)]"
                 }`}
               >
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <Shield className="w-3.5 h-3.5 text-[var(--accent)]" />
-                  <span>{p.label}</span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                    <Shield className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                    <span>{p.label}</span>
+                  </div>
+                  {active && (
+                    <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
+                  )}
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)] mt-1">
                   {p.desc}
@@ -112,9 +120,10 @@ export function RoutingPage() {
           className="surface-card rounded-2xl p-3.5 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center"
         >
           <select
+            aria-label="Match type"
             value={matchType}
             onChange={(e) => setMatchType(e.target.value as RuleMatchType)}
-            className="sm:col-span-3 px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+            className="surface-input sm:col-span-3 px-3 py-2 rounded-xl text-xs"
           >
             <option value="domainSuffix">Domain Suffix</option>
             <option value="domain">Exact Domain</option>
@@ -125,17 +134,19 @@ export function RoutingPage() {
 
           <input
             type="text"
+            aria-label="Rule value"
             required
             value={value}
             onChange={(e) => setValue(e.target.value)}
             placeholder="e.g. .example.com or 10.0.0.0/8"
-            className="sm:col-span-4 px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
+            className="surface-input sm:col-span-4 px-3 py-2 rounded-xl text-xs placeholder:text-[var(--text-muted)] focus:outline-none"
           />
 
           <select
+            aria-label="Rule action"
             value={action}
             onChange={(e) => setAction(e.target.value as RuleAction)}
-            className="sm:col-span-2 px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+            className="surface-input sm:col-span-2 px-3 py-2 rounded-xl text-xs"
           >
             <option value="direct">Direct</option>
             <option value="proxy">Proxy</option>
@@ -144,17 +155,19 @@ export function RoutingPage() {
 
           <input
             type="text"
+            aria-label="Rule note"
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Note (optional)"
-            className="sm:col-span-2 px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            className="surface-input sm:col-span-2 px-3 py-2 rounded-xl text-xs placeholder:text-[var(--text-muted)] focus:outline-none"
           />
 
           <button
             type="submit"
+            aria-label="Add rule"
             className="sm:col-span-1 flex items-center justify-center py-2 px-3 rounded-xl bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-95 cursor-pointer"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4" aria-hidden="true" />
           </button>
         </form>
 
@@ -170,13 +183,12 @@ export function RoutingPage() {
                 className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
                     checked={rule.enabled}
                     onChange={() => toggleRule(rule.id)}
-                    className="rounded accent-[var(--accent)] cursor-pointer"
+                    label=""
                   />
-                  <span className="px-2 py-0.5 rounded bg-white/5 text-[11px] text-[var(--text-secondary)]">
+                  <span className="px-2 py-0.5 rounded bg-[var(--bg-pill)] text-[11px] font-medium text-[var(--text-secondary)]">
                     {rule.matchType}
                   </span>
                   <span className="font-mono text-[var(--text-primary)] truncate">
@@ -193,19 +205,21 @@ export function RoutingPage() {
                   <span
                     className={`uppercase text-[10px] font-semibold px-2 py-0.5 rounded-full ${
                       rule.action === "direct"
-                        ? "bg-emerald-500/15 text-emerald-400"
+                        ? "bg-emerald-500/15 text-emerald-500"
                         : rule.action === "block"
-                          ? "bg-rose-500/15 text-rose-400"
-                          : "bg-indigo-500/15 text-indigo-300"
+                          ? "bg-rose-500/15 text-rose-500"
+                          : "bg-[var(--accent-soft)] text-[var(--accent)]"
                     }`}
                   >
                     {rule.action}
                   </span>
                   <button
+                    type="button"
+                    aria-label={`Delete rule ${rule.value}`}
                     onClick={() => deleteRule(rule.id)}
-                    className="p-1.5 rounded-lg hover:bg-rose-500/15 text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                    className="p-1.5 rounded-lg hover:bg-rose-500/15 text-[var(--text-muted)] hover:text-rose-500 cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </div>

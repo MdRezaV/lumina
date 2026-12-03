@@ -40,6 +40,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   customCorePath: null,
 };
 
+export interface TrafficSample {
+  up: number;
+  down: number;
+}
+
+const HISTORY_LEN = 24;
+const emptyHistory = (): TrafficSample[] =>
+  Array.from({ length: HISTORY_LEN }, () => ({ up: 0, down: 0 }));
+
 interface LuminaContextValue {
   loading: boolean;
   activeTab: NavTab;
@@ -52,15 +61,23 @@ interface LuminaContextValue {
   rules: RouteRule[];
   connection: ConnectionSnapshot;
   stats: TrafficStats;
+  trafficHistory: TrafficSample[];
   logs: LogEntry[];
   coreInfo: CoreInfo;
   toast: { message: string; kind: "info" | "error" | "success" } | null;
   showToast: (message: string, kind?: "info" | "error" | "success") => void;
+  dismissToast: () => void;
+  previewTheme: (theme: ThemeMode) => void;
   refreshBootstrap: () => Promise<void>;
   toggleConnect: () => Promise<void>;
   addProfileFromContent: (name: string, content: string) => Promise<void>;
   addProfileFromUrl: (name: string, url: string) => Promise<void>;
   updateProfileSubscription: (profileId: string) => Promise<void>;
+  updateProfileMeta: (
+    profileId: string,
+    name: string,
+    url: string | null
+  ) => Promise<void>;
   deleteProfile: (profileId: string) => Promise<void>;
   setActiveProfile: (profileId: string) => Promise<void>;
   selectProxyNode: (profileId: string, nodeId: string) => Promise<void>;
@@ -76,7 +93,7 @@ interface LuminaContextValue {
 
 const LuminaContext = createContext<LuminaContextValue | null>(null);
 
-function applyThemeClass(theme: ThemeMode) {
+export function applyThemeClass(theme: ThemeMode) {
   const root = document.documentElement;
   root.classList.remove("dark", "light", "black");
   if (theme === "system") {
@@ -106,6 +123,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     totalDown: 0,
     uptimeSecs: 0,
   });
+  const [trafficHistory, setTrafficHistory] =
+    useState<TrafficSample[]>(emptyHistory);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [coreInfo, setCoreInfo] = useState<CoreInfo>({ installed: false });
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -114,12 +133,14 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     kind: "info" | "error" | "success";
   } | null>(null);
 
+  const dismissToast = useCallback(() => setToast(null), []);
+
   const showToast = useCallback(
     (message: string, kind: "info" | "error" | "success" = "info") => {
       setToast({ message, kind });
       setTimeout(() => {
         setToast((cur) => (cur?.message === message ? null : cur));
-      }, 3600);
+      }, 3800);
     },
     []
   );
@@ -145,8 +166,19 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     refreshBootstrap();
     const unlisteners: Promise<() => void>[] = [
-      onStatusEvent((snap) => setConnection(snap)),
-      onStatsEvent((s) => setStats(s)),
+      onStatusEvent((snap) => {
+        setConnection(snap);
+        if (snap.status === "disconnected") {
+          setTrafficHistory(emptyHistory());
+        }
+      }),
+      onStatsEvent((s) => {
+        setStats(s);
+        setTrafficHistory((prev) => [
+          ...prev.slice(1),
+          { up: s.upSpeed, down: s.downSpeed },
+        ]);
+      }),
       onLogEvent((entry) =>
         setLogs((prev) => [...prev.slice(-599), entry])
       ),
@@ -226,6 +258,17 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
+  const updateProfileMeta = useCallback(
+    async (profileId: string, name: string, url: string | null) => {
+      const updated = await api.updateProfileMeta(profileId, name, url);
+      setProfiles((prev) =>
+        prev.map((p) => (p.id === profileId ? updated : p))
+      );
+      showToast(`Saved "${updated.name}"`, "success");
+    },
+    [showToast]
+  );
+
   const deleteProfile = useCallback(
     async (profileId: string) => {
       await api.deleteProfile(profileId);
@@ -241,13 +284,10 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
-  const setActiveProfile = useCallback(
-    async (profileId: string) => {
-      await api.setActiveProfile(profileId);
-      setActiveProfileId(profileId);
-    },
-    []
-  );
+  const setActiveProfile = useCallback(async (profileId: string) => {
+    await api.setActiveProfile(profileId);
+    setActiveProfileId(profileId);
+  }, []);
 
   const selectProxyNode = useCallback(
     async (profileId: string, nodeId: string) => {
@@ -301,14 +341,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
-  const saveSettings = useCallback(
-    async (next: AppSettings) => {
-      const saved = await api.saveSettings(next);
-      setSettings(saved);
-      applyThemeClass(saved.theme);
-    },
-    []
-  );
+  const saveSettings = useCallback(async (next: AppSettings) => {
+    const saved = await api.saveSettings(next);
+    setSettings(saved);
+    applyThemeClass(saved.theme);
+  }, []);
 
   const saveRouteRules = useCallback(async (next: RouteRule[]) => {
     const saved = await api.saveRouteRules(next);
@@ -325,10 +362,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       showToast("Downloading sing-box core...", "info");
       const info = await api.downloadCore();
       setCoreInfo(info);
-      showToast(
-        `sing-box ${info.version ?? ""} installed`,
-        "success"
-      );
+      showToast(`sing-box ${info.version ?? ""} installed`, "success");
     } catch (err) {
       showToast(String(err), "error");
     }
@@ -346,15 +380,19 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     rules,
     connection,
     stats,
+    trafficHistory,
     logs,
     coreInfo,
     toast,
     showToast,
+    dismissToast,
+    previewTheme: applyThemeClass,
     refreshBootstrap,
     toggleConnect,
     addProfileFromContent,
     addProfileFromUrl,
     updateProfileSubscription,
+    updateProfileMeta,
     deleteProfile,
     setActiveProfile,
     selectProxyNode,

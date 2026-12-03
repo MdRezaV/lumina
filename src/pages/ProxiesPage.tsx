@@ -6,6 +6,7 @@ import {
   Search,
   Zap,
 } from "lucide-react";
+import { SignalBars } from "../components/SignalBars";
 import { latencyTone } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
 
@@ -22,20 +23,34 @@ export function ProxiesPage() {
   } = useLumina();
 
   const [query, setQuery] = useState("");
+  const [protocolFilter, setProtocolFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<SortBy>("default");
   const [testingAll, setTestingAll] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
 
+  const availableProtocols = useMemo(() => {
+    if (!activeProfile) return [];
+    const set = new Set(activeProfile.nodes.map((n) => n.protocol));
+    return Array.from(set);
+  }, [activeProfile]);
+
   const nodes = useMemo(() => {
     if (!activeProfile) return [];
     const q = query.trim().toLowerCase();
-    const filtered = activeProfile.nodes.filter(
-      (n) =>
-        !q ||
-        n.name.toLowerCase().includes(q) ||
-        n.protocol.toLowerCase().includes(q) ||
-        n.server.toLowerCase().includes(q)
-    );
+    const filtered = activeProfile.nodes.filter((n) => {
+      if (protocolFilter !== "all" && n.protocol !== protocolFilter) {
+        return false;
+      }
+      if (
+        q &&
+        !n.name.toLowerCase().includes(q) &&
+        !n.protocol.toLowerCase().includes(q) &&
+        !n.server.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
     if (sortBy === "latency") {
       return [...filtered].sort((a, b) => {
         const la = a.latencyMs ?? Number.MAX_SAFE_INTEGER;
@@ -47,7 +62,7 @@ export function ProxiesPage() {
       return [...filtered].sort((a, b) => a.name.localeCompare(b.name));
     }
     return filtered;
-  }, [activeProfile, query, sortBy]);
+  }, [activeProfile, query, protocolFilter, sortBy]);
 
   if (!activeProfile) {
     return (
@@ -59,6 +74,7 @@ export function ProxiesPage() {
           Add or select a profile first to browse and test proxy nodes.
         </div>
         <button
+          type="button"
           onClick={() => setAddModalOpen(true)}
           className="px-4 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-semibold cursor-pointer"
         >
@@ -97,54 +113,84 @@ export function ProxiesPage() {
             Proxies
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            {activeProfile.name} • {activeProfile.nodes.length} servers
+            {activeProfile.name} • {nodes.length} of {activeProfile.nodes.length} servers
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <button
+            type="button"
             onClick={handlePickFastest}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl surface-card text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl surface-card text-xs font-medium text-[var(--text-primary)] interactive-hover cursor-pointer"
           >
-            <Zap className="w-3.5 h-3.5 text-amber-400" />
+            <Zap className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
             <span>Fastest</span>
           </button>
           <button
+            type="button"
             onClick={handleTestAll}
             disabled={testingAll}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60 cursor-pointer"
           >
             {testingAll ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
             ) : (
-              <Activity className="w-3.5 h-3.5" />
+              <Activity className="w-3.5 h-3.5" aria-hidden="true" />
             )}
             <span>{testingAll ? "Testing..." : "Test All"}</span>
           </button>
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
+      <div className="flex flex-wrap items-center gap-2.5">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search
+            className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2"
+            aria-hidden="true"
+          />
           <input
             type="text"
+            aria-label="Filter proxy servers"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter by name, protocol, or server..."
-            className="w-full pl-9 pr-3.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
+            className="surface-input w-full pl-9 pr-3.5 py-2 rounded-xl text-xs placeholder:text-[var(--text-muted)] focus:outline-none"
           />
         </div>
+
         <select
+          aria-label="Sort proxies"
           value={sortBy}
           onChange={(e) => setSortBy(e.target.value as SortBy)}
-          className="px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none"
+          className="surface-input px-3 py-2 rounded-xl text-xs focus:outline-none"
         >
           <option value="default">Sort: Default</option>
           <option value="latency">Sort: Latency</option>
           <option value="name">Sort: Name</option>
         </select>
       </div>
+
+      {availableProtocols.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {["all", ...availableProtocols].map((proto) => {
+            const active = protocolFilter === proto;
+            return (
+              <button
+                key={proto}
+                type="button"
+                onClick={() => setProtocolFilter(proto)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold uppercase transition-colors cursor-pointer ${
+                  active
+                    ? "bg-[var(--accent)] text-white"
+                    : "bg-[var(--bg-pill)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {proto}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto pr-1">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -155,18 +201,30 @@ export function ProxiesPage() {
             return (
               <div
                 key={node.id}
+                role="button"
+                tabIndex={0}
+                aria-pressed={isSelected}
                 onClick={() => selectProxyNode(activeProfile.id, node.id)}
-                className={`surface-card rounded-2xl p-3.5 flex flex-col justify-between gap-3 transition-all cursor-pointer ${
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    selectProxyNode(activeProfile.id, node.id);
+                  }
+                }}
+                className={`relative surface-card rounded-2xl p-3.5 flex flex-col justify-between gap-3 transition-all cursor-pointer ${
                   isSelected
                     ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                    : "hover:border-white/20"
+                    : "hover:border-[var(--border-hover)]"
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       {isSelected && (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                        <CheckCircle2
+                          className="w-3.5 h-3.5 text-[var(--accent)] shrink-0"
+                          aria-hidden="true"
+                        />
                       )}
                       <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
                         {node.name}
@@ -180,14 +238,14 @@ export function ProxiesPage() {
 
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
-                    <span className="uppercase text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white/5 text-[var(--text-secondary)]">
+                    <span className="uppercase text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--bg-pill)] text-[var(--text-secondary)]">
                       {node.protocol}
                     </span>
-                    <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-[var(--text-muted)]">
+                    <span className="uppercase text-[10px] font-medium px-1.5 py-0.5 rounded bg-[var(--bg-pill)] text-[var(--text-muted)]">
                       {node.transport.network}
                     </span>
                     {node.tls.realityPublicKey && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300">
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)]">
                         REALITY
                       </span>
                     )}
@@ -195,6 +253,7 @@ export function ProxiesPage() {
 
                   <button
                     type="button"
+                    aria-label={`Test latency for ${node.name}`}
                     onClick={async (e) => {
                       e.stopPropagation();
                       setTestingId(node.id);
@@ -204,13 +263,9 @@ export function ProxiesPage() {
                         setTestingId(null);
                       }
                     }}
-                    className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] tabular-nums cursor-pointer"
+                    className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[var(--bg-pill)] hover:opacity-85 text-[11px] font-medium tabular-nums cursor-pointer"
                   >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        isTesting ? "bg-[var(--accent)] animate-ping" : lat.dotClass
-                      }`}
-                    />
+                    <SignalBars latencyMs={node.latencyMs} />
                     <span className={lat.colorClass}>
                       {isTesting ? "..." : lat.label}
                     </span>

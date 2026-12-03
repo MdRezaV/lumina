@@ -1,39 +1,66 @@
 @import "tailwindcss";
 
 :root {
-  --bg-app: #090c12;
-  --bg-surface: #101622;
-  --bg-surface-elevated: #161f30;
-  --border-subtle: rgba(148, 163, 184, 0.12);
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --bg-app: #0b1120;
+  --bg-surface: #131b2e;
+  --bg-surface-elevated: #1a243b;
+  --bg-hover: rgba(148, 163, 184, 0.09);
+  --bg-pill: rgba(148, 163, 184, 0.12);
+  --bg-input: #0e1526;
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --border-hover: rgba(148, 163, 184, 0.28);
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #8a99b0;
   --accent: #5b7cfa;
-  --accent-soft: rgba(91, 124, 250, 0.14);
+  --accent-soft: rgba(91, 124, 250, 0.15);
+  --connected: #22c55e;
+  --connected-soft: rgba(34, 197, 94, 0.15);
+  --destructive: #f43f5e;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 4px 16px rgba(0, 0, 0, 0.18);
+  --map-dot: rgba(148, 163, 184, 0.14);
 }
 
 html.light {
-  --bg-app: #f4f6fb;
+  --bg-app: #f4f6fa;
   --bg-surface: #ffffff;
-  --bg-surface-elevated: #eef2f9;
-  --border-subtle: rgba(15, 23, 42, 0.09);
+  --bg-surface-elevated: #edf1f7;
+  --bg-hover: rgba(15, 23, 42, 0.05);
+  --bg-pill: rgba(15, 23, 42, 0.07);
+  --bg-input: #f8fafc;
+  --border-subtle: rgba(15, 23, 42, 0.1);
+  --border-hover: rgba(15, 23, 42, 0.22);
   --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --accent: #4361ee;
-  --accent-soft: rgba(67, 97, 238, 0.1);
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --accent: #3b5bdb;
+  --accent-soft: rgba(59, 91, 219, 0.1);
+  --connected: #16a34a;
+  --connected-soft: rgba(22, 163, 74, 0.12);
+  --destructive: #dc2626;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.04);
+  --map-dot: rgba(15, 23, 42, 0.09);
 }
 
 html.black {
   --bg-app: #000000;
-  --bg-surface: #0a0c10;
-  --bg-surface-elevated: #12161f;
-  --border-subtle: rgba(148, 163, 184, 0.12);
+  --bg-surface: #0a0d14;
+  --bg-surface-elevated: #121722;
+  --bg-hover: rgba(148, 163, 184, 0.1);
+  --bg-pill: rgba(148, 163, 184, 0.14);
+  --bg-input: #05070b;
+  --border-subtle: rgba(148, 163, 184, 0.15);
+  --border-hover: rgba(148, 163, 184, 0.3);
   --text-primary: #f8fafc;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-secondary: #cbd5e1;
+  --text-muted: #8a99b0;
   --accent: #5b7cfa;
-  --accent-soft: rgba(91, 124, 250, 0.16);
+  --accent-soft: rgba(91, 124, 250, 0.18);
+  --connected: #22c55e;
+  --connected-soft: rgba(34, 197, 94, 0.18);
+  --destructive: #f43f5e;
+  --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.04);
+  --map-dot: rgba(148, 163, 184, 0.14);
 }
 
 body {
@@ -42,6 +69,12 @@ body {
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   overflow: hidden;
   user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .tabular-nums {
@@ -51,11 +84,30 @@ body {
 .surface-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
 }
 
 .surface-elevated {
   background-color: var(--bg-surface-elevated);
   border: 1px solid var(--border-subtle);
+}
+
+.surface-input {
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.surface-input:focus {
+  border-color: var(--accent);
+}
+
+.interactive-hover {
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, transform 120ms ease;
+}
+
+.interactive-hover:hover {
+  background-color: var(--bg-hover);
 }
 
 /* Custom subtle scrollbars */
@@ -69,12 +121,12 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
+  background: var(--border-hover);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.38);
+  background: var(--text-muted);
 }
 
 @keyframes spin-slow {
@@ -87,5 +139,15 @@ body {
 }
 
 .animate-spin-slow {
-  animation: spin-slow 2.2s linear infinite;
+  animation: spin-slow 2.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
