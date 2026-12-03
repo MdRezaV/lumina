@@ -1,0 +1,158 @@
+export type ProxyProtocol =
+  | "vless"
+  | "vmess"
+  | "trojan"
+  | "shadowsocks"
+  | "hysteria2"
+  | "tuic"
+  | "wireguard";
+
+export interface TransportSettings {
+  network: string;
+  path?: string | null;
+  host?: string | null;
+  serviceName?: string | null;
+}
+
+export interface TlsSettings {
+  enabled: boolean;
+  serverName?: string | null;
+  insecure: boolean;
+  alpn: string[];
+  fingerprint?: string | null;
+  realityPublicKey?: string | null;
+  realityShortId?: string | null;
+}
+
+export interface ProxyNode {
+  id: string;
+  name: string;
+  protocol: ProxyProtocol;
+  server: string;
+  port: number;
+  uuidOrPassword: string;
+  method?: string | null;
+  flow?: string | null;
+  obfs?: string | null;
+  obfsPassword?: string | null;
+  congestionControl?: string | null;
+  transport: TransportSettings;
+  tls: TlsSettings;
+  rawUri: string;
+  latencyMs?: number | null;
+}
+
+export interface SubscriptionInfo {
+  upload?: number | null;
+  download?: number | null;
+  total?: number | null;
+  expire?: number | null;
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  url?: string | null;
+  nodes: ProxyNode[];
+  activeNodeId?: string | null;
+  subscriptionInfo?: SubscriptionInfo | null;
+  lastUpdated: string;
+  autoUpdateHours: number;
+}
+
+export type ProxyMode = "systemProxy" | "proxyOnly" | "tun";
+export type RegionPreset = "global" | "bypassLan" | "iran" | "china" | "russia";
+export type RuleMatchType =
+  | "domain"
+  | "domainSuffix"
+  | "domainKeyword"
+  | "ipCidr"
+  | "port";
+export type RuleAction = "proxy" | "direct" | "block";
+export type ThemeMode = "system" | "dark" | "light" | "black";
+
+export interface RouteRule {
+  id: string;
+  enabled: boolean;
+  matchType: RuleMatchType;
+  value: string;
+  action: RuleAction;
+  note?: string | null;
+}
+
+export interface AppSettings {
+  theme: ThemeMode;
+  proxyMode: ProxyMode;
+  mixedPort: number;
+  httpPort: number;
+  clashApiPort: number;
+  allowLan: boolean;
+  remoteDns: string;
+  directDns: string;
+  fakeIp: boolean;
+  regionPreset: RegionPreset;
+  tlsFragment: boolean;
+  tlsFragmentLength: string;
+  tlsFragmentInterval: string;
+  enableMux: boolean;
+  autoConnect: boolean;
+  minimizeToTray: boolean;
+  customCorePath?: string | null;
+}
+
+export type ConnectionStatus =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "disconnecting"
+  | "error";
+
+export interface ConnectionSnapshot {
+  status: ConnectionStatus;
+  error?: string | null;
+  activeProfileId?: string | null;
+  activeNodeId?: string | null;
+  activeNodeName?: string | null;
+  connectedSince?: number | null;
+}
+
+export interface TrafficStats {
+  upSpeed: number;
+  downSpeed: number;
+  totalUp: number;
+  totalDown: number;
+  uptimeSecs: number;
+}
+
+export type LogLevel = "debug" | "info" | "warn" | "error";
+
+export interface LogEntry {
+  timestamp: string;
+  level: LogLevel;
+  source: string;
+  message: string;
+}
+
+export interface CoreInfo {
+  installed: boolean;
+  path?: string | null;
+  version?: string | null;
+}
+
+export interface BootstrapState {
+  profiles: Profile[];
+  activeProfileId?: string | null;
+  settings: AppSettings;
+  rules: RouteRule[];
+  connection: ConnectionSnapshot;
+  coreInfo: CoreInfo;
+  logs: LogEntry[];
+}
+
+export type NavTab =
+  | "home"
+  | "proxies"
+  | "profiles"
+  | "routing"
+  | "logs"
+  | "settings";

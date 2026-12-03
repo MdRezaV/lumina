@@ -1,0 +1,15 @@
+# Reference repository
+repo/
+
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

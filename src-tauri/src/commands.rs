@@ -1,0 +1,553 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use tauri::{AppHandle, Manager, State};
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+use crate::config_gen::{generate_singbox_config, node_tag};
+use crate::core_manager::{
+    download_singbox_core, emit_status, get_core_info as query_core_info, push_log, start_core,
+    stop_core, switch_active_proxy, SharedCore,
+};
+use crate::latency::test_all_nodes;
+use crate::models::{
+    AppSettings, BootstrapState, ConnectionStatus, CoreInfo, LogLevel, PersistedState, Profile,
+    ProxyMode, RouteRule, SubscriptionInfo,
+};
+use crate::parser::{parse_content, parse_subscription_userinfo};
+use crate::storage::Storage;
+use crate::system_proxy::{apply_system_proxy, clear_system_proxy};
+
+pub struct AppState {
+    pub storage: Arc<Storage>,
+    pub core: SharedCore,
+    pub profiles: Arc<Mutex<Vec<Profile>>>,
+    pub active_profile_id: Arc<Mutex<Option<String>>>,
+    pub settings: Arc<Mutex<AppSettings>>,
+    pub rules: Arc<Mutex<Vec<RouteRule>>>,
+}
+
+impl AppState {
+    pub fn app_data_dir(&self) -> PathBuf {
+        self.storage.base_dir().to_path_buf()
+    }
+}
+
+#[tauri::command]
+pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapState, String> {
+    let profiles = state.profiles.lock().await.clone();
+    let active_profile_id = state.active_profile_id.lock().await.clone();
+    let settings = state.settings.lock().await.clone();
+    let rules = state.rules.lock().await.clone();
+    let core_guard = state.core.lock().await;
+    let connection = core_guard.connection.clone();
+    let logs = core_guard.logs.iter().cloned().collect();
+    drop(core_guard);
+    let core_info = query_core_info(&state.app_data_dir(), &settings);
+
+    Ok(BootstrapState {
+        profiles,
+        active_profile_id,
+        settings,
+        rules,
+        connection,
+        core_info,
+        logs,
+    })
+}
+
+#[tauri::command]
+pub async fn add_profile_from_content(
+    state: State<'_, AppState>,
+    name: String,
+    content: String,
+) -> Result<Profile, String> {
+    let nodes = parse_content(&content);
+    if nodes.is_empty() {
+        return Err("No valid proxy nodes found in the provided content.".to_string());
+    }
+    let first_node_id = nodes.first().map(|n| n.id.clone());
+    let profile = Profile {
+        id: Uuid::new_v4().to_string(),
+        name: if name.trim().is_empty() {
+            format!("Profile {}", Utc::now().format("%m-%d %H:%M"))
+        } else {
+            name.trim().to_string()
+        },
+        url: None,
+        nodes,
+        active_node_id: first_node_id,
+        subscription_info: None,
+        last_updated: Utc::now().to_rfc3339(),
+        auto_update_hours: 0,
+    };
+
+    let mut profiles = state.profiles.lock().await;
+    profiles.push(profile.clone());
+    state.storage.save_profiles(&profiles)?;
+
+    let mut active_id = state.active_profile_id.lock().await;
+    if active_id.is_none() {
+        *active_id = Some(profile.id.clone());
+        state.storage.save_state(&PersistedState {
+            active_profile_id: active_id.clone(),
+        })?;
+    }
+
+    Ok(profile)
+}
+
+async fn fetch_subscription(
+    url: &str,
+) -> Result<(Vec<crate::models::ProxyNode>, Option<SubscriptionInfo>, Option<String>), String> {
+    let client = reqwest::Client::builder()
+        .user_agent("HiddifyNext/2.0.5 (Lumina)")
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+
+    let resp = client
+        .get(url.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch subscription URL: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Subscription server returned error: {e}"))?;
+
+    let sub_info = resp
+        .headers()
+        .get("subscription-userinfo")
+        .and_then(|v| v.to_str().ok())
+        .map(parse_subscription_userinfo);
+
+    let remote_title = resp
+        .headers()
+        .get("profile-title")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed to read subscription body: {e}"))?;
+
+    let nodes = parse_content(&body);
+    if nodes.is_empty() {
+        return Err("Subscription returned no supported proxy nodes.".to_string());
+    }
+
+    Ok((nodes, sub_info, remote_title))
+}
+
+#[tauri::command]
+pub async fn add_profile_from_url(
+    state: State<'_, AppState>,
+    name: String,
+    url: String,
+) -> Result<Profile, String> {
+    let trimmed_url = url.trim().to_string();
+    if !(trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://")) {
+        return Err("Subscription URL must start with http:// or https://".to_string());
+    }
+
+    let (nodes, sub_info, remote_title) = fetch_subscription(&trimmed_url).await?;
+    let first_node_id = nodes.first().map(|n| n.id.clone());
+    let resolved_name = if !name.trim().is_empty() {
+        name.trim().to_string()
+    } else if let Some(title) = remote_title {
+        title
+    } else {
+        url::Url::parse(&trimmed_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_string()))
+            .unwrap_or_else(|| "Subscription".to_string())
+    };
+
+    let profile = Profile {
+        id: Uuid::new_v4().to_string(),
+        name: resolved_name,
+        url: Some(trimmed_url),
+        nodes,
+        active_node_id: first_node_id,
+        subscription_info: sub_info,
+        last_updated: Utc::now().to_rfc3339(),
+        auto_update_hours: 12,
+    };
+
+    let mut profiles = state.profiles.lock().await;
+    profiles.push(profile.clone());
+    state.storage.save_profiles(&profiles)?;
+
+    let mut active_id = state.active_profile_id.lock().await;
+    if active_id.is_none() {
+        *active_id = Some(profile.id.clone());
+        state.storage.save_state(&PersistedState {
+            active_profile_id: active_id.clone(),
+        })?;
+    }
+
+    Ok(profile)
+}
+
+#[tauri::command]
+pub async fn update_profile_subscription(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<Profile, String> {
+    let sub_url = {
+        let profiles = state.profiles.lock().await;
+        profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .and_then(|p| p.url.clone())
+            .ok_or_else(|| "Profile has no subscription URL to update.".to_string())?
+    };
+
+    let (nodes, sub_info, _) = fetch_subscription(&sub_url).await?;
+
+    let mut profiles = state.profiles.lock().await;
+    let profile = profiles
+        .iter_mut()
+        .find(|p| p.id == profile_id)
+        .ok_or_else(|| "Profile not found".to_string())?;
+
+    let prev_active_name = profile
+        .active_node_id
+        .as_ref()
+        .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
+        .map(|n| n.name.clone());
+
+    profile.nodes = nodes;
+    profile.active_node_id = prev_active_name
+        .and_then(|name| profile.nodes.iter().find(|n| n.name == name))
+        .or_else(|| profile.nodes.first())
+        .map(|n| n.id.clone());
+    if sub_info.is_some() {
+        profile.subscription_info = sub_info;
+    }
+    profile.last_updated = Utc::now().to_rfc3339();
+    let updated = profile.clone();
+    state.storage.save_profiles(&profiles)?;
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn update_profile_meta(
+    state: State<'_, AppState>,
+    profile_id: String,
+    name: String,
+    url: Option<String>,
+) -> Result<Profile, String> {
+    let mut profiles = state.profiles.lock().await;
+    let profile = profiles
+        .iter_mut()
+        .find(|p| p.id == profile_id)
+        .ok_or_else(|| "Profile not found".to_string())?;
+
+    if !name.trim().is_empty() {
+        profile.name = name.trim().to_string();
+    }
+    profile.url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+    let updated = profile.clone();
+    state.storage.save_profiles(&profiles)?;
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn delete_profile(state: State<'_, AppState>, profile_id: String) -> Result<(), String> {
+    let mut profiles = state.profiles.lock().await;
+    profiles.retain(|p| p.id != profile_id);
+    state.storage.save_profiles(&profiles)?;
+
+    let mut active_id = state.active_profile_id.lock().await;
+    if active_id.as_deref() == Some(&profile_id) {
+        *active_id = profiles.first().map(|p| p.id.clone());
+        state.storage.save_state(&PersistedState {
+            active_profile_id: active_id.clone(),
+        })?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_active_profile(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<(), String> {
+    let profiles = state.profiles.lock().await;
+    if !profiles.iter().any(|p| p.id == profile_id) {
+        return Err("Profile not found".to_string());
+    }
+    drop(profiles);
+
+    let mut active_id = state.active_profile_id.lock().await;
+    *active_id = Some(profile_id);
+    state.storage.save_state(&PersistedState {
+        active_profile_id: active_id.clone(),
+    })?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn select_proxy_node(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    profile_id: String,
+    node_id: String,
+) -> Result<(), String> {
+    let (selected_tag, selected_name) = {
+        let mut profiles = state.profiles.lock().await;
+        let profile = profiles
+            .iter_mut()
+            .find(|p| p.id == profile_id)
+            .ok_or_else(|| "Profile not found".to_string())?;
+        let node = profile
+            .nodes
+            .iter()
+            .find(|n| n.id == node_id)
+            .ok_or_else(|| "Node not found".to_string())?;
+        let tag = node_tag(node);
+        let name = node.name.clone();
+        profile.active_node_id = Some(node_id.clone());
+        state.storage.save_profiles(&profiles)?;
+        (tag, name)
+    };
+
+    let (is_connected, clash_port) = {
+        let mut guard = state.core.lock().await;
+        let connected = guard.connection.status == ConnectionStatus::Connected;
+        if connected && guard.connection.active_profile_id.as_deref() == Some(&profile_id) {
+            guard.connection.active_node_id = Some(node_id);
+            guard.connection.active_node_name = Some(selected_name.clone());
+            emit_status(&guard, &app);
+        }
+        (connected, guard.clash_api_port)
+    };
+
+    if is_connected {
+        let _ = switch_active_proxy(clash_port, &selected_tag).await;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn test_node_latency(
+    state: State<'_, AppState>,
+    profile_id: String,
+    node_id: String,
+) -> Result<Option<u32>, String> {
+    let (node, clash_port) = {
+        let profiles = state.profiles.lock().await;
+        let profile = profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .ok_or_else(|| "Profile not found".to_string())?;
+        let node = profile
+            .nodes
+            .iter()
+            .find(|n| n.id == node_id)
+            .cloned()
+            .ok_or_else(|| "Node not found".to_string())?;
+        let guard = state.core.lock().await;
+        let port = if guard.connection.status == ConnectionStatus::Connected {
+            Some(guard.clash_api_port)
+        } else {
+            None
+        };
+        (node, port)
+    };
+
+    let result = test_all_nodes(&[node], clash_port, 3500).await;
+    let latency = result.get(&node_id).copied().flatten();
+
+    let mut profiles = state.profiles.lock().await;
+    if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+        if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node_id) {
+            n.latency_ms = latency;
+        }
+        let _ = state.storage.save_profiles(&profiles);
+    }
+
+    Ok(latency)
+}
+
+#[tauri::command]
+pub async fn test_all_latencies(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<HashMap<String, Option<u32>>, String> {
+    let (nodes, clash_port) = {
+        let profiles = state.profiles.lock().await;
+        let profile = profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .ok_or_else(|| "Profile not found".to_string())?;
+        let guard = state.core.lock().await;
+        let port = if guard.connection.status == ConnectionStatus::Connected {
+            Some(guard.clash_api_port)
+        } else {
+            None
+        };
+        (profile.nodes.clone(), port)
+    };
+
+    let results = test_all_nodes(&nodes, clash_port, 3500).await;
+
+    let mut profiles = state.profiles.lock().await;
+    if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+        for n in &mut profile.nodes {
+            if let Some(lat) = results.get(&n.id) {
+                n.latency_ms = *lat;
+            }
+        }
+        let _ = state.storage.save_profiles(&profiles);
+    }
+
+    Ok(results)
+}
+
+pub async fn connect_internal(state: &AppState, app: &AppHandle) -> Result<(), String> {
+    let active_id = state
+        .active_profile_id
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "No active profile selected. Add or select a profile first.".to_string())?;
+
+    let profile = {
+        let profiles = state.profiles.lock().await;
+        profiles
+            .iter()
+            .find(|p| p.id == active_id)
+            .cloned()
+            .ok_or_else(|| "Active profile not found.".to_string())?
+    };
+
+    if profile.nodes.is_empty() {
+        return Err("Active profile has no proxy nodes.".to_string());
+    }
+
+    let active_node = profile
+        .active_node_id
+        .as_ref()
+        .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
+        .or_else(|| profile.nodes.first());
+
+    let node_id = active_node.map(|n| n.id.clone());
+    let node_name = active_node.map(|n| n.name.clone());
+
+    let settings = state.settings.lock().await.clone();
+    let rules = state.rules.lock().await.clone();
+    let config = generate_singbox_config(&profile, &settings, &rules);
+
+    start_core(
+        &state.core,
+        app,
+        &state.app_data_dir(),
+        &settings,
+        config,
+        profile.id,
+        node_id,
+        node_name,
+    )
+    .await?;
+
+    if settings.proxy_mode == ProxyMode::SystemProxy {
+        if let Err(err) = apply_system_proxy("127.0.0.1", settings.http_port, settings.mixed_port) {
+            let mut guard = state.core.lock().await;
+            push_log(
+                &mut guard,
+                Some(app),
+                LogLevel::Warn,
+                "system-proxy",
+                format!("Could not set OS system proxy automatically: {err}"),
+            );
+        }
+    } else {
+        let _ = clear_system_proxy();
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn connect(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
+    connect_internal(&state, &app).await
+}
+
+#[tauri::command]
+pub async fn disconnect(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
+    stop_core(&state.core, &app, true).await
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    state.storage.save_settings(&settings)?;
+    let mut guard = state.settings.lock().await;
+    *guard = settings.clone();
+    Ok(settings)
+}
+
+#[tauri::command]
+pub async fn save_route_rules(
+    state: State<'_, AppState>,
+    rules: Vec<RouteRule>,
+) -> Result<Vec<RouteRule>, String> {
+    state.storage.save_rules(&rules)?;
+    let mut guard = state.rules.lock().await;
+    *guard = rules.clone();
+    Ok(rules)
+}
+
+#[tauri::command]
+pub async fn clear_logs(state: State<'_, AppState>) -> Result<(), String> {
+    let mut guard = state.core.lock().await;
+    guard.logs.clear();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_core_info(state: State<'_, AppState>) -> Result<CoreInfo, String> {
+    let settings = state.settings.lock().await.clone();
+    Ok(query_core_info(&state.app_data_dir(), &settings))
+}
+
+#[tauri::command]
+pub async fn download_core(state: State<'_, AppState>, app: AppHandle) -> Result<CoreInfo, String> {
+    download_singbox_core(&state.app_data_dir(), &state.core, &app).await
+}
+
+#[tauri::command]
+pub async fn export_active_singbox_config(state: State<'_, AppState>) -> Result<String, String> {
+    let active_id = state
+        .active_profile_id
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "No active profile selected.".to_string())?;
+    let profiles = state.profiles.lock().await;
+    let profile = profiles
+        .iter()
+        .find(|p| p.id == active_id)
+        .ok_or_else(|| "Active profile not found.".to_string())?;
+    let settings = state.settings.lock().await.clone();
+    let rules = state.rules.lock().await.clone();
+    let cfg = generate_singbox_config(profile, &settings, &rules);
+    serde_json::to_string_pretty(&cfg).map_err(|e| format!("Serialization failed: {e}"))
+}
+
+#[allow(dead_code)]
+pub fn app_data_dir_from_app(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))
+}
