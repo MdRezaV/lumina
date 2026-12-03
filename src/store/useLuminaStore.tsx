@@ -86,6 +86,49 @@ const VALID_TABS: NavTab[] = [
   "settings",
 ];
 
+const UI_PREFS_KEY = "lumina.uiPrefs";
+type UiPrefs = Pick<
+  AppSettings,
+  "proxySortBy" | "proxyProtocolFilter" | "showRestingProxies" | "logLevelFilter"
+>;
+
+function loadLocalUiPrefs(): Partial<UiPrefs> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(UI_PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<UiPrefs>;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalUiPrefs(s: AppSettings): void {
+  if (typeof window === "undefined") return;
+  try {
+    const prefs: UiPrefs = {
+      proxySortBy: s.proxySortBy,
+      proxyProtocolFilter: s.proxyProtocolFilter,
+      showRestingProxies: s.showRestingProxies,
+      logLevelFilter: s.logLevelFilter,
+    };
+    window.localStorage.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function stripUndefined<T extends object>(obj: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      (out as Record<string, unknown>)[k] = v;
+    }
+  }
+  return out;
+}
+
 interface LuminaContextValue {
   loading: boolean;
   activeTab: NavTab;
@@ -248,7 +291,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       const data = await api.getBootstrapState();
       setProfiles(data.profiles);
       setActiveProfileId(data.activeProfileId ?? null);
-      const mergedSettings = { ...DEFAULT_SETTINGS, ...data.settings };
+      const mergedSettings: AppSettings = {
+        ...DEFAULT_SETTINGS,
+        ...loadLocalUiPrefs(),
+        ...stripUndefined(data.settings),
+      };
       setSettings(mergedSettings);
       setRules(data.rules);
       setConnection(data.connection);
@@ -849,9 +896,18 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const saveSettings = useCallback(async (next: AppSettings) => {
+    saveLocalUiPrefs(next);
+    setSettings(next);
+    applyThemeClass(next.theme);
     const saved = await api.saveSettings(next);
-    setSettings(saved);
-    applyThemeClass(saved.theme);
+    const merged: AppSettings = {
+      ...DEFAULT_SETTINGS,
+      ...next,
+      ...stripUndefined(saved),
+    };
+    saveLocalUiPrefs(merged);
+    setSettings(merged);
+    applyThemeClass(merged.theme);
   }, []);
 
   const saveRouteRules = useCallback(async (next: RouteRule[]) => {
