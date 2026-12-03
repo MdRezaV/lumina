@@ -601,10 +601,8 @@ pub fn generate_singbox_config(
         route_rules.push(obj);
     }
 
-    let mut remote_dns_obj = build_dns_server("remote-dns", &settings.remote_dns, Some("proxy"));
-    remote_dns_obj["strategy"] = json!(ipv6_strategy_str(&settings.remote_dns_domain_strategy));
-    let mut direct_dns_obj = build_dns_server("direct-dns", &settings.direct_dns, None);
-    direct_dns_obj["strategy"] = json!(ipv6_strategy_str(&settings.direct_dns_domain_strategy));
+    let remote_dns_obj = build_dns_server("remote-dns", &settings.remote_dns, Some("proxy"));
+    let direct_dns_obj = build_dns_server("direct-dns", &settings.direct_dns, None);
 
     let dns_config = json!({
         "servers": [
