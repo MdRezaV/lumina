@@ -1,9 +1,26 @@
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 use crate::models::{
     AppSettings, ChainMode, ChainStatus, CoreLogLevel, Ipv6Mode, Profile, ProxyMode, ProxyNode,
     ProxyProtocol, RegionPreset, RouteRule, RuleAction, RuleMatchType, WarpConfig,
 };
+
+fn is_private_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if h == "localhost" || !h.contains('.') || h.ends_with(".local") || h.ends_with(".internal") {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_private() || v4.is_link_local()
+            }
+            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local(),
+        };
+    }
+    false
+}
 
 fn xray_log_level_str(level: &CoreLogLevel) -> &'static str {
     match level {
@@ -30,6 +47,7 @@ fn build_xray_stream_settings(
     node: &ProxyNode,
     _settings: &AppSettings,
     dialer_proxy: Option<&str>,
+    force_use_ip: bool,
 ) -> Value {
     let network = match node.transport.network.as_str() {
         "ws" => "ws",
@@ -128,10 +146,15 @@ fn build_xray_stream_settings(
         stream["security"] = json!("none");
     }
 
-    if let Some(dp) = dialer_proxy {
-        stream["sockopt"] = json!({
-            "dialerProxy": dp
-        });
+    if dialer_proxy.is_some() || force_use_ip {
+        let mut sockopt = json!({});
+        if let Some(dp) = dialer_proxy {
+            sockopt["dialerProxy"] = json!(dp);
+        }
+        if force_use_ip {
+            sockopt["domainStrategy"] = json!("UseIP");
+        }
+        stream["sockopt"] = sockopt;
     }
 
     stream
@@ -142,6 +165,7 @@ fn build_xray_node_outbound(
     node: &ProxyNode,
     settings: &AppSettings,
     dialer_proxy: Option<&str>,
+    dns_hosts: &mut BTreeMap<String, String>,
 ) -> Result<Value, String> {
     let mut out = match node.protocol {
         ProxyProtocol::Vless => {
@@ -150,6 +174,15 @@ fn build_xray_node_outbound(
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("none");
+            let needs_local_alias =
+                !node.tls.enabled && encryption == "none" && !is_private_host(&node.server);
+            let address = if needs_local_alias {
+                let alias = format!("lumina-vless-{tag}");
+                dns_hosts.insert(alias.clone(), node.server.clone());
+                alias
+            } else {
+                node.server.clone()
+            };
             let mut user = json!({
                 "id": node.uuid_or_password,
                 "encryption": encryption,
@@ -162,12 +195,12 @@ fn build_xray_node_outbound(
                 "protocol": "vless",
                 "settings": {
                     "vnext": [{
-                        "address": node.server,
+                        "address": address,
                         "port": node.port,
                         "users": [user]
                     }]
                 },
-                "streamSettings": build_xray_stream_settings(node, settings, dialer_proxy)
+                "streamSettings": build_xray_stream_settings(node, settings, dialer_proxy, needs_local_alias)
             })
         }
         ProxyProtocol::Vmess => {
@@ -184,7 +217,7 @@ fn build_xray_node_outbound(
                         }]
                     }]
                 },
-                "streamSettings": build_xray_stream_settings(node, settings, dialer_proxy)
+                "streamSettings": build_xray_stream_settings(node, settings, dialer_proxy, false)
             })
         }
         ProxyProtocol::Trojan => {
@@ -198,7 +231,7 @@ fn build_xray_node_outbound(
                         "password": node.uuid_or_password,
                     }]
                 },
-                "streamSettings": build_xray_stream_settings(node, settings, dialer_proxy)
+                "streamSettings": build_xray_stream_settings(node, settings, dialer_proxy, false)
             })
         }
         ProxyProtocol::Shadowsocks => {
@@ -401,6 +434,7 @@ pub fn generate_xray_config(
     }
 
     let mut outbounds: Vec<Value> = Vec::new();
+    let mut dns_hosts: BTreeMap<String, String> = BTreeMap::new();
     let mut main_dialer: Option<String> = None;
     let mut final_outbound = "proxy".to_string();
 
@@ -422,7 +456,13 @@ pub fn generate_xray_config(
                     settings.unblocker_profile_id.as_ref(),
                     &profile.id,
                 ) {
-                    outbounds.push(build_xray_node_outbound("unblocker-out", node, settings, None)?);
+                    outbounds.push(build_xray_node_outbound(
+                        "unblocker-out",
+                        node,
+                        settings,
+                        None,
+                        &mut dns_hosts,
+                    )?);
                     main_dialer = Some("unblocker-out".to_string());
                 }
             }
@@ -449,6 +489,7 @@ pub fn generate_xray_config(
                         node,
                         settings,
                         Some("proxy"),
+                        &mut dns_hosts,
                     )?);
                     final_outbound = "extra-security-out".to_string();
                 }
@@ -457,8 +498,13 @@ pub fn generate_xray_config(
         ChainStatus::None => {}
     }
 
-    let primary_outbound =
-        build_xray_node_outbound("proxy", active_node, settings, main_dialer.as_deref())?;
+    let primary_outbound = build_xray_node_outbound(
+        "proxy",
+        active_node,
+        settings,
+        main_dialer.as_deref(),
+        &mut dns_hosts,
+    )?;
     // Ensure the default outbound is first if not ExtraSecurity
     if final_outbound == "proxy" {
         outbounds.insert(0, primary_outbound);
@@ -603,6 +649,17 @@ pub fn generate_xray_config(
         "IPIfNonMatch"
     };
 
+    let mut dns_obj = json!({
+        "queryStrategy": xray_dns_query_strategy(&settings.ipv6_mode),
+        "servers": [
+            format_xray_dns_server(&settings.remote_dns),
+            format_xray_dns_server(&settings.direct_dns)
+        ]
+    });
+    if !dns_hosts.is_empty() {
+        dns_obj["hosts"] = json!(dns_hosts);
+    }
+
     Ok(json!({
         "log": {
             "loglevel": xray_log_level_str(&settings.core_log_level)
@@ -626,13 +683,7 @@ pub fn generate_xray_config(
                 "statsOutboundDownlink": true
             }
         },
-        "dns": {
-            "queryStrategy": xray_dns_query_strategy(&settings.ipv6_mode),
-            "servers": [
-                format_xray_dns_server(&settings.remote_dns),
-                format_xray_dns_server(&settings.direct_dns)
-            ]
-        },
+        "dns": dns_obj,
         "inbounds": inbounds,
         "outbounds": outbounds,
         "routing": {
