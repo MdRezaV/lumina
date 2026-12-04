@@ -37,27 +37,39 @@ export function latencyTone(ms?: number | null): {
   if (ms === undefined || ms === null) {
     return {
       label: "—",
-      colorClass: "text-[var(--text-muted)]",
-      dotClass: "bg-[var(--text-muted)]",
+      colorClass: "text-muted-foreground",
+      dotClass: "bg-muted-foreground",
     };
   }
   if (ms < 180) {
     return {
       label: `${ms} ms`,
-      colorClass: "text-[var(--positive)]",
-      dotClass: "bg-[var(--positive)]",
+      colorClass: "text-success",
+      dotClass: "bg-success",
     };
   }
   if (ms < 450) {
     return {
       label: `${ms} ms`,
-      colorClass: "text-[var(--warning)]",
-      dotClass: "bg-[var(--warning)]",
+      colorClass: "text-warning",
+      dotClass: "bg-warning",
     };
   }
   return {
     label: `${ms} ms`,
-    colorClass: "text-[var(--negative)]",
-    dotClass: "bg-[var(--negative)]",
+    colorClass: "text-danger",
+    dotClass: "bg-danger",
   };
 }
+
+/** Human labels for the tunnel states the backend reports. */
+export const CONNECTION_COPY: Record<
+  string,
+  { title: string; detail: string }
+> = {
+  connected: { title: "Tunnel open", detail: "Traffic is flowing through the proxy" },
+  connecting: { title: "Opening tunnel", detail: "Negotiating with the server" },
+  disconnecting: { title: "Closing tunnel", detail: "Shutting the connection down" },
+  disconnected: { title: "Tunnel closed", detail: "Press the button to connect" },
+  error: { title: "Connection failed", detail: "Check the logs or the node settings" },
+};

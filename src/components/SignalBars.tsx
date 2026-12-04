@@ -1,8 +1,15 @@
+import { cn } from "cn"
+
 interface SignalBarsProps {
-  latencyMs?: number | null;
+  latencyMs?: number | null
+  className?: string
 }
 
-export function SignalBars({ latencyMs }: SignalBarsProps) {
+/**
+ * Three-step signal meter for a measured latency. The bar count and colour
+ * carry the same meaning as the numeric label next to it.
+ */
+export function SignalBars({ latencyMs, className }: SignalBarsProps) {
   const bars =
     latencyMs === undefined || latencyMs === null
       ? 0
@@ -14,21 +21,28 @@ export function SignalBars({ latencyMs }: SignalBarsProps) {
 
   const activeColor =
     bars === 3
-      ? "bg-[var(--positive)]"
+      ? "bg-success"
       : bars === 2
-        ? "bg-[var(--warning)]"
+        ? "bg-warning"
         : bars === 1
-          ? "bg-[var(--negative)]"
-          : "bg-[var(--text-muted)]";
+          ? "bg-danger"
+          : "bg-muted-foreground";
 
   return (
-    <span className="inline-flex items-end gap-[2.5px] h-3.5 shrink-0" aria-hidden="true">
+    <span
+      className={cn(
+        "inline-flex h-3.5 shrink-0 items-end gap-[2px]",
+        className,
+      )}
+      aria-hidden="true"
+    >
       {[1, 2, 3].map((level) => (
         <span
           key={level}
-          className={`w-[3.5px] rounded-xs transition-colors duration-150 ${
-            level <= bars ? activeColor : "bg-[var(--border-strong)]"
-          }`}
+          className={cn(
+            "w-[3px] rounded-[1px] transition-colors duration-150",
+            level <= bars ? activeColor : "bg-hairline-strong",
+          )}
           style={{ height: `${level * 4 + 1}px` }}
         />
       ))}

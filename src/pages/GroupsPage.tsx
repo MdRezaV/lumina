@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react"
 import {
   Activity,
-  ArrowLeft,
   Check,
   ChevronDown,
   Gauge,
@@ -13,11 +12,41 @@ import {
   Search,
   Trash2,
   Zap,
-} from "lucide-react";
-import { Select } from "../components/Select";
-import { SignalBars } from "../components/SignalBars";
-import { SpeedTestModal } from "../components/SpeedTestModal";
-import { ToggleSwitch } from "../components/ToggleSwitch";
+} from "lucide-react"
+import { PageBody, PageHeader } from "../components/PageHeader"
+import { ProtocolBadge } from "../components/ProtocolBadge"
+import { SignalBars } from "../components/SignalBars"
+import { SpeedTestModal } from "../components/SpeedTestModal"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent } from "@/components/ui/card"
+import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty"
+import { Field, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group"
+import { SelectField } from "@/components/SelectField"
+import { Switch } from "@/components/ui/switch";
 import { formatBytes, latencyTone } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
 import type {
@@ -26,13 +55,12 @@ import type {
   GroupServer,
   GroupView,
   Profile,
-  SpeedTestDirection,
 } from "../types/lumina";
 
 const KIND_OPTIONS: { value: GroupKind; label: string; hint: string }[] = [
   {
     value: "urlTest",
-    label: "Auto Best",
+    label: "Auto best",
     hint:
       "The best server of the group carries the traffic. Lumina points the group at it after every test, without interrupting the tunnel.",
   },
@@ -50,7 +78,7 @@ const KIND_OPTIONS: { value: GroupKind; label: string; hint: string }[] = [
 ];
 
 function kindLabel(kind: GroupKind): string {
-  return KIND_OPTIONS.find((o) => o.value === kind)?.label ?? "Auto Best";
+  return KIND_OPTIONS.find((o) => o.value === kind)?.label ?? "Auto best";
 }
 
 function formatRunTime(value?: string | null): string {
@@ -85,10 +113,11 @@ export function GroupsPage() {
   const [newKind, setNewKind] = useState<GroupKind>("urlTest");
   const [newProfiles, setNewProfiles] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<GroupView | null>(null);
 
   const selected = useMemo(
     () => groups.find((g) => g.group.id === selectedId) ?? null,
-    [groups, selectedId]
+    [groups, selectedId],
   );
 
   useEffect(() => {
@@ -113,19 +142,21 @@ export function GroupsPage() {
     }
   };
 
-  const handleDelete = async (view: GroupView) => {
-    if (!window.confirm(`Delete the group "${view.group.name}"?`)) return;
+  const handleUse = async (view: GroupView) => {
     try {
-      await deleteGroup(view.group.id);
-      setSelectedId(null);
+      await setActiveGroup(view.isActive ? null : view.group.id);
     } catch (err) {
       showToast(String(err), "error");
     }
   };
 
-  const handleUse = async (view: GroupView) => {
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    const target = pendingDelete;
+    setPendingDelete(null);
     try {
-      await setActiveGroup(view.isActive ? null : view.group.id);
+      await deleteGroup(target.group.id);
+      setSelectedId(null);
     } catch (err) {
       showToast(String(err), "error");
     }
@@ -141,7 +172,7 @@ export function GroupsPage() {
         speedTestProgress={speedTestProgress}
         settings={settings}
         onBack={() => setSelectedId(null)}
-        onDelete={() => handleDelete(selected)}
+        onDelete={() => setPendingDelete(selected)}
         onRename={(name) => updateGroup(selected.group.id, { name })}
         onKind={(kind) => updateGroup(selected.group.id, { kind })}
         onUse={() => handleUse(selected)}
@@ -170,151 +201,147 @@ export function GroupsPage() {
             showToast(String(err), "error");
           }
         }}
+        pendingDelete={pendingDelete}
+        onPendingDeleteChange={setPendingDelete}
+        onConfirmDelete={handleConfirmDelete}
       />
     );
   }
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
-      <header className="shrink-0 px-5 sm:px-6 pt-5 pb-4 border-b border-[var(--border-hairline)] flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="text-xl font-medium tracking-tight text-[var(--text-primary)]">
-            Groups
-          </h1>
-          <p className="text-[13px] text-[var(--text-muted)] mt-1 max-w-xl">
-            A group takes its servers from the subscriptions you pick. Lumina can
-            keep it healthy on its own, or let you choose the server by hand.
-          </p>
+    <div className="flex h-full flex-col">
+      <PageHeader
+        title="Groups"
+        description="Bundle the servers of several subscriptions into one place, and let Lumina keep it healthy or let you choose by hand."
+        actions={
+          <Button
+            type="button"
+            onClick={() => setCreating((prev) => !prev)}
+            aria-expanded={creating}
+          >
+            <Plus data-icon="inline-start" />
+            New group
+          </Button>
+        }
+      />
+
+      <PageBody>
+        <div className="mx-auto w-full max-w-5xl px-4 py-5 sm:px-6">
+          {creating && (
+            <Card className="mb-5 gap-0 py-0 shadow-none">
+              <CardContent className="flex flex-col gap-4 p-5">
+                <div>
+                  <h2 className="font-heading text-sm font-semibold">
+                    New group
+                  </h2>
+                  <p className="mt-0.5 text-[13px] text-muted-foreground">
+                    Give it a name, choose how it picks its server, and pick the
+                    subscriptions it takes its servers from.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-end gap-3">
+                  <Field className="min-w-[220px] flex-1">
+                    <FieldLabel htmlFor="new-group-name">Name</FieldLabel>
+                    <Input
+                      id="new-group-name"
+                      type="text"
+                      value={newName}
+                      autoFocus
+                      maxLength={80}
+                      onChange={(e) => setNewName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleCreate();
+                      }}
+                      placeholder="My group"
+                    />
+                  </Field>
+                  <Field className="w-full sm:w-48">
+                    <FieldLabel htmlFor="new-group-kind">Type</FieldLabel>
+                    <SelectField
+                      value={newKind}
+                      onValueChange={(v) => setNewKind(v)}
+                      options={KIND_OPTIONS.map((o) => ({
+                        value: o.value,
+                        label: o.label,
+                      }))}
+                      id="new-group-kind"
+                      className="w-full"
+                    />
+                  </Field>
+                </div>
+                <p className="-mt-2 text-[12px] text-muted-foreground">
+                  {KIND_OPTIONS.find((o) => o.value === newKind)?.hint}
+                </p>
+
+                <SubscriptionList
+                  profiles={profiles}
+                  selected={newProfiles}
+                  onToggle={(id) =>
+                    setNewProfiles((prev) =>
+                      prev.includes(id)
+                        ? prev.filter((p) => p !== id)
+                        : [...prev, id],
+                    )
+                  }
+                />
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    onClick={handleCreate}
+                    disabled={busy || !newName.trim()}
+                  >
+                    {busy && <Loader2 className="animate-spin" data-icon="inline-start" />}
+                    Create group
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setCreating(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {groups.length === 0 && !creating ? (
+            <Empty className="mx-auto max-w-md">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Layers aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No groups yet</EmptyTitle>
+                <EmptyDescription>
+                  A group bundles the servers of your subscriptions into one
+                  place, so you can switch between them or let Lumina pick the
+                  fastest.
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button type="button" onClick={() => setCreating(true)}>
+                  <Plus data-icon="inline-start" />
+                  Create your first group
+                </Button>
+              </EmptyContent>
+            </Empty>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {groups.map((view) => (
+                <GroupCard
+                  key={view.group.id}
+                  view={view}
+                  profiles={profiles}
+                  onOpen={() => setSelectedId(view.group.id)}
+                  onUse={() => handleUse(view)}
+                />
+              ))}
+            </div>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={() => setCreating((prev) => !prev)}
-          className="btn-primary h-9 flex items-center gap-2 px-4 rounded-lg text-sm font-medium shrink-0 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-          <span>New group</span>
-        </button>
-      </header>
-
-      <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5">
-        {creating && (
-          <div className="surface-card rounded-2xl p-5 mb-5 max-w-3xl space-y-4">
-            <div>
-              <h2 className="text-[15px] font-medium text-[var(--text-primary)]">
-                New group
-              </h2>
-              <p className="text-[13px] text-[var(--text-muted)] mt-0.5">
-                Give it a name, choose how it picks its server, and pick the
-                subscriptions it takes its servers from.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="flex-1 min-w-[220px] space-y-1.5">
-                <span className="text-xs text-[var(--text-secondary)]">Name</span>
-                <input
-                  type="text"
-                  value={newName}
-                  autoFocus
-                  maxLength={80}
-                  onChange={(e) => setNewName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") handleCreate();
-                  }}
-                  placeholder="My group"
-                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
-                />
-              </label>
-              <div className="w-full sm:w-48">
-                <Select<GroupKind>
-                  ariaLabel="Group type"
-                  value={newKind}
-                  onChange={(v) => setNewKind(v)}
-                  options={KIND_OPTIONS.map((o) => ({
-                    value: o.value,
-                    label: o.label,
-                  }))}
-                />
-              </div>
-            </div>
-            <p className="text-xs text-[var(--text-muted)] -mt-2">
-              {KIND_OPTIONS.find((o) => o.value === newKind)?.hint}
-            </p>
-
-            <SubscriptionList
-              profiles={profiles}
-              selected={newProfiles}
-              onToggle={(id) =>
-                setNewProfiles((prev) =>
-                  prev.includes(id)
-                    ? prev.filter((p) => p !== id)
-                    : [...prev, id]
-                )
-              }
-            />
-
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={handleCreate}
-                disabled={busy || !newName.trim()}
-                className="btn-primary h-10 px-5 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer"
-              >
-                {busy ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
-                ) : null}
-                <span>Create group</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setCreating(false)}
-                className="btn-secondary h-10 px-5 rounded-lg text-sm font-medium cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-
-        {groups.length === 0 && !creating ? (
-          <div className="surface-card rounded-2xl px-6 py-14 text-center max-w-xl mx-auto">
-            <div className="w-12 h-12 rounded-2xl bg-[var(--bg-raised)] border border-[var(--border-hairline)] flex items-center justify-center mx-auto">
-              <Layers
-                className="w-5 h-5 text-[var(--text-muted)]"
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-            </div>
-            <div className="mt-4 text-[15px] font-medium text-[var(--text-primary)]">
-              No groups yet
-            </div>
-            <p className="mt-1.5 text-[13px] text-[var(--text-secondary)] max-w-sm mx-auto">
-              A group bundles the servers of your subscriptions into one place,
-              so you can switch between them or let Lumina pick the fastest.
-            </p>
-            <button
-              type="button"
-              onClick={() => setCreating(true)}
-              className="btn-primary h-10 px-5 rounded-lg text-sm font-medium mt-5 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-              <span>Create your first group</span>
-            </button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 max-w-5xl">
-            {groups.map((view) => (
-              <GroupCard
-                key={view.group.id}
-                view={view}
-                profiles={profiles}
-                onOpen={() => setSelectedId(view.group.id)}
-                onUse={() => handleUse(view)}
-              />
-            ))}
-          </div>
-        )}
-      </div>
+      </PageBody>
     </div>
   );
 }
@@ -337,86 +364,91 @@ function GroupCard({
   const activeServers = view.servers.filter((s) => s.inGroup).length;
 
   return (
-    <div className="surface-card rounded-2xl p-4 flex flex-col gap-3.5">
-      <div className="flex items-start justify-between gap-3">
-        <button
-          type="button"
-          onClick={onOpen}
-          className="min-w-0 flex-1 text-left cursor-pointer group"
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[15px] font-medium text-[var(--text-primary)] truncate">
-              {group.name}
-            </span>
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-raised)] text-[var(--text-secondary)]">
-              {kindLabel(group.kind)}
-            </span>
-            {group.kind !== "select" && (
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-raised)] text-[var(--text-muted)]">
-                {group.auto.pick === "speed" ? "fastest download" : "fastest answer"}
+    <Card className="gap-0 py-0 shadow-none">
+      <CardContent className="flex flex-col gap-3 p-4">
+        <div className="flex items-start justify-between gap-3">
+          <button
+            type="button"
+            onClick={onOpen}
+            className="min-w-0 flex-1 text-left"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="truncate text-[15px] font-medium">{group.name}</span>
+              <span className="rounded-[5px] bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                {kindLabel(group.kind)}
               </span>
-            )}
-            {view.isActive && (
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--positive-soft)] text-[var(--positive)]">
-                in use
-              </span>
-            )}
-            {group.auto.enabled && (
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-raised)] text-[var(--text-muted)]">
-                auto
-              </span>
-            )}
-          </div>
-          <div className="text-[13px] text-[var(--text-muted)] mt-1">
-            {subscriptions.length === 0
-              ? "No subscription picked yet"
-              : `${subscriptions.length} subscription${
-                  subscriptions.length === 1 ? "" : "s"
-                } · ${activeServers}/${view.servers.length} server${
-                  activeServers === 1 ? "" : "s"
-                } in use`}
-          </div>
-        </button>
+              {group.kind !== "select" && (
+                <span className="rounded-[5px] bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  {group.auto.pick === "speed"
+                    ? "fastest download"
+                    : "fastest answer"}
+                </span>
+              )}
+              {view.isActive && (
+                <span className="rounded-[5px] bg-success-soft px-1.5 py-0.5 text-[10px] font-medium text-success">
+                  in use
+                </span>
+              )}
+              {group.auto.enabled && (
+                <span className="rounded-[5px] bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  auto
+                </span>
+              )}
+            </div>
+            <div className="mt-1 text-[12px] text-muted-foreground">
+              {subscriptions.length === 0
+                ? "No subscription picked yet"
+                : `${subscriptions.length} subscription${
+                    subscriptions.length === 1 ? "" : "s"
+                  } · ${activeServers}/${view.servers.length} server${
+                    activeServers === 1 ? "" : "s"
+                  } in use`}
+            </div>
+          </button>
 
-        <button
-          type="button"
-          onClick={onUse}
-          disabled={!view.isActive && view.servers.length === 0}
-          className={`h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium shrink-0 disabled:opacity-40 cursor-pointer ${
-            view.isActive ? "btn-secondary" : "btn-primary"
-          }`}
-        >
-          {view.isActive ? (
-            <Power className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-          ) : (
-            <Play className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-          )}
-          <span>{view.isActive ? "Stop using" : "Use group"}</span>
-        </button>
-      </div>
-
-      {subscriptions.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {subscriptions.map((profile) => (
-            <span
-              key={profile.id}
-              className="text-[11px] px-2 py-1 rounded-md bg-[var(--bg-raised)] text-[var(--text-secondary)]"
-            >
-              {profile.name}
-            </span>
-          ))}
+          <Button
+            type="button"
+            size="sm"
+            variant={view.isActive ? "outline" : "default"}
+            onClick={onUse}
+            disabled={!view.isActive && view.servers.length === 0}
+            className="shrink-0"
+          >
+            {view.isActive ? (
+              <Power data-icon="inline-start" />
+            ) : (
+              <Play data-icon="inline-start" />
+            )}
+            {view.isActive ? "Stop using" : "Use group"}
+          </Button>
         </div>
-      )}
 
-      <div className="text-[11px] text-[var(--text-muted)] space-y-0.5">
-        {group.lastSummary && <div className="truncate">{group.lastSummary}</div>}
-        {group.auto.speedTestEnabled && group.lastSpeedTestAt && (
-          <div className="truncate">
-            Speed test {formatRunTime(group.lastSpeedTestAt)}
+        {subscriptions.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {subscriptions.map((profile) => (
+              <span
+                key={profile.id}
+                className="rounded-md bg-muted px-2 py-0.5 text-[11px] text-muted-foreground"
+              >
+                {profile.name}
+              </span>
+            ))}
           </div>
         )}
-      </div>
-    </div>
+
+        {(group.lastSummary ||
+          (group.auto.speedTestEnabled && group.lastSpeedTestAt)) && (
+          <div className="flex flex-col gap-0.5 text-[11px] text-muted-foreground">
+            {group.lastSummary && <div className="truncate">{group.lastSummary}</div>}
+            {group.auto.speedTestEnabled && group.lastSpeedTestAt && (
+              <div className="truncate">
+                Speed test {formatRunTime(group.lastSpeedTestAt)}
+              </div>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -433,14 +465,14 @@ function SubscriptionList({
 
   if (profiles.length === 0) {
     return (
-      <div className="text-[13px] text-[var(--text-muted)] py-3">
+      <p className="py-2 text-[13px] text-muted-foreground">
         You have no subscription yet. Add one in Profiles first.
-      </div>
+      </p>
     );
   }
 
   return (
-    <div className="rounded-xl border border-[var(--border-hairline)] overflow-hidden divide-y divide-[var(--border-hairline)]">
+    <div className="overflow-hidden rounded-xl border border-hairline divide-y divide-hairline">
       {profiles.map((profile) => {
         const isPicked = selected.includes(profile.id);
         const isOpen = open === profile.id;
@@ -451,29 +483,28 @@ function SubscriptionList({
         const countries = countCountries(profile);
 
         return (
-          <div key={profile.id} className="bg-[var(--bg-app)]">
+          <div key={profile.id} className="bg-canvas">
             <div className="flex items-center gap-3 px-3.5 py-2.5">
-              <label className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer">
-                <input
-                  type="checkbox"
+              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+                <Checkbox
                   checked={isPicked}
-                  onChange={() => onToggle(profile.id)}
+                  onCheckedChange={() => onToggle(profile.id)}
                   aria-label={`Use the subscription ${profile.name}`}
-                  className="w-4 h-4 shrink-0 accent-[var(--btn-primary-bg)]"
                 />
                 <span className="min-w-0">
-                  <span className="flex items-center gap-2 min-w-0">
-                    <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-[13px] font-medium">
                       {profile.name}
                     </span>
                     {isPicked && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--positive-soft)] text-[var(--positive)] shrink-0">
+                      <span className="shrink-0 rounded-[5px] bg-success-soft px-1.5 py-0.5 text-[10px] font-medium text-success">
                         in the group
                       </span>
                     )}
                   </span>
-                  <span className="block text-[11px] text-[var(--text-muted)] truncate">
-                    {profile.nodes.length} server{profile.nodes.length === 1 ? "" : "s"}
+                  <span className="block truncate text-[11px] text-muted-foreground">
+                    {profile.nodes.length} server
+                    {profile.nodes.length === 1 ? "" : "s"}
                     {info?.total ? ` · ${formatBytes(used)} of ${formatBytes(total)}` : ""}
                     {` · updated ${relativeTime(profile.lastUpdated)}`}
                   </span>
@@ -484,31 +515,30 @@ function SubscriptionList({
                 type="button"
                 onClick={() => setOpen(isOpen ? null : profile.id)}
                 aria-expanded={isOpen}
-                aria-label={`Details of ${profile.name}`}
-                className="h-8 px-2 rounded-lg interactive-hover text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1 shrink-0 cursor-pointer"
+                className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
               >
-                <span className="text-[11px]">Details</span>
+                Details
                 <ChevronDown
-                  className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                  className={`size-3.5 transition-transform duration-150 ${
                     isOpen ? "rotate-180" : ""
                   }`}
-                  strokeWidth={1.5}
+                  strokeWidth={1.6}
                   aria-hidden="true"
                 />
               </button>
             </div>
 
             {isOpen && (
-              <div className="px-3.5 pb-3.5 pt-1 space-y-3">
+              <div className="flex flex-col gap-3 px-3.5 pb-3.5 pt-1">
                 {total > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="h-1 w-full rounded-full bg-[var(--bg-raised)] overflow-hidden">
+                  <div className="flex flex-col gap-1.5">
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
                       <div
-                        className="h-full rounded-full bg-[var(--text-primary)]"
+                        className="h-full rounded-full bg-primary"
                         style={{ width: `${usagePct}%` }}
                       />
                     </div>
-                    <div className="flex justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
+                    <div className="flex justify-between text-[11px] tabular-nums text-muted-foreground">
                       <span>
                         {formatBytes(used)} used ({usagePct.toFixed(0)}%)
                       </span>
@@ -517,7 +547,7 @@ function SubscriptionList({
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-[11px]">
+                <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-[11px] sm:grid-cols-3">
                   <Detail label="Servers" value={String(profile.nodes.length)} />
                   <Detail
                     label="Last update"
@@ -551,15 +581,15 @@ function SubscriptionList({
                 </div>
 
                 {countries.length > 0 && (
-                  <div className="space-y-1.5">
-                    <span className="text-[11px] text-[var(--text-secondary)]">
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[11px] text-muted-foreground">
                       Where the servers are
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {countries.map(([code, count]) => (
                         <span
                           key={code}
-                          className="text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg-raised)] text-[var(--text-secondary)] tabular-nums"
+                          className="rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground"
                         >
                           {code} · {count}
                         </span>
@@ -589,9 +619,9 @@ function Detail({
 }) {
   return (
     <div className="min-w-0">
-      <div className="text-[var(--text-muted)]">{label}</div>
+      <div className="text-muted-foreground">{label}</div>
       <div
-        className={`text-[var(--text-secondary)] ${mono ? "font-mono" : ""} ${
+        className={`text-foreground/80 ${mono ? "font-mono" : ""} ${
           truncate ? "truncate" : ""
         }`}
         title={value}
@@ -647,8 +677,11 @@ interface GroupDetailProps {
   onSpeedTest: (
     direction: "download" | "upload" | "both",
     sizeMb: number,
-    limit: number
+    limit: number,
   ) => Promise<void>;
+  pendingDelete: GroupView | null;
+  onPendingDeleteChange: (view: GroupView | null) => void;
+  onConfirmDelete: () => Promise<void>;
 }
 
 function GroupDetail({
@@ -667,6 +700,9 @@ function GroupDetail({
   onSavePolicy,
   onRun,
   onSpeedTest,
+  pendingDelete,
+  onPendingDeleteChange,
+  onConfirmDelete,
 }: GroupDetailProps) {
   const group = view.group;
   const [name, setName] = useState(group.name);
@@ -682,7 +718,7 @@ function GroupDetail({
       (s) =>
         s.name.toLowerCase().includes(needle) ||
         s.server.toLowerCase().includes(needle) ||
-        s.protocol.toLowerCase().includes(needle)
+        s.protocol.toLowerCase().includes(needle),
     );
   }, [view.servers, query]);
 
@@ -700,409 +736,446 @@ function GroupDetail({
   };
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
-      <header className="shrink-0 px-5 sm:px-6 pt-5 pb-4 border-b border-[var(--border-hairline)] space-y-4">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-          <span>All groups</span>
-        </button>
-
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1 flex flex-wrap items-center gap-3">
-            <input
-              type="text"
-              value={name}
-              maxLength={80}
-              onChange={(e) => setName(e.target.value)}
-              onBlur={() => {
-                if (name.trim() && name !== group.name) onRename(name.trim());
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && name.trim() && name !== group.name) {
-                  onRename(name.trim());
-                }
-              }}
-              aria-label="Group name"
-              className="surface-input h-11 px-3.5 rounded-xl text-lg font-medium min-w-0 flex-1 max-w-md"
-            />
-            <div className="w-full sm:w-48 shrink-0">
-              <Select<GroupKind>
-                ariaLabel="Group type"
-                value={group.kind}
-                onChange={(kind) => onKind(kind)}
-                options={KIND_OPTIONS.map((o) => ({
-                  value: o.value,
-                  label: o.label,
-                }))}
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
+    <div className="flex h-full flex-col">
+      <PageHeader
+        title={group.name}
+        onBack={onBack}
+        backLabel="All groups"
+        description={`${kindLabel(group.kind)} · ${inUse.length} of ${
+          view.servers.length
+        } servers carry the traffic`}
+        actions={
+          <>
+            <Button
               type="button"
+              variant={view.isActive ? "outline" : "default"}
               onClick={onUse}
               disabled={!view.isActive && view.servers.length === 0}
-              className={`h-9 flex items-center gap-2 px-4 rounded-lg text-sm font-medium disabled:opacity-40 cursor-pointer ${
-                view.isActive ? "btn-secondary" : "btn-primary"
-              }`}
             >
               {view.isActive ? (
-                <Power className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                <Power data-icon="inline-start" />
               ) : (
-                <Play className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                <Play data-icon="inline-start" />
               )}
-              <span>{view.isActive ? "Stop using" : "Use group"}</span>
-            </button>
-            <button
+              {view.isActive ? "Stop using" : "Use group"}
+            </Button>
+            <Button
               type="button"
+              variant="outline"
               onClick={() => setSpeedOpen(true)}
               disabled={inUse.length === 0}
-              className="btn-secondary h-9 flex items-center gap-2 px-4 rounded-lg text-sm font-medium disabled:opacity-40 cursor-pointer"
             >
-              <Gauge className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-              <span>Speed test</span>
-            </button>
-            <button
+              <Gauge data-icon="inline-start" />
+              Speed test
+            </Button>
+            <Button
               type="button"
-              onClick={onDelete}
+              variant="ghost"
+              size="icon"
               aria-label="Delete group"
-              className="w-9 h-9 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-muted)] hover:text-[var(--negative)] cursor-pointer"
+              onClick={onDelete}
+              className="text-muted-foreground hover:text-danger"
             >
-              <Trash2 className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      </header>
+              <Trash2 aria-hidden="true" />
+            </Button>
+          </>
+        }
+      />
 
-      <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5 space-y-4 max-w-5xl">
-        {view.needsReconnect && (
-          <div className="surface-card rounded-2xl px-4 py-3 text-[13px] text-[var(--text-secondary)] border border-[var(--warning)]">
-            The server this group points at is not in the running configuration
-            yet. Reconnect to use it.
-          </div>
-        )}
-
-        {/* Subscriptions */}
-        <section className="surface-card rounded-2xl p-5 space-y-4">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h2 className="text-[15px] font-medium text-[var(--text-primary)]">
-                Subscriptions
-              </h2>
-              <p className="text-[13px] text-[var(--text-muted)] mt-0.5">
-                The servers of these subscriptions are the servers of the group.
-                Pick more than one to mix them.
-              </p>
+      <PageBody>
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-5 px-4 py-5 sm:px-6">
+          {view.needsReconnect && (
+            <div className="rounded-xl border border-warning/35 bg-warning-soft px-4 py-3 text-[13px] text-warning">
+              The server this group points at is not in the running
+              configuration yet. Reconnect to use it.
             </div>
-          </div>
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs text-[var(--text-secondary)]">
-              The group takes its servers from the subscriptions that are
-              checked
-            </span>
-            <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
-              {group.profileIds.length} of {profiles.length} picked
-            </span>
-          </div>
-          <SubscriptionList
-            profiles={profiles}
-            selected={group.profileIds}
-            onToggle={onToggleProfile}
-          />
-        </section>
+          )}
 
-        {/* Auto-management */}
-        <section className="surface-card rounded-2xl p-5 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h2 className="text-[15px] font-medium text-[var(--text-primary)]">
-                Auto-management
-              </h2>
-              <p className="text-[13px] text-[var(--text-muted)] mt-0.5 max-w-lg">
-                Lumina keeps the subscriptions updated, tests their servers and
-                leaves only the healthy ones that answer fast enough.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleRun}
-              disabled={running || !policy.enabled}
-              className="btn-secondary h-9 flex items-center gap-2 px-4 rounded-lg text-sm font-medium disabled:opacity-40 cursor-pointer shrink-0"
-              title={
-                policy.enabled
-                  ? "Update the subscriptions, test every server, then rebuild the group"
-                  : "Turn auto-management on first"
-              }
-            >
-              {running ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
-              ) : (
-                <Activity className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-              )}
-              <span>Test now</span>
-            </button>
-          </div>
-
-          <ToggleSwitch
-            checked={policy.enabled}
-            onChange={(enabled) => setPolicy((prev) => ({ ...prev, enabled }))}
-            label="Keep this group healthy on its own"
-          />
-
-          <div className="space-y-2">
-            <span className="text-xs text-[var(--text-secondary)]">
-              The server that carries the traffic is the
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <PickButton
-                active={policy.pick === "latency"}
-                onClick={() => setPolicy((prev) => ({ ...prev, pick: "latency" }))}
-                title="Fastest answer"
-                description="The server that answers the fastest"
-                icon={<Zap className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />}
-              />
-              <PickButton
-                active={policy.pick === "speed"}
-                onClick={() => setPolicy((prev) => ({ ...prev, pick: "speed" }))}
-                title="Fastest download"
-                description="The server that downloads the fastest"
-                icon={<Gauge className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <NumberField
-              label="Update every (hours)"
-              value={policy.updateHours}
-              min={0}
-              max={168}
-              onChange={(v) => setPolicy((prev) => ({ ...prev, updateHours: v }))}
-            />
-            <NumberField
-              label="Test every (minutes)"
-              value={policy.testMinutes}
-              min={5}
-              max={1440}
-              onChange={(v) => setPolicy((prev) => ({ ...prev, testMinutes: v }))}
-            />
-            <NumberField
-              label="Max latency (ms)"
-              value={policy.maxLatencyMs}
-              min={0}
-              max={10000}
-              onChange={(v) => setPolicy((prev) => ({ ...prev, maxLatencyMs: v }))}
-            />
-            <NumberField
-              label="Keep the fastest"
-              value={policy.maxMembers}
-              min={0}
-              max={500}
-              onChange={(v) => setPolicy((prev) => ({ ...prev, maxMembers: v }))}
-            />
-          </div>
-
-          {/* How many servers are measured */}
-          <div className="space-y-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-hairline)] px-3.5 py-3">
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="w-full sm:w-44">
-                <NumberField
-                  label="Servers to test (0 = all)"
-                  value={policy.testLimit}
-                  min={0}
-                  max={1000}
-                  onChange={(v) =>
-                    setPolicy((prev) => ({ ...prev, testLimit: v }))
-                  }
+          {/* ------------------------------------------- settings row */}
+          <Card className="gap-0 py-0 shadow-none">
+            <CardContent className="grid grid-cols-1 gap-4 p-4 sm:grid-cols-[minmax(0,1fr)_200px]">
+              <Field>
+                <FieldLabel htmlFor="group-name">Name</FieldLabel>
+                <Input
+                  id="group-name"
+                  type="text"
+                  value={name}
+                  maxLength={80}
+                  onChange={(e) => setName(e.target.value)}
+                  onBlur={() => {
+                    if (name.trim() && name !== group.name) onRename(name.trim());
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && name.trim() && name !== group.name) {
+                      onRename(name.trim());
+                    }
+                  }}
                 />
-              </div>
-              <div className="flex-1 min-w-[220px]">
-                <ToggleSwitch
-                  checked={policy.testRandom}
-                  onChange={(testRandom) =>
-                    setPolicy((prev) => ({ ...prev, testRandom }))
-                  }
-                  label="Pick them at random"
-                  description="The servers are drawn at random, so the same ones are not measured over and over."
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="group-kind">Type</FieldLabel>
+                <SelectField
+                  value={group.kind}
+                  onValueChange={(kind) => onKind(kind)}
+                  options={KIND_OPTIONS.map((o) => ({
+                    value: o.value,
+                    label: o.label,
+                  }))}
+                  id="group-kind"
+                  className="w-full"
                 />
-              </div>
-            </div>
-            <p className="text-[11px] text-[var(--text-muted)]">
-              {policy.testLimit > 0
-                ? `Every run measures ${policy.testLimit} of the servers${
-                    policy.testRandom
-                      ? ", drawn at random"
-                      : ", in the order of the subscriptions"
-                  }. The servers that are not measured keep the result of their last test.`
-                : "Every run measures all the servers of the subscriptions."}
-            </p>
-          </div>
+              </Field>
+            </CardContent>
+          </Card>
 
-          {/* Speed test */}
-          <div className="space-y-3 pt-1 border-t border-[var(--border-hairline)]">
-            <ToggleSwitch
-              checked={policy.speedTestEnabled}
-              onChange={(speedTestEnabled) =>
-                setPolicy((prev) => ({ ...prev, speedTestEnabled }))
-              }
-              label="Measure the speed of the servers"
-              description="Runs on its own core: the tunnel keeps the server it has while the measurement runs."
-            />
-
-            {policy.speedTestEnabled && (
-              <>
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                  <NumberField
-                    label="Every (hours)"
-                    value={policy.speedTestIntervalHours}
-                    min={1}
-                    max={168}
-                    onChange={(v) =>
-                      setPolicy((prev) => ({ ...prev, speedTestIntervalHours: v }))
-                    }
-                  />
-                  <NumberField
-                    label="Data per server (MB)"
-                    value={policy.speedTestSizeMb}
-                    min={1}
-                    max={50}
-                    onChange={(v) =>
-                      setPolicy((prev) => ({ ...prev, speedTestSizeMb: v }))
-                    }
-                  />
-                  <NumberField
-                    label="Servers to measure"
-                    value={policy.speedTestLimit}
-                    min={1}
-                    max={100}
-                    onChange={(v) =>
-                      setPolicy((prev) => ({ ...prev, speedTestLimit: v }))
-                    }
-                  />
-                  <label className="space-y-1.5">
-                    <span className="text-[11px] text-[var(--text-secondary)]">
-                      What to measure
-                    </span>
-                    <Select<SpeedTestDirection>
-                      ariaLabel="What the speed test measures"
-                      value={policy.speedTestDirection}
-                      onChange={(v) =>
-                        setPolicy((prev) => ({ ...prev, speedTestDirection: v }))
-                      }
-                      options={[
-                        { value: "download", label: "Download" },
-                        { value: "upload", label: "Upload" },
-                        { value: "both", label: "Both" },
-                      ]}
-                    />
-                  </label>
+          {/* ------------------------------------------ subscriptions */}
+          <Card className="gap-0 py-0 shadow-none">
+            <CardContent className="flex flex-col gap-4 p-4 sm:p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-sm font-semibold">
+                    Subscriptions
+                  </h2>
+                  <p className="mt-0.5 text-[13px] text-muted-foreground">
+                    The servers of these subscriptions are the servers of the
+                    group. Pick more than one to mix them.
+                  </p>
                 </div>
-                {group.lastSpeedTestAt && (
-                  <div className="text-[12px] text-[var(--text-muted)]">
-                    Last speed test {formatRunTime(group.lastSpeedTestAt)}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
+                <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {group.profileIds.length} of {profiles.length} picked
+                </span>
+              </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onSavePolicy(policy)}
-              className="btn-primary h-9 px-4 rounded-lg text-sm font-medium cursor-pointer"
-            >
-              Save
-            </button>
-            {group.lastRunAt && (
-              <span className="text-[12px] text-[var(--text-muted)]">
-                Last run {formatRunTime(group.lastRunAt)}
-                {group.lastSummary ? ` — ${group.lastSummary}` : ""}
-              </span>
-            )}
-          </div>
-        </section>
-
-        {/* Servers */}
-        <section className="surface-card rounded-2xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-[15px] font-medium text-[var(--text-primary)]">
-                Servers
-              </h2>
-              <p className="text-[13px] text-[var(--text-muted)] mt-0.5">
-                {inUse.length} of {view.servers.length} server
-                {view.servers.length === 1 ? "" : "s"} carry the traffic
-              </p>
-            </div>
-            <div className="relative w-full sm:w-64">
-              <Search
-                className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
-                strokeWidth={1.5}
-                aria-hidden="true"
+              <SubscriptionList
+                profiles={profiles}
+                selected={group.profileIds}
+                onToggle={onToggleProfile}
               />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search servers"
-                aria-label="Search servers"
-                className="surface-input w-full h-9 pl-9 pr-3 rounded-lg text-[13px] placeholder:text-[var(--text-muted)]"
-              />
-            </div>
-          </div>
+            </CardContent>
+          </Card>
 
-          {isSpeedRunning && (
-            <div className="surface-raised rounded-xl px-4 py-2.5 text-[13px] text-[var(--text-secondary)] flex items-center gap-2">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
-              <span>Speed test running…</span>
-            </div>
-          )}
+          {/* --------------------------------------- auto management */}
+          <Card className="gap-0 py-0 shadow-none">
+            <CardContent className="flex flex-col gap-5 p-4 sm:p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="font-heading text-sm font-semibold">
+                    Auto-management
+                  </h2>
+                  <p className="mt-0.5 max-w-lg text-[13px] text-muted-foreground">
+                    Lumina keeps the subscriptions updated, tests their servers
+                    and leaves only the healthy ones that answer fast enough.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleRun}
+                  disabled={running || !policy.enabled}
+                  title={
+                    policy.enabled
+                      ? "Update the subscriptions, test every server, then rebuild the group"
+                      : "Turn auto-management on first"
+                  }
+                  className="shrink-0"
+                >
+                  {running ? (
+                    <Loader2 className="animate-spin" data-icon="inline-start" />
+                  ) : (
+                    <Activity data-icon="inline-start" />
+                  )}
+                  Test now
+                </Button>
+              </div>
 
-          {servers.length === 0 ? (
-            <div className="text-[13px] text-[var(--text-muted)] py-4 text-center">
-              {view.servers.length === 0
-                ? "Pick a subscription above to give this group its servers."
-                : "No server matches your search."}
-            </div>
-          ) : (
-            <div className="divide-y divide-[var(--border-hairline)]">
-              {servers.map((server) => (
-                <ServerRow
-                  key={`${server.profileId}:${server.nodeId}`}
-                  server={server}
-                  selectable={group.kind === "select"}
-                  onSelect={() => onSelectServer(server.fingerprint)}
+              <div className="flex items-center justify-between gap-4">
+                <div className="text-[13px]">
+                  Keep this group healthy on its own
+                </div>
+                <Switch
+                  checked={policy.enabled}
+                  onCheckedChange={(enabled) =>
+                    setPolicy((prev) => ({ ...prev, enabled }))
+                  }
+                  aria-label="Keep this group healthy on its own"
                 />
-              ))}
-            </div>
-          )}
+              </div>
 
-          {!connected && (
-            <div className="text-[12px] text-[var(--text-muted)]">
-              The tunnel is down: the servers are measured over TCP instead of
-              through the core.
-            </div>
-          )}
-          {settings.coreType !== "singBox" && group.kind !== "select" && (
-            <div className="text-[12px] text-[var(--text-muted)]">
-              The {settings.coreType === "xray" ? "Xray" : "PattCore"} core
-              balances the servers itself: it sends the traffic to the fastest
-              one that answers, and keeps the tunnel up while it does so.
-            </div>
-          )}
-        </section>
-      </div>
+              <div className="flex flex-col gap-2">
+                <span className="text-[12px] text-muted-foreground">
+                  The server that carries the traffic is the
+                </span>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <PickButton
+                    active={policy.pick === "latency"}
+                    onClick={() =>
+                      setPolicy((prev) => ({ ...prev, pick: "latency" }))
+                    }
+                    title="Fastest answer"
+                    description="The server that answers the fastest"
+                    icon={<Zap className="size-3.5" strokeWidth={1.6} aria-hidden="true" />}
+                  />
+                  <PickButton
+                    active={policy.pick === "speed"}
+                    onClick={() =>
+                      setPolicy((prev) => ({ ...prev, pick: "speed" }))
+                    }
+                    title="Fastest download"
+                    description="The server that downloads the fastest"
+                    icon={<Gauge className="size-3.5" strokeWidth={1.6} aria-hidden="true" />}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <NumberField
+                  label="Update every (hours)"
+                  value={policy.updateHours}
+                  min={0}
+                  max={168}
+                  onChange={(v) =>
+                    setPolicy((prev) => ({ ...prev, updateHours: v }))
+                  }
+                />
+                <NumberField
+                  label="Test every (minutes)"
+                  value={policy.testMinutes}
+                  min={5}
+                  max={1440}
+                  onChange={(v) =>
+                    setPolicy((prev) => ({ ...prev, testMinutes: v }))
+                  }
+                />
+                <NumberField
+                  label="Max latency (ms)"
+                  value={policy.maxLatencyMs}
+                  min={0}
+                  max={10000}
+                  onChange={(v) =>
+                    setPolicy((prev) => ({ ...prev, maxLatencyMs: v }))
+                  }
+                />
+                <NumberField
+                  label="Keep the fastest"
+                  value={policy.maxMembers}
+                  min={0}
+                  max={500}
+                  onChange={(v) =>
+                    setPolicy((prev) => ({ ...prev, maxMembers: v }))
+                  }
+                />
+              </div>
+
+              <div className="flex flex-col gap-3 rounded-xl border border-hairline bg-field px-3.5 py-3">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="w-full sm:w-44">
+                    <NumberField
+                      label="Servers to test (0 = all)"
+                      value={policy.testLimit}
+                      min={0}
+                      max={1000}
+                      onChange={(v) =>
+                        setPolicy((prev) => ({ ...prev, testLimit: v }))
+                      }
+                    />
+                  </div>
+                  <div className="min-w-[220px] flex-1">
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="text-[13px]">Pick them at random</span>
+                      <Switch
+                        checked={policy.testRandom}
+                        onCheckedChange={(testRandom) =>
+                          setPolicy((prev) => ({ ...prev, testRandom }))
+                        }
+                        aria-label="Pick the servers at random"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {policy.testLimit > 0
+                    ? `Every run measures ${policy.testLimit} of the servers${
+                        policy.testRandom
+                          ? ", drawn at random"
+                          : ", in the order of the subscriptions"
+                      }. The servers that are not measured keep the result of their last test.`
+                    : "Every run measures all the servers of the subscriptions."}
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-3 border-t border-hairline pt-5">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="text-[13px]">
+                    Measure the speed of the servers
+                  </div>
+                  <Switch
+                    checked={policy.speedTestEnabled}
+                    onCheckedChange={(speedTestEnabled) =>
+                      setPolicy((prev) => ({ ...prev, speedTestEnabled }))
+                    }
+                    aria-label="Measure the speed of the servers"
+                  />
+                </div>
+
+                {policy.speedTestEnabled && (
+                  <>
+                    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                      <NumberField
+                        label="Every (hours)"
+                        value={policy.speedTestIntervalHours}
+                        min={1}
+                        max={168}
+                        onChange={(v) =>
+                          setPolicy((prev) => ({
+                            ...prev,
+                            speedTestIntervalHours: v,
+                          }))
+                        }
+                      />
+                      <NumberField
+                        label="Data per server (MB)"
+                        value={policy.speedTestSizeMb}
+                        min={1}
+                        max={50}
+                        onChange={(v) =>
+                          setPolicy((prev) => ({ ...prev, speedTestSizeMb: v }))
+                        }
+                      />
+                      <NumberField
+                        label="Servers to measure"
+                        value={policy.speedTestLimit}
+                        min={1}
+                        max={100}
+                        onChange={(v) =>
+                          setPolicy((prev) => ({ ...prev, speedTestLimit: v }))
+                        }
+                      />
+                      <Field>
+                        <FieldLabel htmlFor="group-speed-direction">
+                          What to measure
+                        </FieldLabel>
+                        <SelectField
+                          value={policy.speedTestDirection}
+                          onValueChange={(v) =>
+                            setPolicy((prev) => ({
+                              ...prev,
+                              speedTestDirection: v,
+                            }))
+                          }
+                          options={[
+                            { value: "download", label: "Download" },
+                            { value: "upload", label: "Upload" },
+                            { value: "both", label: "Both" },
+                          ]}
+                          id="group-speed-direction"
+                          className="w-full"
+                        />
+                      </Field>
+                    </div>
+                    {group.lastSpeedTestAt && (
+                      <p className="text-[12px] text-muted-foreground">
+                        Last speed test {formatRunTime(group.lastSpeedTestAt)}
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <Button type="button" onClick={() => onSavePolicy(policy)}>
+                  Save policy
+                </Button>
+                {group.lastRunAt && (
+                  <span className="text-[12px] text-muted-foreground">
+                    Last run {formatRunTime(group.lastRunAt)}
+                    {group.lastSummary ? ` — ${group.lastSummary}` : ""}
+                  </span>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* ---------------------------------------------- servers */}
+          <Card className="gap-0 py-0 shadow-none">
+            <CardContent className="flex flex-col gap-4 p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-sm font-semibold">Servers</h2>
+                  <p className="mt-0.5 text-[13px] text-muted-foreground">
+                    {inUse.length} of {view.servers.length} server
+                    {view.servers.length === 1 ? "" : "s"} carry the traffic
+                  </p>
+                </div>
+                <InputGroup className="h-8 w-full sm:w-64">
+                  <InputGroupAddon align="inline-start">
+                    <Search
+                      className="size-3.5 text-muted-foreground"
+                      strokeWidth={1.6}
+                      aria-hidden="true"
+                    />
+                  </InputGroupAddon>
+                  <InputGroupInput
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search servers"
+                    aria-label="Search servers"
+                  />
+                </InputGroup>
+              </div>
+
+              {isSpeedRunning && (
+                <div className="flex items-center gap-2 rounded-lg bg-field px-3 py-2 text-[13px] text-muted-foreground">
+                  <Loader2 className="size-3.5 animate-spin" strokeWidth={1.6} aria-hidden="true" />
+                  Speed test running
+                </div>
+              )}
+
+              {servers.length === 0 ? (
+                <p className="py-4 text-center text-[13px] text-muted-foreground">
+                  {view.servers.length === 0
+                    ? "Pick a subscription above to give this group its servers."
+                    : "No server matches your search."}
+                </p>
+              ) : (
+                <div className="divide-y divide-hairline">
+                  {servers.map((server) => (
+                    <ServerRow
+                      key={`${server.profileId}:${server.nodeId}`}
+                      server={server}
+                      selectable={group.kind === "select"}
+                      onSelect={() => onSelectServer(server.fingerprint)}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {!connected && (
+                <p className="text-[12px] leading-relaxed text-muted-foreground">
+                  The tunnel is down: the servers are measured over TCP instead
+                  of through the core.
+                </p>
+              )}
+              {settings.coreType !== "singBox" && group.kind !== "select" && (
+                <p className="text-[12px] leading-relaxed text-muted-foreground">
+                  The {settings.coreType === "xray" ? "Xray" : "PattCore"} core
+                  balances the servers itself: it sends the traffic to the
+                  fastest one that answers, and keeps the tunnel up while it
+                  does so.
+                </p>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      </PageBody>
 
       <SpeedTestModal
         open={speedOpen}
         totalAvailable={inUse.length}
-        initialDirection={settings.speedTestDirection as "download" | "upload" | "both"}
+        initialDirection={
+          settings.speedTestDirection as "download" | "upload" | "both"
+        }
         initialSizeMb={settings.speedTestSizeMb}
         initialLimit={settings.speedTestLimit}
         onClose={() => setSpeedOpen(false)}
@@ -1110,6 +1183,34 @@ function GroupDetail({
           void onSpeedTest(direction, sizeMb, limit);
         }}
       />
+
+      <AlertDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => !open && onPendingDeleteChange(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this group?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingDelete
+                ? `“${pendingDelete.group.name}” will be removed. The subscriptions inside it stay untouched.`
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                void onConfirmDelete();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              Delete group
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -1132,24 +1233,24 @@ function PickButton({
       type="button"
       aria-pressed={active}
       onClick={onClick}
-      className={`flex items-start gap-3 p-3 rounded-xl text-left transition-colors duration-150 cursor-pointer ${
+      className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-colors ${
         active
-          ? "surface-raised border border-[var(--border-strong)]"
-          : "border border-[var(--border-hairline)] interactive-hover"
+          ? "border-primary/50 bg-primary/5"
+          : "border-hairline hover:border-hairline-strong"
       }`}
     >
       <span
         className={`mt-0.5 shrink-0 ${
-          active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+          active ? "text-primary" : "text-muted-foreground"
         }`}
       >
         {icon}
       </span>
       <span className="min-w-0">
-        <span className="block text-[13px] font-medium text-[var(--text-primary)]">
-          {title}
+        <span className="block text-[13px] font-medium">{title}</span>
+        <span className="block text-[11px] text-muted-foreground">
+          {description}
         </span>
-        <span className="block text-[11px] text-[var(--text-muted)]">{description}</span>
       </span>
     </button>
   );
@@ -1169,17 +1270,18 @@ function NumberField({
   onChange: (value: number) => void;
 }) {
   return (
-    <label className="space-y-1.5">
-      <span className="text-[11px] text-[var(--text-secondary)]">{label}</span>
-      <input
+    <Field>
+      <FieldLabel htmlFor={`field-${label}`}>{label}</FieldLabel>
+      <Input
+        id={`field-${label}`}
         type="number"
         min={min}
         max={max}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="surface-input w-full h-9 px-3 rounded-lg text-sm tabular-nums"
+        className="tabular-nums"
       />
-    </label>
+    </Field>
   );
 }
 
@@ -1199,62 +1301,55 @@ function ServerRow({
   return (
     <div className="flex items-center gap-3 py-2.5">
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[13px] text-[var(--text-primary)] truncate">
-            {server.name}
-          </span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-[13px] font-medium">{server.name}</span>
           {server.countryCode && (
-            <span className="text-[11px] text-[var(--text-muted)]">
+            <span className="font-mono text-[11px] text-muted-foreground">
               {server.countryCode}
             </span>
           )}
           {server.active && (
             <Check
-              className="w-3.5 h-3.5 text-[var(--positive)] shrink-0"
-              strokeWidth={2}
+              className="size-3.5 shrink-0 text-success"
+              strokeWidth={2.25}
               aria-hidden="true"
             />
           )}
           {!server.inGroup && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-raised)] text-[var(--text-muted)] shrink-0">
+            <span className="shrink-0 rounded-[5px] bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
               dropped
             </span>
           )}
         </div>
-        <div className="text-[11px] text-[var(--text-muted)] truncate">
-          {server.profileName} · {server.server}:{server.port} · {server.protocol}
+        <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+          <ProtocolBadge protocol={server.protocol} />
+          <span className="truncate font-mono text-[11px] text-muted-foreground">
+            {server.profileName} · {server.server}:{server.port}
+          </span>
         </div>
       </div>
 
       {hasSpeed && (
-        <span className="text-[11px] tabular-nums text-[var(--text-secondary)] shrink-0">
+        <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
           ↓{server.speedMbps!.toFixed(1)}
           {server.uploadMbps ? ` ↑${server.uploadMbps.toFixed(1)}` : ""}
         </span>
       )}
 
-      <span className="shrink-0 w-16 flex justify-end">
+      <span className="flex w-16 shrink-0 justify-end">
         <SignalBars latencyMs={server.latencyMs} />
       </span>
       <span
-        className={`text-[11px] tabular-nums w-12 text-right shrink-0 ${lat.colorClass}`}
+        className={`w-12 shrink-0 text-right font-mono text-[11px] tabular-nums ${lat.colorClass}`}
       >
         {lat.label}
       </span>
 
       {selectable && !server.active && server.inGroup && (
-        <button
-          type="button"
-          onClick={onSelect}
-          className="btn-secondary h-8 px-3 rounded-lg text-[13px] font-medium shrink-0 cursor-pointer"
-        >
+        <Button type="button" size="sm" variant="outline" onClick={onSelect}>
           Use
-        </button>
+        </Button>
       )}
     </div>
   );
-}
-
-export function GroupIcon() {
-  return <Zap className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />;
 }

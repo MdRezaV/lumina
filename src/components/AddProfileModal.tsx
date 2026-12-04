@@ -1,12 +1,24 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react"
 import {
   AlertCircle,
   ClipboardPaste,
   FileUp,
   Link2,
   Loader2,
-  X,
-} from "lucide-react";
+} from "lucide-react"
+import { Button } from "../components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../components/ui/dialog"
+import { Field, FieldLabel } from "../components/ui/field"
+import { Input } from "../components/ui/input"
+import { Textarea } from "../components/ui/textarea"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs"
 import { useLumina } from "../store/useLuminaStore";
 
 type ImportTab = "url" | "paste" | "file";
@@ -85,196 +97,147 @@ export function AddProfileModal() {
         setError(null);
       }
     } catch {
-      setError("Could not read clipboard; paste manually");
+      setError("Could not read the clipboard; paste manually");
     }
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="add-profile-title"
-        className="surface-card w-full max-w-lg rounded-2xl overflow-hidden"
-      >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-hairline)]">
-          <h2
-            id="add-profile-title"
-            className="text-lg font-medium text-[var(--text-primary)]"
-          >
-            Add profile
-          </h2>
-          <button
-            type="button"
-            aria-label="Close modal"
-            onClick={close}
-            className="p-1.5 rounded-lg text-[var(--text-muted)] interactive-hover hover:text-[var(--text-primary)] cursor-pointer"
-          >
-            <X className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
-          </button>
-        </div>
+    <Dialog open={addModalOpen} onOpenChange={(open) => !open && close()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Add a profile</DialogTitle>
+          <DialogDescription>
+            Import a subscription or paste proxy links. Lumina reads VLESS,
+            VMess, Trojan, Shadowsocks, Hysteria2 and TUIC.
+          </DialogDescription>
+        </DialogHeader>
 
-        <div className="px-5 pt-4">
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-hairline)]">
-            {[
-              { id: "url" as const, label: "Subscription URL", icon: Link2 },
-              { id: "paste" as const, label: "Paste links", icon: ClipboardPaste },
-              { id: "file" as const, label: "Import file", icon: FileUp },
-            ].map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setTab(item.id);
-                    setError(null);
-                  }}
-                  className={`h-9 flex items-center justify-center gap-1.5 px-2 rounded-lg text-sm cursor-pointer ${
-                    active
-                      ? "surface-raised font-medium text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)] interactive-hover"
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+          <Tabs
+            value={tab}
+            onValueChange={(value) => {
+              setTab(value as ImportTab);
+              setError(null);
+            }}
+          >
+            <TabsList className="w-full">
+              <TabsTrigger value="url" className="flex-1">
+                <Link2 data-icon="inline-start" />
+                Address
+              </TabsTrigger>
+              <TabsTrigger value="paste" className="flex-1">
+                <ClipboardPaste data-icon="inline-start" />
+                Paste
+              </TabsTrigger>
+              <TabsTrigger value="file" className="flex-1">
+                <FileUp data-icon="inline-start" />
+                File
+              </TabsTrigger>
+            </TabsList>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+            <TabsContent value="url" className="mt-4">
+              <Field>
+                <FieldLabel htmlFor="profile-url-input">Subscription address</FieldLabel>
+                <Input
+                  id="profile-url-input"
+                  type="url"
+                  required
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://example.com/sub"
+                  className="font-mono text-xs"
+                />
+              </Field>
+            </TabsContent>
+
+            <TabsContent value="paste" className="mt-4">
+              <Field>
+                <div className="flex items-center justify-between gap-2">
+                  <FieldLabel htmlFor="profile-paste-input">
+                    Links, Base64 or sing-box JSON
+                  </FieldLabel>
+                  <button
+                    type="button"
+                    onClick={handlePasteClipboard}
+                    className="text-[12px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    Paste from the clipboard
+                  </button>
+                </div>
+                <Textarea
+                  id="profile-paste-input"
+                  required
+                  rows={6}
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  placeholder="vless://..."
+                  className="font-mono text-xs"
+                />
+              </Field>
+            </TabsContent>
+
+            <TabsContent value="file" className="mt-4">
+              <Field>
+                <FieldLabel htmlFor="profile-file-input">
+                  Subscription or JSON file
+                </FieldLabel>
+                <input
+                  id="profile-file-input"
+                  type="file"
+                  accept=".txt,.conf,.sub,.json,*/*"
+                  onChange={handleFileChange}
+                  className="block w-full cursor-pointer text-[12px] text-muted-foreground file:mr-3 file:rounded-lg file:border file:border-hairline file:bg-field file:px-3 file:py-2 file:text-[12px] file:font-medium file:text-foreground"
+                />
+                {content && (
+                  <p className="text-[12px] text-success">
+                    Loaded {content.length} characters
+                  </p>
+                )}
+              </Field>
+            </TabsContent>
+          </Tabs>
+
+          <Field>
+            <FieldLabel htmlFor="profile-name-input">Name (optional)</FieldLabel>
+            <Input
+              id="profile-name-input"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Primary server"
+            />
+          </Field>
+
           {error && (
             <div
               role="alert"
-              className="flex items-start gap-2 px-3 py-2.5 rounded-lg bg-[var(--negative-soft)] border border-[var(--negative)] text-xs text-[var(--negative)]"
+              className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-[13px] text-destructive"
             >
               <AlertCircle
-                className="w-4 h-4 shrink-0 mt-0.5"
-                strokeWidth={1.5}
+                className="mt-0.5 size-4 shrink-0"
+                strokeWidth={1.6}
                 aria-hidden="true"
               />
               <span>{error}</span>
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="profile-name-input"
-              className="block text-xs font-medium text-[var(--text-secondary)]"
-            >
-              Name (optional)
-            </label>
-            <input
-              id="profile-name-input"
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Primary server"
-              className="surface-input w-full h-10 px-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
-            />
-          </div>
-
-          {tab === "url" && (
-            <div className="space-y-1.5">
-              <label
-                htmlFor="profile-url-input"
-                className="block text-xs font-medium text-[var(--text-secondary)]"
-              >
-                Subscription URL
-              </label>
-              <input
-                id="profile-url-input"
-                type="url"
-                required
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://example.com/sub"
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
-              />
-            </div>
-          )}
-
-          {tab === "paste" && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label
-                  htmlFor="profile-paste-input"
-                  className="text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  Links, Base64, or sing-box JSON
-                </label>
-                <button
-                  type="button"
-                  onClick={handlePasteClipboard}
-                  className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  Paste clipboard
-                </button>
-              </div>
-              <textarea
-                id="profile-paste-input"
-                required
-                rows={5}
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                placeholder="vless://..."
-                className="surface-input w-full p-3 rounded-lg text-xs font-mono placeholder:text-[var(--text-muted)]"
-              />
-            </div>
-          )}
-
-          {tab === "file" && (
-            <div className="space-y-2">
-              <label
-                htmlFor="profile-file-input"
-                className="block text-xs font-medium text-[var(--text-secondary)]"
-              >
-                Subscription or JSON file
-              </label>
-              <input
-                id="profile-file-input"
-                type="file"
-                accept=".txt,.conf,.sub,.json,*/*"
-                onChange={handleFileChange}
-                className="block w-full text-xs text-[var(--text-secondary)] file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-[var(--border-hairline)] file:text-xs file:font-medium file:bg-[var(--bg-raised)] file:text-[var(--text-primary)] cursor-pointer"
-              />
-              {content && (
-                <div className="text-xs text-[var(--positive)]">
-                  Loaded {content.length} chars
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={close}
-              className="h-10 px-4 rounded-lg text-sm font-medium text-[var(--text-secondary)] interactive-hover cursor-pointer"
-            >
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={close}>
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
               disabled={submitting || (tab === "file" && !content)}
-              className="btn-primary h-10 flex items-center gap-2 px-4 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer"
             >
               {submitting && (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
+                <Loader2 className="animate-spin" data-icon="inline-start" />
               )}
-              <span>{submitting ? "Importing" : "Import"}</span>
-            </button>
-          </div>
+              {submitting ? "Importing" : "Import"}
+            </Button>
+          </DialogFooter>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

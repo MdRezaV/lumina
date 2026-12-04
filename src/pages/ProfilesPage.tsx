@@ -1,13 +1,45 @@
-import React, { useState } from "react";
+import React, { useState } from "react"
 import {
   Check,
+  FolderSync,
   Link2,
   Pencil,
   Plus,
   RefreshCw,
   Trash2,
-  X,
-} from "lucide-react";
+} from "lucide-react"
+import { PageBody, PageHeader } from "../components/PageHeader"
+import { UsageMeter } from "../components/UsageMeter"
+import { Button } from "../components/ui/button"
+import { Card, CardContent } from "../components/ui/card"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "../components/ui/alert-dialog"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../components/ui/dialog"
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "../components/ui/empty"
+import { Field, FieldGroup, FieldLabel } from "../components/ui/field"
+import { Input } from "../components/ui/input"
 import { formatBytes, formatRemainingDays } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
 import type { Profile } from "../types/lumina";
@@ -40,6 +72,7 @@ export function ProfilesPage() {
   const [editName, setEditName] = useState("");
   const [editUrl, setEditUrl] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Profile | null>(null);
 
   const handleUpdate = async (id: string) => {
     setUpdatingId(id);
@@ -66,7 +99,7 @@ export function ProfilesPage() {
       await updateProfileMeta(
         editing.id,
         editName,
-        editUrl.trim() ? editUrl.trim() : null
+        editUrl.trim() ? editUrl.trim() : null,
       );
       setEditing(null);
     } catch (err) {
@@ -76,263 +109,259 @@ export function ProfilesPage() {
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    const target = pendingDelete;
+    setPendingDelete(null);
+    try {
+      await deleteProfile(target.id);
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  };
+
   return (
-    <div className="h-full flex flex-col p-4 sm:p-6 gap-5 overflow-y-auto">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
-            Profiles
-          </h1>
-          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Subscription URLs and imported server collections
-          </p>
-        </div>
+    <div className="flex h-full flex-col">
+      <PageHeader
+        title="Profiles"
+        description="The subscriptions and server collections Lumina draws from."
+        actions={
+          <Button type="button" onClick={() => setAddModalOpen(true)}>
+            <Plus data-icon="inline-start" />
+            Add profile
+          </Button>
+        }
+      />
 
-        <button
-          type="button"
-          onClick={() => setAddModalOpen(true)}
-          className="btn-primary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-          <span>Add profile</span>
-        </button>
-      </div>
+      <PageBody>
+        <div className="mx-auto w-full max-w-6xl px-4 py-5 sm:px-6">
+          {profiles.length === 0 ? (
+            <Empty className="mx-auto max-w-md">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <FolderSync aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No profiles yet</EmptyTitle>
+                <EmptyDescription>
+                  Import a subscription link, or paste VLESS, VMess, Trojan,
+                  Shadowsocks, Hysteria2 or TUIC links.
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button type="button" onClick={() => setAddModalOpen(true)}>
+                  <Plus data-icon="inline-start" />
+                  Add profile
+                </Button>
+              </EmptyContent>
+            </Empty>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {profiles.map((profile) => {
+                const active = profile.id === activeProfileId;
+                const sub = profile.subscriptionInfo;
+                const used = (sub?.upload ?? 0) + (sub?.download ?? 0);
+                const total = sub?.total ?? 0;
+                const days = formatRemainingDays(sub?.expire);
 
-      {profiles.length === 0 ? (
-        <div className="surface-card rounded-xl p-10 text-center space-y-3">
-          <div className="text-sm font-medium text-[var(--text-primary)]">
-            No profiles yet
-          </div>
-          <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
-            Import a subscription link or paste VLESS, VMess, Trojan, Shadowsocks,
-            Hysteria2, or TUIC links
-          </p>
-          <button
-            type="button"
-            onClick={() => setAddModalOpen(true)}
-            className="btn-primary h-9 inline-flex items-center gap-1.5 px-4 rounded-lg text-xs font-medium cursor-pointer"
-          >
-            <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
-            <span>Add profile</span>
-          </button>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {profiles.map((profile) => {
-            const active = profile.id === activeProfileId;
-            const sub = profile.subscriptionInfo;
-            const used = (sub?.upload ?? 0) + (sub?.download ?? 0);
-            const total = sub?.total ?? 0;
-            const pct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
-            const days = formatRemainingDays(sub?.expire);
+                return (
+                  <Card
+                    key={profile.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={active}
+                    onClick={() => setActiveProfile(profile.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setActiveProfile(profile.id);
+                      }
+                    }}
+                    className={`cursor-pointer gap-3 py-3.5 transition-colors hover:border-hairline-strong ${
+                      active ? "border-primary/50 bg-primary/5" : ""
+                    }`}
+                  >
+                    <CardContent className="flex flex-col gap-3 px-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 flex-col gap-1">
+                          <div className="flex items-center gap-2">
+                            {active && (
+                              <Check
+                                className="size-3.5 shrink-0 text-primary"
+                                strokeWidth={2.25}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="truncate text-sm font-medium">
+                              {profile.name}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
+                            <span>{profile.nodes.length} servers</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatUpdatedDate(profile.lastUpdated)}</span>
+                            {days && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{days}</span>
+                              </>
+                            )}
+                          </div>
+                          {profile.url && (
+                            <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                              <Link2
+                                className="size-3 shrink-0"
+                                strokeWidth={1.6}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate">{profile.url}</span>
+                            </div>
+                          )}
+                        </div>
 
-            return (
-              <div
-                key={profile.id}
-                role="button"
-                tabIndex={0}
-                aria-pressed={active}
-                onClick={() => setActiveProfile(profile.id)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setActiveProfile(profile.id);
-                  }
-                }}
-                className={`rounded-xl p-4 space-y-3 cursor-pointer transition-colors duration-150 ${
-                  active
-                    ? "surface-raised border-[var(--border-strong)]"
-                    : "surface-card hover:border-[var(--border-strong)]"
-                }`}
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2">
-                      {active && (
-                        <Check
-                          className="w-3.5 h-3.5 text-[var(--positive)] shrink-0"
-                          strokeWidth={2}
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span className="text-sm font-medium text-[var(--text-primary)] truncate">
-                        {profile.name}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--text-muted)] tabular-nums">
-                      <span>{profile.nodes.length} nodes</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{formatUpdatedDate(profile.lastUpdated)}</span>
-                      {days && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>{days}</span>
-                        </>
-                      )}
-                    </div>
-                    {profile.url && (
-                      <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)] min-w-0">
-                        <Link2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                        <span className="truncate min-w-0 flex-1">{profile.url}</span>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {profile.url && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`Update ${profile.name}`}
+                              title="Update subscription"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleUpdate(profile.id);
+                              }}
+                              disabled={updatingId === profile.id}
+                              className="text-muted-foreground hover:text-foreground"
+                            >
+                              <RefreshCw
+                                className={
+                                  updatingId === profile.id ? "animate-spin" : undefined
+                                }
+                                aria-hidden="true"
+                              />
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Edit ${profile.name}`}
+                            title="Edit profile"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEdit(profile);
+                            }}
+                            className="text-muted-foreground hover:text-foreground"
+                          >
+                            <Pencil aria-hidden="true" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Delete ${profile.name}`}
+                            title="Delete profile"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPendingDelete(profile);
+                            }}
+                            className="text-muted-foreground hover:text-danger"
+                          >
+                            <Trash2 aria-hidden="true" />
+                          </Button>
+                        </div>
                       </div>
-                    )}
-                  </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    {profile.url && (
-                      <button
-                        type="button"
-                        aria-label={`Update ${profile.name}`}
-                        title="Update subscription"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleUpdate(profile.id);
-                        }}
-                        className="w-8 h-8 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-secondary)] cursor-pointer"
-                      >
-                        <RefreshCw
-                          aria-hidden="true"
-                          strokeWidth={1.5}
-                          className={`w-4 h-4 ${
-                            updatingId === profile.id ? "animate-spin" : ""
-                          }`}
-                        />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      aria-label={`Edit ${profile.name}`}
-                      title="Edit profile"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openEdit(profile);
-                      }}
-                      className="w-8 h-8 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-secondary)] cursor-pointer"
-                    >
-                      <Pencil className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Delete ${profile.name}`}
-                      title="Delete profile"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        deleteProfile(profile.id);
-                      }}
-                      className="w-8 h-8 flex items-center justify-center rounded-lg interactive-hover text-[var(--text-secondary)] hover:text-[var(--negative)] cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-
-                {total > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="h-1 w-full rounded-full bg-[var(--bg-app)] overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-[var(--text-primary)]"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                    <div className="flex justify-between text-xs text-[var(--text-muted)] tabular-nums">
-                      <span>
-                        {formatBytes(used)} used ({pct.toFixed(0)}%)
-                      </span>
-                      <span>{formatBytes(total)} total</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {editing && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setEditing(null);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="edit-profile-title"
-            className="surface-card w-full max-w-md rounded-2xl overflow-hidden"
-          >
-            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-hairline)]">
-              <h2
-                id="edit-profile-title"
-                className="text-base font-medium text-[var(--text-primary)]"
-              >
-                Edit profile
-              </h2>
-              <button
-                type="button"
-                aria-label="Close edit dialog"
-                onClick={() => setEditing(null)}
-                className="p-1.5 rounded-lg text-[var(--text-muted)] interactive-hover cursor-pointer"
-              >
-                <X className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
-              </button>
+                      {total > 0 && (
+                        <UsageMeter used={used} total={total} formatBytes={formatBytes} />
+                      )}
+                    </CardContent>
+                  </Card>
+                );
+              })}
             </div>
+          )}
+        </div>
+      </PageBody>
 
-            <form onSubmit={handleSaveEdit} className="p-5 space-y-4">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="edit-profile-name"
-                  className="block text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  Profile name
-                </label>
-                <input
+      <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit profile</DialogTitle>
+            <DialogDescription>
+              Rename the profile or point it at a different subscription address.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleSaveEdit} className="flex flex-col gap-5">
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="edit-profile-name">Profile name</FieldLabel>
+                <Input
                   id="edit-profile-name"
                   type="text"
                   required
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
-                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
                 />
-              </div>
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="edit-profile-url"
-                  className="block text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  Subscription URL (optional)
-                </label>
-                <input
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="edit-profile-url">
+                  Subscription address (optional)
+                </FieldLabel>
+                <Input
                   id="edit-profile-url"
                   type="url"
                   value={editUrl}
                   onChange={(e) => setEditUrl(e.target.value)}
                   placeholder="https://example.com/sub"
-                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
+                  className="font-mono text-xs"
                 />
-              </div>
+              </Field>
+            </FieldGroup>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setEditing(null)}
-                  className="h-9 px-4 rounded-lg text-xs font-medium text-[var(--text-secondary)] interactive-hover cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingEdit}
-                  className="btn-primary h-9 px-4 rounded-lg text-xs font-medium disabled:opacity-50 cursor-pointer"
-                >
-                  {savingEdit ? "Saving" : "Save"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setEditing(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={savingEdit}>
+                {savingEdit ? "Saving" : "Save"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => !open && setPendingDelete(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this profile?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingDelete
+                ? `“${pendingDelete.name}” and its ${pendingDelete.nodes.length} servers will be removed from Lumina.`
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                void handleConfirmDelete();
+              }}
+            >
+              Delete profile
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

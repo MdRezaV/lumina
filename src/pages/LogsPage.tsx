@@ -1,5 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Copy, Pause, Play, Search, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react"
+import { Copy, Pause, Play, Search, Trash2 } from "lucide-react"
+import { PageBody, PageHeader } from "../components/PageHeader"
+import { Button } from "../components/ui/button"
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "../components/ui/empty"
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "../components/ui/input-group"
+import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
 import { useLumina } from "../store/useLuminaStore";
 import type { LogLevel } from "../types/lumina";
 
@@ -11,10 +26,17 @@ const LEVEL_TABS: { id: LogLevel | "all"; label: string }[] = [
   { id: "debug", label: "Debug" },
 ];
 
+const LEVEL_CLASS: Record<LogLevel, string> = {
+  error: "text-danger",
+  warn: "text-warning",
+  debug: "text-muted-foreground",
+  info: "text-success",
+};
+
 export function LogsPage() {
   const { logs, settings, saveSettings, clearLogs, showToast } = useLumina();
   const filter: LogLevel | "all" = LEVEL_TABS.some(
-    (t) => t.id === settings.logLevelFilter
+    (t) => t.id === settings.logLevelFilter,
   )
     ? (settings.logLevelFilter as LogLevel | "all")
     : "all";
@@ -61,141 +83,134 @@ export function LogsPage() {
     const text = visibleLogs
       .map(
         (l) =>
-          `[${l.timestamp}] [${l.level.toUpperCase()}] [${l.source}] ${l.message}`
+          `[${l.timestamp}] [${l.level.toUpperCase()}] [${l.source}] ${l.message}`,
       )
       .join("\n");
     navigator.clipboard.writeText(text);
-    showToast("Logs copied to clipboard", "success");
+    showToast("Logs copied to the clipboard", "success");
   };
 
   return (
-    <div className="h-full flex flex-col p-4 sm:p-6 gap-4 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
-            Logs
-          </h1>
-          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Live{" "}
-            {settings.coreType === "xray"
-              ? "xray"
-              : settings.coreType === "pattCore"
-                ? "pattcore"
-                : "sing-box"}{" "}
-            core and connection diagnostics
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setPaused((p) => !p)}
-            className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
-          >
-            {paused ? (
-              <Play className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-            ) : (
-              <Pause className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-            )}
-            <span>{paused ? "Resume" : "Pause"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={copyAll}
-            className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
-          >
-            <Copy className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-            <span>Copy</span>
-          </button>
-          <button
-            type="button"
-            onClick={clearLogs}
-            className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium text-[var(--negative)] cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-            <span>Clear</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-0 basis-[160px]">
-          <Search
-            className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
-            strokeWidth={1.5}
-            aria-hidden="true"
-          />
-          <input
-            type="text"
-            aria-label="Search logs"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search"
-            className="surface-input w-full h-10 pl-9 pr-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg surface-card">
-          {LEVEL_TABS.map((t) => {
-            const active = filter === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() =>
-                  saveSettings({ ...settings, logLevelFilter: t.id })
-                }
-                className={`h-8 px-3 rounded-md text-[13px] transition-colors duration-150 tabular-nums cursor-pointer ${
-                  active
-                    ? "surface-raised font-medium text-[var(--text-primary)]"
-                    : "text-[var(--text-muted)] interactive-hover hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {t.label} <span>{counts[t.id]}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="flex-1 surface-card rounded-xl p-4 overflow-y-auto font-mono text-[13px] space-y-1">
-        {visibleLogs.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-[var(--text-muted)]">
-            No log entries
-          </div>
-        ) : (
-          visibleLogs.map((l, idx) => (
-            <div
-              key={idx}
-              className="flex items-start gap-3 leading-relaxed px-2 py-0.5 rounded interactive-hover"
+    <div className="flex h-full flex-col">
+      <PageHeader
+        title="Logs"
+        description={`Live ${
+          settings.coreType === "xray"
+            ? "xray"
+            : settings.coreType === "pattCore"
+              ? "pattcore"
+              : "sing-box"
+        } core output and connection diagnostics.`}
+        actions={
+          <>
+            <Button type="button" variant="outline" onClick={() => setPaused((p) => !p)}>
+              {paused ? (
+                <Play data-icon="inline-start" />
+              ) : (
+                <Pause data-icon="inline-start" />
+              )}
+              {paused ? "Resume" : "Pause"}
+            </Button>
+            <Button type="button" variant="outline" onClick={copyAll}>
+              <Copy data-icon="inline-start" />
+              Copy
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={clearLogs}
+              className="text-danger hover:text-danger"
             >
-              <span className="text-[var(--text-muted)] shrink-0 tabular-nums">
-                {l.timestamp}
-              </span>
-              <span
-                className={`uppercase font-medium shrink-0 w-11 ${
-                  l.level === "error"
-                    ? "text-[var(--negative)]"
-                    : l.level === "warn"
-                      ? "text-[var(--warning)]"
-                      : l.level === "debug"
-                        ? "text-[var(--text-muted)]"
-                        : "text-[var(--positive)]"
-                }`}
-              >
-                {l.level}
-              </span>
-              <span className="text-[var(--text-secondary)] shrink-0">
-                [{l.source}]
-              </span>
-              <span className="text-[var(--text-primary)] break-all">
-                {l.message}
-              </span>
-            </div>
-          ))
-        )}
-        <div ref={bottomRef} />
-      </div>
+              <Trash2 data-icon="inline-start" />
+              Clear
+            </Button>
+          </>
+        }
+      />
+
+      <PageBody>
+        <div className="mx-auto flex h-full w-full max-w-6xl flex-col gap-4 px-4 py-5 sm:px-6">
+          <div className="flex flex-wrap items-center gap-2">
+            <InputGroup className="h-9 min-w-[180px] flex-1">
+              <InputGroupAddon align="inline-start">
+                <Search
+                  className="size-4 text-muted-foreground"
+                  strokeWidth={1.6}
+                  aria-hidden="true"
+                />
+              </InputGroupAddon>
+              <InputGroupInput
+                type="text"
+                aria-label="Search logs"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search messages and sources"
+              />
+            </InputGroup>
+
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              value={filter}
+              onValueChange={(v) => v && saveSettings({ ...settings, logLevelFilter: v })}
+              className="flex-wrap"
+            >
+              {LEVEL_TABS.map((t) => (
+                <ToggleGroupItem
+                  key={t.id}
+                  value={t.id}
+                  className="h-8 gap-1.5 px-2.5 text-[13px] font-normal data-[state=on]:border-primary/40 data-[state=on]:bg-primary/5 data-[state=on]:font-medium data-[state=on]:text-foreground"
+                >
+                  {t.label}
+                  <span className="font-mono text-[11px] tabular-nums opacity-60">
+                    {counts[t.id]}
+                  </span>
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </div>
+
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-hairline bg-card">
+            {visibleLogs.length === 0 ? (
+              <Empty className="m-auto max-w-sm">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <Search aria-hidden="true" />
+                  </EmptyMedia>
+                  <EmptyTitle>No log entries</EmptyTitle>
+                  <EmptyDescription>
+                    Nothing matches the current filter yet. The core writes here
+                    as it runs.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2 font-mono text-[12px] leading-relaxed">
+                {visibleLogs.map((l, idx) => (
+                  <div
+                    key={`${l.timestamp}-${idx}`}
+                    className="flex items-start gap-3 rounded-md px-2 py-0.5 transition-colors hover:bg-muted/60"
+                  >
+                    <span className="shrink-0 tabular-nums text-muted-foreground">
+                      {l.timestamp}
+                    </span>
+                    <span
+                      className={`w-11 shrink-0 font-medium uppercase ${LEVEL_CLASS[l.level]}`}
+                    >
+                      {l.level}
+                    </span>
+                    <span className="shrink-0 text-muted-foreground">
+                      [{l.source}]
+                    </span>
+                    <span className="break-all text-foreground">{l.message}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div ref={bottomRef} />
+          </div>
+        </div>
+      </PageBody>
     </div>
   );
 }

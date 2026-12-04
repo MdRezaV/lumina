@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react"
 import {
   Check,
   Copy,
@@ -12,25 +12,37 @@ import {
   Power,
   RotateCw,
   Save,
-  Server,
-  ShieldCheck,
   Square,
-  X,
-} from "lucide-react";
-import { ToggleSwitch } from "../components/ToggleSwitch";
-import { Select } from "../components/Select";
+} from "lucide-react"
+import { PageBody, PageHeader } from "../components/PageHeader"
+import { Button } from "../components/ui/button"
+import { Card, CardContent } from "../components/ui/card"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldTitle,
+} from "@/components/ui/field"
+import { Input } from "../components/ui/input"
+import { SelectField } from "@/components/SelectField"
+import { Switch } from "@/components/ui/switch"
 import { api, localService } from "../lib/tauri";
 import { useLumina } from "../store/useLuminaStore";
 import type {
   AppSettings,
   CoreLogLevel,
   CoreType,
-  Ipv6Mode,
   MuxProtocol,
-  ProxySortBy,
-  SpeedTestDirection,
   ThemeMode,
-  TunStack,
 } from "../types/lumina";
 
 const THEME_OPTIONS: {
@@ -40,10 +52,20 @@ const THEME_OPTIONS: {
   card: string;
   dot: string;
 }[] = [
-  { id: "system", label: "System", bg: "#19191b", card: "#232325", dot: "#ededed" },
-  { id: "dark", label: "Graphite", bg: "#141415", card: "#232325", dot: "#4cc38a" },
-  { id: "black", label: "Black", bg: "#000000", card: "#171719", dot: "#4cc38a" },
-  { id: "light", label: "Light", bg: "#fafafa", card: "#ffffff", dot: "#171717" },
+  { id: "system", label: "System", bg: "#f6f4f0", card: "#ffffff", dot: "#5b4ae0" },
+  { id: "dark", label: "Graphite", bg: "#131211", card: "#1b1a18", dot: "#7c6cf5" },
+  { id: "black", label: "Black", bg: "#000000", card: "#0d0d0c", dot: "#8b7cff" },
+  { id: "light", label: "Light", bg: "#f6f4f0", card: "#ffffff", dot: "#5b4ae0" },
+];
+
+const SECTIONS = [
+  { id: "general", label: "General" },
+  { id: "inbound", label: "Inbound & listener" },
+  { id: "connection", label: "Connection & routing" },
+  { id: "dns", label: "DNS & TLS" },
+  { id: "core", label: "Core engine" },
+  { id: "service", label: "Service & boot" },
+  { id: "security", label: "Security & login" },
 ];
 
 export function SettingsPage() {
@@ -92,7 +114,7 @@ export function SettingsPage() {
 
   const isDirty = useMemo(
     () => JSON.stringify(draft) !== JSON.stringify(settings),
-    [draft, settings]
+    [draft, settings],
   );
 
   const update = <K extends keyof AppSettings>(key: K, val: AppSettings[K]) => {
@@ -136,7 +158,7 @@ export function SettingsPage() {
           : draft.coreType === "pattCore"
             ? "PattCore"
             : "sing-box";
-      showToast(`Active ${label} JSON copied to clipboard`, "success");
+      showToast(`Active ${label} JSON copied to the clipboard`, "success");
       setTimeout(() => setCopiedConfig(false), 2000);
     } catch (err) {
       showToast(String(err), "error");
@@ -152,1383 +174,1504 @@ export function SettingsPage() {
     }
   };
 
+  const coreLabel =
+    draft.coreType === "xray"
+      ? "xray"
+      : draft.coreType === "pattCore"
+        ? "pattcore"
+        : "sing-box";
+
   return (
-    <div className="h-full flex flex-col p-4 sm:p-6 gap-5 overflow-y-auto">
-      <div className="flex flex-wrap items-center justify-between gap-3 max-w-3xl 2xl:max-w-none mx-auto w-full">
-        <div>
-          <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
-            Settings
-          </h1>
-          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Appearance, inbound ports, DNS, TLS tricks, and proxy core
-          </p>
-        </div>
+    <div className="flex h-full flex-col">
+      <PageHeader
+        title="Settings"
+        description="Appearance, inbound ports, DNS, TLS tricks and the proxy core."
+        actions={
+          <Button
+            type="button"
+            onClick={handleSave}
+            disabled={saving || !isDirty}
+            variant={isDirty ? "default" : "outline"}
+          >
+            {saving ? (
+              <Loader2 className="animate-spin" data-icon="inline-start" />
+            ) : (
+              <Save data-icon="inline-start" />
+            )}
+            {isDirty ? "Save changes" : "All saved"}
+          </Button>
+        }
+      />
 
-        <button
-          type="button"
-          onClick={handleSave}
-          disabled={saving || !isDirty}
-          className={`h-9 flex items-center gap-2 px-4 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer ${
-            isDirty ? "btn-primary" : "btn-secondary text-[var(--text-muted)]"
-          }`}
-        >
-          {saving ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
-          ) : (
-            <Save className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-          )}
-          <span>{isDirty ? "Save changes" : "Saved"}</span>
-        </button>
-      </div>
-
-      <div className="grid grid-cols-1 2xl:grid-cols-2 gap-4 pb-6 max-w-3xl 2xl:max-w-none mx-auto w-full">
-        {/* General */}
-        <div className="surface-card rounded-xl p-5 space-y-4">
-          <h2 className="text-base font-medium text-[var(--text-primary)]">
-            General
-          </h2>
-
-          <div className="space-y-2">
-            <div className="text-xs text-[var(--text-secondary)]">Theme</div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {THEME_OPTIONS.map((t) => {
-                const active = draft.theme === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => handleThemeSelect(t.id)}
-                    className={`p-2 rounded-lg border text-left transition-colors duration-150 cursor-pointer ${
-                      active
-                        ? "border-[var(--border-strong)] bg-[var(--bg-raised)]"
-                        : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
-                    }`}
+      <PageBody>
+        <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[180px_minmax(0,1fr)]">
+          {/* ------------------------------------------------ index */}
+          <nav className="hidden lg:block" aria-label="Settings sections">
+            <ul className="sticky top-2 flex flex-col gap-0.5">
+              {SECTIONS.map((section) => (
+                <li key={section.id}>
+                  <a
+                    href={`#${section.id}`}
+                    className="block rounded-md px-2.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
-                    <div
-                      className="h-7 w-full rounded-md border border-black/10 p-1.5 flex items-center justify-between mb-1.5"
-                      style={{ backgroundColor: t.bg }}
-                      aria-hidden="true"
-                    >
-                      <span
-                        className="w-3.5 h-3.5 rounded-xs"
-                        style={{ backgroundColor: t.card }}
-                      />
-                      <span
-                        className="w-1.5 h-1.5 rounded-full"
-                        style={{ backgroundColor: t.dot }}
-                      />
-                    </div>
-                    <div className="text-xs font-medium text-[var(--text-primary)] text-center">
-                      {t.label}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                    {section.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </nav>
 
-          <ToggleSwitch
-            checked={draft.minimizeToTray}
-            onChange={(val) => update("minimizeToTray", val)}
-            label="Minimize to system tray on close"
-            description="Keep UI running in tray when window closes"
-          />
-
-          <ToggleSwitch
-            checked={draft.autoConnect}
-            onChange={(val) => update("autoConnect", val)}
-            label="Auto-connect on service startup"
-            description="Automatically start the active tunnel when luminad boots. A connection that was left open is restored either way."
-          />
-
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
-            <div>
-              <div className="text-sm font-medium text-[var(--text-primary)]">
-                Default proxy sort
-              </div>
-              <div className="text-xs text-[var(--text-muted)]">
-                Saved sort order for the Proxies list
-              </div>
-            </div>
-            <Select<ProxySortBy>
-              ariaLabel="Default proxy sort"
-              value={draft.proxySortBy}
-              onChange={(val) => update("proxySortBy", val)}
-              className="w-full sm:w-44"
-              options={[
-                { value: "default", label: "Default" },
-                { value: "latency", label: "Latency" },
-                { value: "speed", label: "Speed" },
-                { value: "name", label: "Name" },
-              ]}
-            />
-          </div>
-        </div>
-
-        {/* Inbound ports & proxy listener */}
-        <div className="surface-card rounded-xl p-5 space-y-4">
-          <h2 className="text-base font-medium text-[var(--text-primary)]">
-            Inbound ports &amp; listener
-          </h2>
-
-          <ToggleSwitch
-            checked={draft.allowLan}
-            onChange={(val) => update("allowLan", val)}
-            label="Listen on host (LAN)"
-            description="Disabled by default (127.0.0.1 only). Enable to expose V2Ray/sing-box proxy ports on a host interface."
-          />
-
-          {draft.allowLan && (
-            <div className="space-y-1.5">
-              <label
-                htmlFor="proxy-listen-host"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                Listen host address
-              </label>
-              <input
-                id="proxy-listen-host"
-                type="text"
-                value={draft.proxyListenHost}
-                onChange={(e) => update("proxyListenHost", e.target.value)}
-                placeholder="0.0.0.0"
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
-              />
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="space-y-1.5">
-              <label
-                htmlFor="mixed-port"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                Mixed port
-              </label>
-              <input
-                id="mixed-port"
-                type="number"
-                value={draft.mixedPort}
-                onChange={(e) => update("mixedPort", Number(e.target.value))}
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label
-                htmlFor="http-port"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                HTTP port
-              </label>
-              <input
-                id="http-port"
-                type="number"
-                value={draft.httpPort}
-                onChange={(e) => update("httpPort", Number(e.target.value))}
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label
-                htmlFor="clash-port"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                Clash / Xray API port
-              </label>
-              <input
-                id="clash-port"
-                type="number"
-                value={draft.clashApiPort}
-                onChange={(e) =>
-                  update("clashApiPort", Number(e.target.value))
-                }
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-              />
-            </div>
-          </div>
-
-          <div className="pt-2 border-t border-[var(--border-hairline)] space-y-3">
-            <div className="text-xs font-medium text-[var(--text-primary)]">
-              TUN interface
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <span className="block text-xs text-[var(--text-secondary)]">
-                  TUN stack
-                </span>
-                <Select<TunStack>
-                  ariaLabel="TUN stack"
-                  value={draft.tunStack}
-                  onChange={(val) => update("tunStack", val)}
-                  options={[
-                    { value: "system", label: "System" },
-                    { value: "gvisor", label: "gVisor" },
-                    { value: "mixed", label: "Mixed" },
-                  ]}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="tun-mtu"
-                  className="block text-xs text-[var(--text-secondary)]"
-                >
-                  TUN MTU
-                </label>
-                <input
-                  id="tun-mtu"
-                  type="number"
-                  value={draft.tunMtu}
-                  onChange={(e) => update("tunMtu", Number(e.target.value))}
-                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-                />
-              </div>
-            </div>
-            <ToggleSwitch
-              checked={draft.strictRoute}
-              onChange={(val) => update("strictRoute", val)}
-              label="Strict route"
-              description="Prevent traffic leaks outside the TUN interface"
-            />
-          </div>
-        </div>
-
-        {/* Connection testing & routing */}
-        <div className="surface-card rounded-xl p-5 space-y-4">
-          <h2 className="text-base font-medium text-[var(--text-primary)]">
-            Connection test &amp; routing
-          </h2>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="connection-test-url"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                Connection test URL
-              </label>
-              <div className="flex flex-wrap gap-1">
-                {[
-                  { label: "gstatic", url: "http://www.gstatic.com/generate_204" },
-                  { label: "cloudflare", url: "https://cp.cloudflare.com/generate_204" },
-                  { label: "firefox", url: "http://detectportal.firefox.com/success.txt" },
-                ].map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => update("connectionTestUrl", preset.url)}
-                    className="px-2 py-0.5 rounded text-[11px] border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <input
-              id="connection-test-url"
-              type="url"
-              value={draft.connectionTestUrl}
-              onChange={(e) => update("connectionTestUrl", e.target.value)}
-              placeholder="http://www.gstatic.com/generate_204"
-              className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="space-y-1.5">
-              <label
-                htmlFor="latency-timeout"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                Ping timeout (ms)
-              </label>
-              <input
-                id="latency-timeout"
-                type="number"
-                value={draft.latencyTestTimeoutMs}
-                onChange={(e) =>
-                  update("latencyTestTimeoutMs", Number(e.target.value))
-                }
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label
-                htmlFor="latency-concurrency"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                Concurrent ping tests
-              </label>
-              <input
-                id="latency-concurrency"
-                type="number"
-                min={1}
-                max={64}
-                value={draft.latencyTestConcurrency}
-                onChange={(e) =>
-                  update("latencyTestConcurrency", Number(e.target.value))
-                }
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label
-                htmlFor="latency-retries"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                Ping retries
-              </label>
-              <input
-                id="latency-retries"
-                type="number"
-                min={1}
-                max={5}
-                value={draft.latencyTestRetries}
-                onChange={(e) =>
-                  update("latencyTestRetries", Number(e.target.value))
-                }
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-              />
-            </div>
-          </div>
-
-          <ToggleSwitch
-            checked={draft.preferTcpPing}
-            onChange={(val) => update("preferTcpPing", val)}
-            label="Prefer TCP ping"
-            description="Measure raw TCP handshake latency even when connected instead of HTTP URL delay"
-          />
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label
-                htmlFor="urltest-interval"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                URL-test interval (s)
-              </label>
-              <input
-                id="urltest-interval"
-                type="number"
-                value={draft.urlTestIntervalSecs}
-                onChange={(e) =>
-                  update("urlTestIntervalSecs", Number(e.target.value))
-                }
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label
-                htmlFor="urltest-tolerance"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                URL-test tolerance (ms)
-              </label>
-              <input
-                id="urltest-tolerance"
-                type="number"
-                value={draft.urlTestToleranceMs}
-                onChange={(e) =>
-                  update("urlTestToleranceMs", Number(e.target.value))
-                }
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-              />
-            </div>
-          </div>
-
-          <div className="pt-2 border-t border-[var(--border-hairline)] space-y-3">
-            <div className="text-xs font-medium text-[var(--text-primary)]">
-              Auto-select &amp; subscriptions
-            </div>
-            <ToggleSwitch
-              checked={draft.autoSelect}
-              onChange={(val) => update("autoSelect", val)}
-              label="Auto-select fastest server"
-              description="Automatically pick the lowest-latency server in the auto group"
-            />
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="max-active-servers"
-                  className="block text-xs text-[var(--text-secondary)]"
-                >
-                  Max active servers (0 = all)
-                </label>
-                <input
-                  id="max-active-servers"
-                  type="number"
-                  min={0}
-                  value={draft.maxActiveServers}
-                  onChange={(e) =>
-                    update("maxActiveServers", Number(e.target.value))
-                  }
-                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="preferred-country"
-                  className="block text-xs text-[var(--text-secondary)]"
-                >
-                  Preferred country code (optional)
-                </label>
-                <input
-                  id="preferred-country"
-                  type="text"
-                  value={draft.preferredCountry ?? ""}
-                  onChange={(e) =>
-                    update(
-                      "preferredCountry",
-                      e.target.value.trim().toUpperCase() || null
-                    )
-                  }
-                  placeholder="DE, NL, US..."
-                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
-                />
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="sub-user-agent"
-                  className="block text-xs text-[var(--text-secondary)]"
-                >
-                  Subscription User-Agent
-                </label>
-                <div className="flex flex-wrap gap-1">
-                  {[
-                    { label: "Lumina", ua: "Lumina/0.1.0" },
-                    { label: "Hiddify", ua: "HiddifyNext/2.0.5" },
-                    { label: "v2rayNG", ua: "v2rayNG/1.8.5" },
-                  ].map((preset) => (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => update("subscriptionUserAgent", preset.ua)}
-                      className="px-2 py-0.5 rounded text-[11px] border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
+          <div className="flex min-w-0 flex-col gap-5">
+            {/* ------------------------------------------- general */}
+            <Card id="general" className="gap-0 py-0 scroll-mt-4 shadow-none">
+              <CardContent className="flex flex-col gap-5 p-5">
+                <div>
+                  <h2 className="font-heading text-base font-semibold">
+                    General
+                  </h2>
+                  <p className="mt-0.5 text-[13px] text-muted-foreground">
+                    How Lumina looks and how it behaves at startup.
+                  </p>
                 </div>
-              </div>
-              <input
-                id="sub-user-agent"
-                type="text"
-                value={draft.subscriptionUserAgent}
-                onChange={(e) =>
-                  update("subscriptionUserAgent", e.target.value)
-                }
-                placeholder="Lumina/0.1.0"
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
-              />
-            </div>
-          </div>
 
-          <div className="pt-2 border-t border-[var(--border-hairline)] space-y-3">
-            <div className="text-xs font-medium text-[var(--text-primary)]">
-              Speed test defaults
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <div className="space-y-1.5">
-                <span className="block text-xs text-[var(--text-secondary)]">
-                  Direction
-                </span>
-                <Select<SpeedTestDirection>
-                  ariaLabel="Speed test direction"
-                  value={draft.speedTestDirection}
-                  onChange={(val) => update("speedTestDirection", val)}
-                  options={[
-                    { value: "download", label: "Download" },
-                    { value: "upload", label: "Upload" },
-                    { value: "both", label: "Both" },
-                  ]}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="speed-size-mb"
-                  className="block text-xs text-[var(--text-secondary)]"
-                >
-                  Payload (MB)
-                </label>
-                <input
-                  id="speed-size-mb"
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={draft.speedTestSizeMb}
-                  onChange={(e) =>
-                    update("speedTestSizeMb", Number(e.target.value))
-                  }
-                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="speed-limit"
-                  className="block text-xs text-[var(--text-secondary)]"
-                >
-                  Max servers (0 = all)
-                </label>
-                <input
-                  id="speed-limit"
-                  type="number"
-                  min={0}
-                  value={draft.speedTestLimit}
-                  onChange={(e) =>
-                    update("speedTestLimit", Number(e.target.value))
-                  }
-                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="speed-timeout"
-                  className="block text-xs text-[var(--text-secondary)]"
-                >
-                  Timeout (s)
-                </label>
-                <input
-                  id="speed-timeout"
-                  type="number"
-                  min={5}
-                  max={300}
-                  value={draft.speedTestTimeoutSecs}
-                  onChange={(e) =>
-                    update("speedTestTimeoutSecs", Number(e.target.value))
-                  }
-                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
-                />
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <label
-                htmlFor="speed-download-url"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                Download test URL (<code className="font-mono">{"{bytes}"}</code> placeholder)
-              </label>
-              <input
-                id="speed-download-url"
-                type="url"
-                value={draft.speedTestDownloadUrl}
-                onChange={(e) => update("speedTestDownloadUrl", e.target.value)}
-                placeholder="https://speed.cloudflare.com/__down?bytes={bytes}"
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label
-                htmlFor="speed-upload-url"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                Upload test URL
-              </label>
-              <input
-                id="speed-upload-url"
-                type="url"
-                value={draft.speedTestUploadUrl}
-                onChange={(e) => update("speedTestUploadUrl", e.target.value)}
-                placeholder="https://speed.cloudflare.com/__up"
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
-              />
-            </div>
-          </div>
+                <div className="flex flex-col gap-2">
+                  <FieldLabel>Theme</FieldLabel>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {THEME_OPTIONS.map((t) => {
+                      const active = draft.theme === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => handleThemeSelect(t.id)}
+                          className={`rounded-lg border p-2 text-left transition-colors ${
+                            active
+                              ? "border-primary/50 bg-primary/5"
+                              : "border-hairline hover:border-hairline-strong"
+                          }`}
+                        >
+                          <div
+                            className="mb-1.5 flex h-7 w-full items-center justify-between rounded-md border border-black/10 p-1.5"
+                            style={{ backgroundColor: t.bg }}
+                            aria-hidden="true"
+                          >
+                            <span
+                              className="size-3.5 rounded-[4px] border border-black/10"
+                              style={{ backgroundColor: t.card }}
+                            />
+                            <span
+                              className="size-1.5 rounded-full"
+                              style={{ backgroundColor: t.dot }}
+                            />
+                          </div>
+                          <div className="text-center text-xs font-medium">
+                            {t.label}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
-            <div>
-              <div className="text-sm font-medium text-[var(--text-primary)]">
-                IPv6 mode
-              </div>
-              <div className="text-xs text-[var(--text-muted)]">
-                How DNS and TUN handle IPv6 addresses
-              </div>
-            </div>
-            <Select<Ipv6Mode>
-              ariaLabel="IPv6 mode"
-              value={draft.ipv6Mode}
-              onChange={(val) => update("ipv6Mode", val)}
-              className="w-full sm:w-44"
-              options={[
-                { value: "disable", label: "Disable (IPv4 only)" },
-                { value: "preferIpv4", label: "Prefer IPv4" },
-                { value: "preferIpv6", label: "Prefer IPv6" },
-                { value: "ipv6Only", label: "IPv6 only" },
-              ]}
-            />
-          </div>
+                <div className="flex flex-col divide-y divide-hairline">
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Minimize to the system tray</FieldTitle>
+                      <FieldDescription>
+                        Keep the interface running in the tray when the window
+                        closes.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.minimizeToTray}
+                      onCheckedChange={(val) => update("minimizeToTray", val)}
+                      aria-label="Minimize to the system tray"
+                    />
+                  </Field>
 
-          <ToggleSwitch
-            checked={draft.bypassLan}
-            onChange={(val) => update("bypassLan", val)}
-            label="Bypass LAN / private IPs"
-            description="Route local network traffic directly without going through the proxy"
-          />
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Auto-connect on service startup</FieldTitle>
+                      <FieldDescription>
+                        Start the active tunnel as soon as luminad boots. A
+                        connection that was left open is restored either way.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.autoConnect}
+                      onCheckedChange={(val) => update("autoConnect", val)}
+                      aria-label="Auto-connect on service startup"
+                    />
+                  </Field>
 
-          <ToggleSwitch
-            checked={draft.resolveDestination}
-            onChange={(val) => update("resolveDestination", val)}
-            label="Resolve destination"
-            description="Resolve domain names to IPs before matching routing rules"
-          />
-        </div>
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3 max-sm:flex-col max-sm:items-stretch max-sm:gap-2"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Default server sort</FieldTitle>
+                      <FieldDescription>
+                        The order the Proxies list starts with.
+                      </FieldDescription>
+                    </FieldContent>
+                    <SelectField
+                      value={draft.proxySortBy}
+                      onValueChange={(val) => update("proxySortBy", val)}
+                      options={[
+                        { value: "default", label: "Default" },
+                        { value: "latency", label: "Latency" },
+                        { value: "speed", label: "Speed" },
+                        { value: "name", label: "Name" },
+                      ]}
+                      className="w-full sm:w-44"
+                      ariaLabel="Default server sort"
+                    />
+                  </Field>
+                </div>
+              </CardContent>
+            </Card>
 
-        {/* DNS and TLS tricks */}
-        <div className="surface-card rounded-xl p-5 space-y-4">
-          <h2 className="text-base font-medium text-[var(--text-primary)]">
-            DNS &amp; TLS tricks
-          </h2>
+            {/* ------------------------------------------ inbound */}
+            <Card id="inbound" className="gap-0 py-0 scroll-mt-4 shadow-none">
+              <CardContent className="flex flex-col gap-5 p-5">
+                <div>
+                  <h2 className="font-heading text-base font-semibold">
+                    Inbound &amp; listener
+                  </h2>
+                  <p className="mt-0.5 text-[13px] text-muted-foreground">
+                    The local ports other applications connect to.
+                  </p>
+                </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label
-                htmlFor="remote-dns"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                Remote DNS
-              </label>
-              <input
-                id="remote-dns"
-                type="text"
-                value={draft.remoteDns}
-                onChange={(e) => update("remoteDns", e.target.value)}
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label
-                htmlFor="direct-dns"
-                className="block text-xs text-[var(--text-secondary)]"
-              >
-                Direct DNS
-              </label>
-              <input
-                id="direct-dns"
-                type="text"
-                value={draft.directDns}
-                onChange={(e) => update("directDns", e.target.value)}
-                className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
-              />
-            </div>
-          </div>
+                <div className="flex flex-col divide-y divide-hairline">
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Listen on the host (LAN)</FieldTitle>
+                      <FieldDescription>
+                        Off by default, so only this machine can reach the proxy
+                        ports. Turn it on to share them with the network.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.allowLan}
+                      onCheckedChange={(val) => update("allowLan", val)}
+                      aria-label="Listen on the host"
+                    />
+                  </Field>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <span className="block text-xs text-[var(--text-secondary)]">
-                Remote DNS strategy
-              </span>
-              <Select<Ipv6Mode>
-                ariaLabel="Remote DNS strategy"
-                value={draft.remoteDnsDomainStrategy}
-                onChange={(val) => update("remoteDnsDomainStrategy", val)}
-                options={[
-                  { value: "disable", label: "IPv4 only" },
-                  { value: "preferIpv4", label: "Prefer IPv4" },
-                  { value: "preferIpv6", label: "Prefer IPv6" },
-                  { value: "ipv6Only", label: "IPv6 only" },
-                ]}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <span className="block text-xs text-[var(--text-secondary)]">
-                Direct DNS strategy
-              </span>
-              <Select<Ipv6Mode>
-                ariaLabel="Direct DNS strategy"
-                value={draft.directDnsDomainStrategy}
-                onChange={(val) => update("directDnsDomainStrategy", val)}
-                options={[
-                  { value: "disable", label: "IPv4 only" },
-                  { value: "preferIpv4", label: "Prefer IPv4" },
-                  { value: "preferIpv6", label: "Prefer IPv6" },
-                  { value: "ipv6Only", label: "IPv6 only" },
-                ]}
-              />
-            </div>
-          </div>
+                  {draft.allowLan && (
+                    <Field className="py-3">
+                      <FieldLabel htmlFor="proxy-listen-host">
+                        Listen host address
+                      </FieldLabel>
+                      <Input
+                        id="proxy-listen-host"
+                        type="text"
+                        value={draft.proxyListenHost}
+                        onChange={(e) =>
+                          update("proxyListenHost", e.target.value)
+                        }
+                        placeholder="0.0.0.0"
+                        className="font-mono text-xs"
+                      />
+                    </Field>
+                  )}
+                </div>
 
-          <ToggleSwitch
-            checked={draft.independentDnsCache}
-            onChange={(val) => update("independentDnsCache", val)}
-            label="Independent DNS cache"
-            description="Keep separate DNS caches per DNS server"
-          />
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <Field>
+                    <FieldLabel htmlFor="mixed-port">Mixed port</FieldLabel>
+                    <Input
+                      id="mixed-port"
+                      type="number"
+                      value={draft.mixedPort}
+                      onChange={(e) => update("mixedPort", Number(e.target.value))}
+                      className="tabular-nums"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="http-port">HTTP port</FieldLabel>
+                    <Input
+                      id="http-port"
+                      type="number"
+                      value={draft.httpPort}
+                      onChange={(e) => update("httpPort", Number(e.target.value))}
+                      className="tabular-nums"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="clash-port">Clash / Xray API port</FieldLabel>
+                    <Input
+                      id="clash-port"
+                      type="number"
+                      value={draft.clashApiPort}
+                      onChange={(e) =>
+                        update("clashApiPort", Number(e.target.value))
+                      }
+                      className="tabular-nums"
+                    />
+                  </Field>
+                </div>
 
-          <ToggleSwitch
-            checked={draft.allowInsecure}
-            onChange={(val) => update("allowInsecure", val)}
-            label="Allow insecure"
-            description="Skip TLS certificate verification on proxy servers"
-          />
+                <div className="flex flex-col gap-4 border-t border-hairline pt-5">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <Field>
+                      <FieldLabel htmlFor="tun-stack">TUN stack</FieldLabel>
+                      <SelectField
+                        value={draft.tunStack}
+                        onValueChange={(val) => update("tunStack", val)}
+                        options={[
+                          { value: "system", label: "System" },
+                          { value: "gvisor", label: "gVisor" },
+                          { value: "mixed", label: "Mixed" },
+                        ]}
+                        id="tun-stack"
+                        className="w-full"
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="tun-mtu">TUN MTU</FieldLabel>
+                      <Input
+                        id="tun-mtu"
+                        type="number"
+                        value={draft.tunMtu}
+                        onChange={(e) => update("tunMtu", Number(e.target.value))}
+                        className="tabular-nums"
+                      />
+                    </Field>
+                  </div>
 
-          <ToggleSwitch
-            checked={draft.tlsFragment}
-            onChange={(val) => update("tlsFragment", val)}
-            label="TLS fragment"
-            description="Split ClientHello packets to bypass SNI inspection"
-          />
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Strict route</FieldTitle>
+                      <FieldDescription>
+                        Prevent traffic from leaking outside the TUN interface.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.strictRoute}
+                      onCheckedChange={(val) => update("strictRoute", val)}
+                      aria-label="Strict route"
+                    />
+                  </Field>
+                </div>
+              </CardContent>
+            </Card>
 
-          {draft.tlsFragment && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pl-3 border-l-2 border-[var(--border-hairline)]">
-              <div className="space-y-1.5">
-                <span className="block text-xs text-[var(--text-secondary)]">
-                  Packets
-                </span>
-                <Select<string>
-                  ariaLabel="TLS fragment packets"
-                  value={draft.tlsFragmentPackets}
-                  onChange={(val) => update("tlsFragmentPackets", val)}
-                  options={[
-                    { value: "tlshello", label: "tlshello" },
-                    { value: "1-1", label: "1-1" },
-                    { value: "1-2", label: "1-2" },
-                    { value: "1-3", label: "1-3" },
-                    { value: "1-5", label: "1-5" },
-                  ]}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="tls-frag-len"
-                  className="block text-xs text-[var(--text-secondary)]"
-                >
-                  Fragment size
-                </label>
-                <input
-                  id="tls-frag-len"
-                  type="text"
-                  value={draft.tlsFragmentLength}
-                  onChange={(e) => update("tlsFragmentLength", e.target.value)}
-                  placeholder="10-30"
-                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="tls-frag-interval"
-                  className="block text-xs text-[var(--text-secondary)]"
-                >
-                  Fragment sleep
-                </label>
-                <input
-                  id="tls-frag-interval"
-                  type="text"
-                  value={draft.tlsFragmentInterval}
-                  onChange={(e) => update("tlsFragmentInterval", e.target.value)}
-                  placeholder="10-20ms"
-                  className="surface-input w-full h-10 px-3.5 rounded-lg text-sm font-mono"
-                />
-              </div>
-            </div>
-          )}
+            {/* --------------------------------------- connection */}
+            <Card id="connection" className="gap-0 py-0 scroll-mt-4 shadow-none">
+              <CardContent className="flex flex-col gap-5 p-5">
+                <div>
+                  <h2 className="font-heading text-base font-semibold">
+                    Connection &amp; routing
+                  </h2>
+                  <p className="mt-0.5 text-[13px] text-muted-foreground">
+                    How Lumina measures servers and picks the one that carries
+                    your traffic.
+                  </p>
+                </div>
 
-          <ToggleSwitch
-            checked={draft.enableMux}
-            onChange={(val) => update("enableMux", val)}
-            label="Multiplex (Mux)"
-            description="Multiplex TCP streams over one proxy connection"
-          />
-
-          {draft.enableMux && (
-            <div className="space-y-3 pl-3 border-l-2 border-[var(--border-hairline)]">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <span className="block text-xs text-[var(--text-secondary)]">
-                    Mux protocol
-                  </span>
-                  <Select<MuxProtocol>
-                    ariaLabel="Mux protocol"
-                    value={draft.muxProtocol}
-                    onChange={(val) => update("muxProtocol", val)}
-                    options={[
-                      { value: "h2mux", label: "h2mux" },
-                      { value: "smux", label: "smux" },
-                      { value: "yamux", label: "yamux" },
-                    ]}
+                <Field>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <FieldLabel htmlFor="connection-test-url">
+                      Connection test address
+                    </FieldLabel>
+                    <div className="flex flex-wrap gap-1">
+                      {[
+                        {
+                          label: "gstatic",
+                          url: "http://www.gstatic.com/generate_204",
+                        },
+                        {
+                          label: "cloudflare",
+                          url: "https://cp.cloudflare.com/generate_204",
+                        },
+                        {
+                          label: "firefox",
+                          url: "http://detectportal.firefox.com/success.txt",
+                        },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => update("connectionTestUrl", preset.url)}
+                          className="rounded-md border border-hairline px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-hairline-strong hover:text-foreground"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <Input
+                    id="connection-test-url"
+                    type="url"
+                    value={draft.connectionTestUrl}
+                    onChange={(e) => update("connectionTestUrl", e.target.value)}
+                    placeholder="http://www.gstatic.com/generate_204"
+                    className="font-mono text-xs"
                   />
+                </Field>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <Field>
+                    <FieldLabel htmlFor="latency-timeout">
+                      Ping timeout (ms)
+                    </FieldLabel>
+                    <Input
+                      id="latency-timeout"
+                      type="number"
+                      value={draft.latencyTestTimeoutMs}
+                      onChange={(e) =>
+                        update("latencyTestTimeoutMs", Number(e.target.value))
+                      }
+                      className="tabular-nums"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="latency-concurrency">
+                      Concurrent ping tests
+                    </FieldLabel>
+                    <Input
+                      id="latency-concurrency"
+                      type="number"
+                      min={1}
+                      max={64}
+                      value={draft.latencyTestConcurrency}
+                      onChange={(e) =>
+                        update("latencyTestConcurrency", Number(e.target.value))
+                      }
+                      className="tabular-nums"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="latency-retries">Ping retries</FieldLabel>
+                    <Input
+                      id="latency-retries"
+                      type="number"
+                      min={1}
+                      max={5}
+                      value={draft.latencyTestRetries}
+                      onChange={(e) =>
+                        update("latencyTestRetries", Number(e.target.value))
+                      }
+                      className="tabular-nums"
+                    />
+                  </Field>
                 </div>
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="mux-max-conn"
-                    className="block text-xs text-[var(--text-secondary)]"
+
+                <div className="flex flex-col divide-y divide-hairline">
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
                   >
-                    Max connections / concurrency
-                  </label>
-                  <input
-                    id="mux-max-conn"
-                    type="number"
-                    value={draft.muxMaxConnections}
+                    <FieldContent>
+                      <FieldTitle>Prefer TCP ping</FieldTitle>
+                      <FieldDescription>
+                        Measure the raw TCP handshake even when the tunnel is
+                        open, instead of the HTTP delay.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.preferTcpPing}
+                      onCheckedChange={(val) => update("preferTcpPing", val)}
+                      aria-label="Prefer TCP ping"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Auto-select the fastest server</FieldTitle>
+                      <FieldDescription>
+                        Let Lumina pick the lowest-latency server in the auto
+                        group.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.autoSelect}
+                      onCheckedChange={(val) => update("autoSelect", val)}
+                      aria-label="Auto-select the fastest server"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Bypass LAN and private addresses</FieldTitle>
+                      <FieldDescription>
+                        Send local network traffic straight out, without the
+                        proxy.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.bypassLan}
+                      onCheckedChange={(val) => update("bypassLan", val)}
+                      aria-label="Bypass LAN and private addresses"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Resolve the destination</FieldTitle>
+                      <FieldDescription>
+                        Turn domain names into addresses before the routing rules
+                        are matched.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.resolveDestination}
+                      onCheckedChange={(val) =>
+                        update("resolveDestination", val)
+                      }
+                      aria-label="Resolve the destination"
+                    />
+                  </Field>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="urltest-interval">
+                      URL-test interval (s)
+                    </FieldLabel>
+                    <Input
+                      id="urltest-interval"
+                      type="number"
+                      value={draft.urlTestIntervalSecs}
+                      onChange={(e) =>
+                        update("urlTestIntervalSecs", Number(e.target.value))
+                      }
+                      className="tabular-nums"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="urltest-tolerance">
+                      URL-test tolerance (ms)
+                    </FieldLabel>
+                    <Input
+                      id="urltest-tolerance"
+                      type="number"
+                      value={draft.urlTestToleranceMs}
+                      onChange={(e) =>
+                        update("urlTestToleranceMs", Number(e.target.value))
+                      }
+                      className="tabular-nums"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="max-active-servers">
+                      Max active servers (0 = all)
+                    </FieldLabel>
+                    <Input
+                      id="max-active-servers"
+                      type="number"
+                      min={0}
+                      value={draft.maxActiveServers}
+                      onChange={(e) =>
+                        update("maxActiveServers", Number(e.target.value))
+                      }
+                      className="tabular-nums"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="preferred-country">
+                      Preferred country code (optional)
+                    </FieldLabel>
+                    <Input
+                      id="preferred-country"
+                      type="text"
+                      value={draft.preferredCountry ?? ""}
+                      onChange={(e) =>
+                        update(
+                          "preferredCountry",
+                          e.target.value.trim().toUpperCase() || null,
+                        )
+                      }
+                      placeholder="DE, NL, US"
+                      className="font-mono text-xs"
+                    />
+                  </Field>
+                </div>
+
+                <Field>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <FieldLabel htmlFor="sub-user-agent">
+                      Subscription User-Agent
+                    </FieldLabel>
+                    <div className="flex flex-wrap gap-1">
+                      {[
+                        { label: "Lumina", ua: "Lumina/0.1.0" },
+                        { label: "Hiddify", ua: "HiddifyNext/2.0.5" },
+                        { label: "v2rayNG", ua: "v2rayNG/1.8.5" },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() =>
+                            update("subscriptionUserAgent", preset.ua)
+                          }
+                          className="rounded-md border border-hairline px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-hairline-strong hover:text-foreground"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <Input
+                    id="sub-user-agent"
+                    type="text"
+                    value={draft.subscriptionUserAgent}
                     onChange={(e) =>
-                      update("muxMaxConnections", Number(e.target.value))
+                      update("subscriptionUserAgent", e.target.value)
                     }
-                    className="surface-input w-full h-10 px-3.5 rounded-lg text-sm tabular-nums"
+                    placeholder="Lumina/0.1.0"
+                    className="font-mono text-xs"
                   />
+                </Field>
+
+                <div className="flex flex-col gap-4 border-t border-hairline pt-5">
+                  <div>
+                    <h3 className="text-[13px] font-semibold">Speed test defaults</h3>
+                    <p className="mt-0.5 text-[12px] text-muted-foreground">
+                      How a new speed test starts.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+                    <Field>
+                      <FieldLabel htmlFor="speed-direction">Direction</FieldLabel>
+                      <SelectField
+                        value={draft.speedTestDirection}
+                        onValueChange={(val) => update("speedTestDirection", val)}
+                        options={[
+                          { value: "download", label: "Download" },
+                          { value: "upload", label: "Upload" },
+                          { value: "both", label: "Both" },
+                        ]}
+                        id="speed-direction"
+                        className="w-full"
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="speed-size-mb">Payload (MB)</FieldLabel>
+                      <Input
+                        id="speed-size-mb"
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={draft.speedTestSizeMb}
+                        onChange={(e) =>
+                          update("speedTestSizeMb", Number(e.target.value))
+                        }
+                        className="tabular-nums"
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="speed-limit">
+                        Max servers (0 = all)
+                      </FieldLabel>
+                      <Input
+                        id="speed-limit"
+                        type="number"
+                        min={0}
+                        value={draft.speedTestLimit}
+                        onChange={(e) =>
+                          update("speedTestLimit", Number(e.target.value))
+                        }
+                        className="tabular-nums"
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="speed-timeout">Timeout (s)</FieldLabel>
+                      <Input
+                        id="speed-timeout"
+                        type="number"
+                        min={5}
+                        max={300}
+                        value={draft.speedTestTimeoutSecs}
+                        onChange={(e) =>
+                          update("speedTestTimeoutSecs", Number(e.target.value))
+                        }
+                        className="tabular-nums"
+                      />
+                    </Field>
+                  </div>
+
+                  <Field>
+                    <FieldLabel htmlFor="speed-download-url">
+                      Download test address ({"{bytes}"} placeholder)
+                    </FieldLabel>
+                    <Input
+                      id="speed-download-url"
+                      type="url"
+                      value={draft.speedTestDownloadUrl}
+                      onChange={(e) =>
+                        update("speedTestDownloadUrl", e.target.value)
+                      }
+                      placeholder="https://speed.cloudflare.com/__down?bytes={bytes}"
+                      className="font-mono text-xs"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="speed-upload-url">
+                      Upload test address
+                    </FieldLabel>
+                    <Input
+                      id="speed-upload-url"
+                      type="url"
+                      value={draft.speedTestUploadUrl}
+                      onChange={(e) =>
+                        update("speedTestUploadUrl", e.target.value)
+                      }
+                      placeholder="https://speed.cloudflare.com/__up"
+                      className="font-mono text-xs"
+                    />
+                  </Field>
                 </div>
-              </div>
-              <ToggleSwitch
-                checked={draft.muxPadding}
-                onChange={(val) => update("muxPadding", val)}
-                label="Mux padding"
-                description="Add random padding to multiplexed frames (sing-box)"
-              />
-            </div>
-          )}
-        </div>
 
-        {/* Core engine */}
-        <div className="surface-card rounded-xl p-5 space-y-4">
-          <h2 className="text-base font-medium text-[var(--text-primary)]">
-            Core engine
-          </h2>
+                <Field
+                  orientation="horizontal"
+                  className="items-center justify-between gap-6 border-t border-hairline pt-5 max-sm:flex-col max-sm:items-stretch max-sm:gap-2"
+                >
+                  <FieldContent>
+                    <FieldTitle>IPv6 mode</FieldTitle>
+                    <FieldDescription>
+                      How DNS and the TUN interface handle IPv6 addresses.
+                    </FieldDescription>
+                  </FieldContent>
+                  <SelectField
+                    value={draft.ipv6Mode}
+                    onValueChange={(val) => update("ipv6Mode", val)}
+                    options={[
+                      { value: "disable", label: "Disable (IPv4 only)" },
+                      { value: "preferIpv4", label: "Prefer IPv4" },
+                      { value: "preferIpv6", label: "Prefer IPv6" },
+                      { value: "ipv6Only", label: "IPv6 only" },
+                    ]}
+                    className="w-full sm:w-48"
+                    ariaLabel="IPv6 mode"
+                  />
+                </Field>
+              </CardContent>
+            </Card>
 
-          <div className="space-y-2">
-            <div className="text-xs text-[var(--text-secondary)]">
-              Active proxy core
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {(
-                [
-                  {
-                    id: "singBox" as CoreType,
-                    label: "sing-box",
-                    desc: "All protocols + Clash API",
-                  },
-                  {
-                    id: "xray" as CoreType,
-                    label: "Xray-core",
-                    desc: "XTLS, Reality, XHTTP",
-                  },
-                  {
-                    id: "pattCore" as CoreType,
-                    label: "PattCore",
-                    desc: "patterniha Xray fork",
-                  },
-                ] as const
-              ).map((c) => {
-                const active = draft.coreType === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => update("coreType", c.id)}
-                    className={`p-3 rounded-lg border text-left transition-colors duration-150 cursor-pointer ${
-                      active
-                        ? "border-[var(--border-strong)] bg-[var(--bg-raised)]"
-                        : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
-                    }`}
-                  >
-                    <div className="text-sm font-medium text-[var(--text-primary)]">
-                      {c.label}
-                    </div>
-                    <div className="text-xs text-[var(--text-muted)] mt-0.5">
-                      {c.desc}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            {(
-              [
-                {
-                  id: "singBox" as CoreType,
-                  label: "sing-box",
-                  info: coreInfo.singbox,
-                },
-                {
-                  id: "xray" as CoreType,
-                  label: "xray",
-                  info: coreInfo.xray,
-                },
-                {
-                  id: "pattCore" as CoreType,
-                  label: "pattcore",
-                  info: coreInfo.pattcore,
-                },
-              ] as const
-            ).map((item) => (
-              <div
-                key={item.id}
-                className="rounded-lg surface-raised p-3 text-xs space-y-2"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-[var(--text-primary)]">
-                    {item.label}
-                  </span>
-                  <span
-                    className={
-                      item.info?.installed
-                        ? "text-[var(--positive)] font-medium"
-                        : "text-[var(--warning)] font-medium"
-                    }
-                  >
-                    {item.info?.installed
-                      ? item.info.version ?? "installed"
-                      : "not installed"}
-                  </span>
+            {/* --------------------------------------------- dns */}
+            <Card id="dns" className="gap-0 py-0 scroll-mt-4 shadow-none">
+              <CardContent className="flex flex-col gap-5 p-5">
+                <div>
+                  <h2 className="font-heading text-base font-semibold">
+                    DNS &amp; TLS tricks
+                  </h2>
+                  <p className="mt-0.5 text-[13px] text-muted-foreground">
+                    Name resolution and the small tricks that keep a
+                    connection alive.
+                  </p>
                 </div>
-                {item.info?.path && (
-                  <div className="text-[11px] text-[var(--text-muted)] truncate">
-                    {item.info.path}
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="remote-dns">Remote DNS</FieldLabel>
+                    <Input
+                      id="remote-dns"
+                      type="text"
+                      value={draft.remoteDns}
+                      onChange={(e) => update("remoteDns", e.target.value)}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="direct-dns">Direct DNS</FieldLabel>
+                    <Input
+                      id="direct-dns"
+                      type="text"
+                      value={draft.directDns}
+                      onChange={(e) => update("directDns", e.target.value)}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="remote-dns-strategy">
+                      Remote DNS strategy
+                    </FieldLabel>
+                    <SelectField
+                      value={draft.remoteDnsDomainStrategy}
+                      onValueChange={(val) =>
+                        update("remoteDnsDomainStrategy", val)
+                      }
+                      options={[
+                        { value: "disable", label: "IPv4 only" },
+                        { value: "preferIpv4", label: "Prefer IPv4" },
+                        { value: "preferIpv6", label: "Prefer IPv6" },
+                        { value: "ipv6Only", label: "IPv6 only" },
+                      ]}
+                      id="remote-dns-strategy"
+                      className="w-full"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="direct-dns-strategy">
+                      Direct DNS strategy
+                    </FieldLabel>
+                    <SelectField
+                      value={draft.directDnsDomainStrategy}
+                      onValueChange={(val) =>
+                        update("directDnsDomainStrategy", val)
+                      }
+                      options={[
+                        { value: "disable", label: "IPv4 only" },
+                        { value: "preferIpv4", label: "Prefer IPv4" },
+                        { value: "preferIpv6", label: "Prefer IPv6" },
+                        { value: "ipv6Only", label: "IPv6 only" },
+                      ]}
+                      id="direct-dns-strategy"
+                      className="w-full"
+                    />
+                  </Field>
+                </div>
+
+                <div className="flex flex-col divide-y divide-hairline">
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Independent DNS cache</FieldTitle>
+                      <FieldDescription>
+                        Keep a separate cache for every DNS server.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.independentDnsCache}
+                      onCheckedChange={(val) => update("independentDnsCache", val)}
+                      aria-label="Independent DNS cache"
+                    />
+                  </Field>
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Allow insecure certificates</FieldTitle>
+                      <FieldDescription>
+                        Skip certificate verification on proxy servers.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.allowInsecure}
+                      onCheckedChange={(val) => update("allowInsecure", val)}
+                      aria-label="Allow insecure certificates"
+                    />
+                  </Field>
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>TLS fragmentation</FieldTitle>
+                      <FieldDescription>
+                        Split the ClientHello to get past SNI inspection.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.tlsFragment}
+                      onCheckedChange={(val) => update("tlsFragment", val)}
+                      aria-label="TLS fragmentation"
+                    />
+                  </Field>
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Multiplexing (Mux)</FieldTitle>
+                      <FieldDescription>
+                        Carry several streams over one proxy connection.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.enableMux}
+                      onCheckedChange={(val) => update("enableMux", val)}
+                      aria-label="Multiplexing"
+                    />
+                  </Field>
+                </div>
+
+                {draft.tlsFragment && (
+                  <div className="grid grid-cols-1 gap-4 border-l-2 border-hairline pl-4 sm:grid-cols-3">
+                    <Field>
+                      <FieldLabel htmlFor="tls-frag-packets">Packets</FieldLabel>
+                      <SelectField
+                        value={draft.tlsFragmentPackets}
+                        onValueChange={(val) => update("tlsFragmentPackets", val)}
+                        options={(
+                          ["tlshello", "1-1", "1-2", "1-3", "1-5"] as string[]
+                        ).map((option) => ({ value: option, label: option }))}
+                        id="tls-frag-packets"
+                        className="w-full"
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="tls-frag-len">Fragment size</FieldLabel>
+                      <Input
+                        id="tls-frag-len"
+                        type="text"
+                        value={draft.tlsFragmentLength}
+                        onChange={(e) => update("tlsFragmentLength", e.target.value)}
+                        placeholder="10-30"
+                        className="font-mono text-xs"
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="tls-frag-interval">Fragment sleep</FieldLabel>
+                      <Input
+                        id="tls-frag-interval"
+                        type="text"
+                        value={draft.tlsFragmentInterval}
+                        onChange={(e) =>
+                          update("tlsFragmentInterval", e.target.value)
+                        }
+                        placeholder="10-20ms"
+                        className="font-mono text-xs"
+                      />
+                    </Field>
                   </div>
                 )}
-                <button
-                  type="button"
-                  onClick={() => handleDownloadCore(item.id)}
-                  disabled={downloadingCore !== null}
-                  className="btn-secondary w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-lg text-xs font-medium disabled:opacity-50 cursor-pointer"
-                >
-                  {downloadingCore === item.id ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
-                  ) : (
-                    <Download className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-                  )}
-                  <span>
-                    {item.info?.installed ? `Update ${item.label}` : `Download ${item.label}`}
-                  </span>
-                </button>
-                {item.id === "xray" && (
-                  <button
-                    type="button"
-                    onClick={() => handleDownloadCore("xray", "v26.6.27")}
-                    disabled={downloadingCore !== null}
-                    title="Xray 26.7+ blocks VLESS without TLS. Install v26.6.27 to allow plaintext VLESS."
-                    className="btn-secondary w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-lg text-[11px] font-medium disabled:opacity-50 cursor-pointer"
-                  >
-                    <Download className="w-3 h-3" strokeWidth={1.5} aria-hidden="true" />
-                    <span>Install v26.6.27 (no-TLS VLESS)</span>
-                  </button>
+
+                {draft.enableMux && (
+                  <div className="flex flex-col gap-4 border-l-2 border-hairline pl-4">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <Field>
+                        <FieldLabel htmlFor="mux-protocol">Mux protocol</FieldLabel>
+                        <SelectField
+                          value={draft.muxProtocol}
+                          onValueChange={(val) => update("muxProtocol", val)}
+                          options={(
+                            ["h2mux", "smux", "yamux"] as MuxProtocol[]
+                          ).map((option) => ({ value: option, label: option }))}
+                          id="mux-protocol"
+                          className="w-full"
+                        />
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="mux-max-conn">
+                          Max connections / concurrency
+                        </FieldLabel>
+                        <Input
+                          id="mux-max-conn"
+                          type="number"
+                          value={draft.muxMaxConnections}
+                          onChange={(e) =>
+                            update("muxMaxConnections", Number(e.target.value))
+                          }
+                          className="tabular-nums"
+                        />
+                      </Field>
+                    </div>
+                    <Field
+                      orientation="horizontal"
+                      className="items-center justify-between gap-6"
+                    >
+                      <FieldContent>
+                        <FieldTitle>Mux padding</FieldTitle>
+                        <FieldDescription>
+                          Add random padding to multiplexed frames (sing-box).
+                        </FieldDescription>
+                      </FieldContent>
+                      <Switch
+                        checked={draft.muxPadding}
+                        onCheckedChange={(val) => update("muxPadding", val)}
+                        aria-label="Mux padding"
+                      />
+                    </Field>
+                  </div>
                 )}
-              </div>
-            ))}
-          </div>
+              </CardContent>
+            </Card>
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="custom-core-path"
-              className="block text-xs text-[var(--text-secondary)]"
-            >
-              Custom{" "}
-              {draft.coreType === "xray"
-                ? "xray"
-                : draft.coreType === "pattCore"
-                  ? "pattcore"
-                  : "sing-box"}{" "}
-              binary path (optional)
-            </label>
-            <input
-              id="custom-core-path"
-              type="text"
-              value={
-                draft.coreType === "xray"
-                  ? draft.customXrayPath ?? ""
-                  : draft.coreType === "pattCore"
-                    ? draft.customPattcorePath ?? ""
-                    : draft.customCorePath ?? ""
-              }
-              onChange={(e) =>
-                update(
-                  draft.coreType === "xray"
-                    ? "customXrayPath"
-                    : draft.coreType === "pattCore"
-                      ? "customPattcorePath"
-                      : "customCorePath",
-                  e.target.value || null
-                )
-              }
-              placeholder={
-                draft.coreType === "xray"
-                  ? "/usr/bin/xray"
-                  : draft.coreType === "pattCore"
-                    ? "/usr/bin/pattcore"
-                    : "/usr/bin/sing-box"
-              }
-              className="surface-input w-full h-10 px-3.5 rounded-lg text-sm"
-            />
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
-            <div>
-              <div className="text-sm font-medium text-[var(--text-primary)]">
-                Core log level
-              </div>
-              <div className="text-xs text-[var(--text-muted)]">
-                Verbosity of{" "}
-                {draft.coreType === "xray"
-                  ? "xray"
-                  : draft.coreType === "pattCore"
-                    ? "pattcore"
-                    : "sing-box"}{" "}
-                logs
-              </div>
-            </div>
-            <Select<CoreLogLevel>
-              ariaLabel="Core log level"
-              value={draft.coreLogLevel}
-              onChange={(val) => update("coreLogLevel", val)}
-              className="w-full sm:w-44"
-              options={[
-                { value: "trace", label: "Trace" },
-                { value: "debug", label: "Debug" },
-                { value: "info", label: "Info" },
-                { value: "warn", label: "Warn" },
-                { value: "error", label: "Error" },
-              ]}
-            />
-          </div>
-
-          <div className="flex flex-wrap gap-2 pt-1">
-            <button
-              type="button"
-              onClick={handleExportConfig}
-              className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
-            >
-              {copiedConfig ? (
-                <Check
-                  className="w-3.5 h-3.5 text-[var(--positive)]"
-                  strokeWidth={1.5}
-                  aria-hidden="true"
-                />
-              ) : (
-                <FileJson className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-              )}
-              <span>Copy JSON</span>
-              <Copy className="w-3.5 h-3.5 text-[var(--text-muted)]" strokeWidth={1.5} aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              onClick={handlePreviewConfig}
-              className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
-            >
-              <Eye className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-              <span>Preview JSON</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Service & boot */}
-        <div className="surface-card rounded-xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Server className="w-4 h-4 text-[var(--text-secondary)]" strokeWidth={1.5} />
-              <h2 className="text-base font-medium text-[var(--text-primary)]">
-                Service &amp; boot
-              </h2>
-            </div>
-            {serviceStatus && (
-              <span
-                className={`text-xs font-medium px-2.5 py-0.5 rounded-full border ${
-                  serviceStatus.active
-                    ? "border-[var(--positive)]/40 text-[var(--positive)] bg-[var(--positive)]/10"
-                    : "border-[var(--border-hairline)] text-[var(--text-secondary)]"
-                }`}
-              >
-                {serviceStatus.active ? "Running" : "Stopped"}
-              </span>
-            )}
-          </div>
-
-          <ToggleSwitch
-            checked={serviceStatus?.enabled ?? false}
-            onChange={toggleStartOnBoot}
-            label="Start service on boot"
-            description="Runs luminad.service in the background on login without launching the UI."
-          />
-
-          {localService.isAvailable() && (
-            <ToggleSwitch
-              checked={appAutostart?.enabled ?? false}
-              onChange={toggleAppAutostart}
-              label="Start app on boot"
-              description="Launches Lumina in the tray when you log in. Turn this off to stop the app from opening at startup."
-            />
-          )}
-
-          {localService.isAvailable() && (
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={startLocalService}
-                className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Start service</span>
-              </button>
-              <button
-                type="button"
-                onClick={restartLocalService}
-                className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
-              >
-                <RotateCw className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Restart</span>
-              </button>
-              <button
-                type="button"
-                onClick={stopLocalService}
-                className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
-              >
-                <Square className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Stop</span>
-              </button>
-            </div>
-          )}
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="service-url"
-              className="block text-xs text-[var(--text-secondary)]"
-            >
-              Service endpoint URL
-            </label>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                id="service-url"
-                type="url"
-                value={serverInput}
-                onChange={(e) => setServerInput(e.target.value)}
-                placeholder="http://127.0.0.1:17420"
-                className="surface-input flex-1 h-10 px-3.5 rounded-lg text-sm font-mono"
-              />
-              <button
-                type="button"
-                onClick={() => updateServerUrl(serverInput)}
-                className="btn-secondary h-10 px-4 rounded-lg text-sm font-medium cursor-pointer"
-              >
-                Reconnect
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Security & login */}
-        <div className="surface-card rounded-xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[var(--text-secondary)]" strokeWidth={1.5} />
-              <h2 className="text-base font-medium text-[var(--text-primary)]">
-                Security &amp; login
-              </h2>
-            </div>
-            {authStatus?.enabled && (
-              <button
-                type="button"
-                onClick={logout}
-                className="btn-secondary h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Sign out</span>
-              </button>
-            )}
-          </div>
-
-          {!authStatus?.enabled ? (
-            <div className="space-y-3">
-              <p className="text-xs text-[var(--text-secondary)]">
-                Protect remote or server deployments with a password (PBKDF2-SHA256 + brute-force lockout).
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <input
-                  type="text"
-                  value={authUsername}
-                  onChange={(e) => setAuthUsername(e.target.value)}
-                  placeholder="Username"
-                  className="surface-input h-10 px-3.5 rounded-lg text-sm"
-                />
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="New password (min 6 chars)"
-                  className="surface-input h-10 px-3.5 rounded-lg text-sm"
-                />
-                <input
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Confirm password"
-                  className="surface-input h-10 px-3.5 rounded-lg text-sm"
-                />
-              </div>
-              <button
-                type="button"
-                disabled={authBusy}
-                onClick={async () => {
-                  if (newPassword.length < 6) {
-                    showToast("Password must be at least 6 characters", "error");
-                    return;
-                  }
-                  if (newPassword !== confirmPassword) {
-                    showToast("Passwords do not match", "error");
-                    return;
-                  }
-                  setAuthBusy(true);
-                  try {
-                    await setAuthPassword(authUsername.trim() || "admin", newPassword);
-                    setNewPassword("");
-                    setConfirmPassword("");
-                  } catch (err) {
-                    showToast(err instanceof Error ? err.message : String(err), "error");
-                  } finally {
-                    setAuthBusy(false);
-                  }
-                }}
-                className="btn-primary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer"
-              >
-                <KeyRound className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Enable login protection</span>
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="text-xs text-[var(--text-secondary)]">
-                Signed in as{" "}
-                <span className="font-mono text-[var(--text-primary)]">
-                  {authStatus.username ?? "admin"}
-                </span>
-                . Login protection is active.
-              </div>
-
-              <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
-                <div className="text-xs font-medium text-[var(--text-primary)]">
-                  Change password
+            {/* ---------------------------------------------- core */}
+            <Card id="core" className="gap-0 py-0 scroll-mt-4 shadow-none">
+              <CardContent className="flex flex-col gap-5 p-5">
+                <div>
+                  <h2 className="font-heading text-base font-semibold">
+                    Core engine
+                  </h2>
+                  <p className="mt-0.5 text-[13px] text-muted-foreground">
+                    The proxy binary that carries your traffic.
+                  </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <input
-                    type="password"
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder="Current password"
-                    className="surface-input h-10 px-3.5 rounded-lg text-sm"
-                  />
-                  <input
-                    type="password"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="New password"
-                    className="surface-input h-10 px-3.5 rounded-lg text-sm"
-                  />
-                  <input
-                    type="password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Confirm new password"
-                    className="surface-input h-10 px-3.5 rounded-lg text-sm"
-                  />
+
+                <div className="flex flex-col gap-2">
+                  <FieldLabel>Active proxy core</FieldLabel>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {(
+                      [
+                        {
+                          id: "singBox" as CoreType,
+                          label: "sing-box",
+                          desc: "All protocols and the Clash API",
+                        },
+                        {
+                          id: "xray" as CoreType,
+                          label: "Xray-core",
+                          desc: "XTLS, Reality and XHTTP",
+                        },
+                        {
+                          id: "pattCore" as CoreType,
+                          label: "PattCore",
+                          desc: "The patterniha Xray fork",
+                        },
+                      ] as const
+                    ).map((c) => {
+                      const active = draft.coreType === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => update("coreType", c.id)}
+                          className={`rounded-lg border p-3 text-left transition-colors ${
+                            active
+                              ? "border-primary/50 bg-primary/5"
+                              : "border-hairline hover:border-hairline-strong"
+                          }`}
+                        >
+                          <div className="text-[13px] font-medium">{c.label}</div>
+                          <div className="mt-0.5 text-[11px] text-muted-foreground">
+                            {c.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={authBusy}
-                  onClick={async () => {
-                    if (newPassword.length < 6) {
-                      showToast("New password must be at least 6 characters", "error");
-                      return;
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {(
+                    [
+                      {
+                        id: "singBox" as CoreType,
+                        label: "sing-box",
+                        info: coreInfo.singbox,
+                      },
+                      {
+                        id: "xray" as CoreType,
+                        label: "xray",
+                        info: coreInfo.xray,
+                      },
+                      {
+                        id: "pattCore" as CoreType,
+                        label: "pattcore",
+                        info: coreInfo.pattcore,
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex flex-col gap-2 rounded-lg border border-hairline bg-field p-3 text-[12px]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium">{item.label}</span>
+                        <span
+                          className={
+                            item.info?.installed
+                              ? "font-medium text-success"
+                              : "font-medium text-warning"
+                          }
+                        >
+                          {item.info?.installed
+                            ? (item.info.version ?? "installed")
+                            : "not installed"}
+                        </span>
+                      </div>
+                      {item.info?.path && (
+                        <div className="truncate font-mono text-[10px] text-muted-foreground">
+                          {item.info.path}
+                        </div>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleDownloadCore(item.id)}
+                        disabled={downloadingCore !== null}
+                        className="w-full"
+                      >
+                        {downloadingCore === item.id ? (
+                          <Loader2 className="animate-spin" data-icon="inline-start" />
+                        ) : (
+                          <Download data-icon="inline-start" />
+                        )}
+                        {item.info?.installed
+                          ? `Update ${item.label}`
+                          : `Download ${item.label}`}
+                      </Button>
+                      {item.id === "xray" && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleDownloadCore("xray", "v26.6.27")}
+                          disabled={downloadingCore !== null}
+                          title="Xray 26.7+ blocks VLESS without TLS. Install v26.6.27 to allow plaintext VLESS."
+                          className="w-full text-[11px]"
+                        >
+                          <Download data-icon="inline-start" />
+                          Install v26.6.27 (no-TLS VLESS)
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <Field>
+                  <FieldLabel htmlFor="custom-core-path">
+                    Custom {coreLabel} binary path (optional)
+                  </FieldLabel>
+                  <Input
+                    id="custom-core-path"
+                    type="text"
+                    value={
+                      draft.coreType === "xray"
+                        ? (draft.customXrayPath ?? "")
+                        : draft.coreType === "pattCore"
+                          ? (draft.customPattcorePath ?? "")
+                          : (draft.customCorePath ?? "")
                     }
-                    if (newPassword !== confirmPassword) {
-                      showToast("New passwords do not match", "error");
-                      return;
+                    onChange={(e) =>
+                      update(
+                        draft.coreType === "xray"
+                          ? "customXrayPath"
+                          : draft.coreType === "pattCore"
+                            ? "customPattcorePath"
+                            : "customCorePath",
+                        e.target.value || null,
+                      )
                     }
-                    setAuthBusy(true);
-                    try {
-                      await changeAuthPassword(currentPassword, newPassword);
-                      setCurrentPassword("");
-                      setNewPassword("");
-                      setConfirmPassword("");
-                    } catch (err) {
-                      showToast(err instanceof Error ? err.message : String(err), "error");
-                    } finally {
-                      setAuthBusy(false);
+                    placeholder={
+                      draft.coreType === "xray"
+                        ? "/usr/bin/xray"
+                        : draft.coreType === "pattCore"
+                          ? "/usr/bin/pattcore"
+                          : "/usr/bin/sing-box"
                     }
-                  }}
-                  className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer"
+                    className="font-mono text-xs"
+                  />
+                </Field>
+
+                <Field
+                  orientation="horizontal"
+                  className="items-center justify-between gap-6 border-t border-hairline pt-5 max-sm:flex-col max-sm:items-stretch max-sm:gap-2"
                 >
-                  <KeyRound className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>Update password</span>
-                </button>
-              </div>
-
-              <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
-                <div className="text-xs font-medium text-[var(--text-primary)]">
-                  Disable login protection
-                </div>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="password"
-                    value={disablePassword}
-                    onChange={(e) => setDisablePassword(e.target.value)}
-                    placeholder="Enter current password to disable"
-                    className="surface-input flex-1 h-10 px-3.5 rounded-lg text-sm"
+                  <FieldContent>
+                    <FieldTitle>Core log level</FieldTitle>
+                    <FieldDescription>
+                      How verbose the {coreLabel} logs are.
+                    </FieldDescription>
+                  </FieldContent>
+                  <SelectField
+                    value={draft.coreLogLevel}
+                    onValueChange={(val) => update("coreLogLevel", val)}
+                    options={(
+                      ["trace", "debug", "info", "warn", "error"] as CoreLogLevel[]
+                    ).map((option) => ({ value: option, label: option }))}
+                    className="w-full sm:w-44"
+                    ariaLabel="Core log level"
                   />
-                  <button
-                    type="button"
-                    disabled={authBusy || !disablePassword}
-                    onClick={async () => {
-                      setAuthBusy(true);
-                      try {
-                        await disableAuth(disablePassword);
-                        setDisablePassword("");
-                      } catch (err) {
-                        showToast(err instanceof Error ? err.message : String(err), "error");
-                      } finally {
-                        setAuthBusy(false);
-                      }
-                    }}
-                    className="btn-secondary h-10 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium disabled:opacity-50 cursor-pointer"
-                  >
-                    <Power className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span>Disable</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
+                </Field>
 
-      {previewJson && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setPreviewJson(null);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="config-preview-title"
-            className="surface-card w-full max-w-2xl max-h-[80vh] rounded-2xl flex flex-col overflow-hidden"
-          >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)]">
-              <h2
-                id="config-preview-title"
-                className="text-sm font-medium text-[var(--text-primary)]"
-              >
-                {draft.coreType === "xray"
-                  ? "Xray"
-                  : draft.coreType === "pattCore"
-                    ? "PattCore"
-                    : "sing-box"}{" "}
-                configuration
-              </h2>
-              <button
-                type="button"
-                aria-label="Close config preview"
-                onClick={() => setPreviewJson(null)}
-                className="p-1.5 rounded-lg text-[var(--text-muted)] interactive-hover cursor-pointer"
-              >
-                <X className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
-              </button>
-            </div>
-            <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-[var(--text-primary)] select-text">
-              {previewJson}
-            </pre>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" variant="outline" onClick={handleExportConfig}>
+                    {copiedConfig ? (
+                      <Check className="text-success" data-icon="inline-start" />
+                    ) : (
+                      <FileJson data-icon="inline-start" />
+                    )}
+                    Copy JSON
+                    <Copy className="text-muted-foreground" data-icon="inline-end" />
+                  </Button>
+                  <Button type="button" variant="outline" onClick={handlePreviewConfig}>
+                    <Eye data-icon="inline-start" />
+                    Preview JSON
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* ------------------------------------------- service */}
+            <Card id="service" className="gap-0 py-0 scroll-mt-4 shadow-none">
+              <CardContent className="flex flex-col gap-5 p-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-heading text-base font-semibold">
+                      Service &amp; boot
+                    </h2>
+                    <p className="mt-0.5 text-[13px] text-muted-foreground">
+                      The luminad background service and how it starts.
+                    </p>
+                  </div>
+                  {serviceStatus && (
+                    <span
+                      className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                        serviceStatus.active
+                          ? "border-success/30 bg-success-soft text-success"
+                          : "border-hairline text-muted-foreground"
+                      }`}
+                    >
+                      {serviceStatus.active ? "Running" : "Stopped"}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-col divide-y divide-hairline">
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Start the service on boot</FieldTitle>
+                      <FieldDescription>
+                        Runs luminad.service in the background at login, without
+                        launching the interface.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={serviceStatus?.enabled ?? false}
+                      onCheckedChange={toggleStartOnBoot}
+                      aria-label="Start the service on boot"
+                    />
+                  </Field>
+
+                  {localService.isAvailable() && (
+                    <Field
+                      orientation="horizontal"
+                      className="items-center justify-between gap-6 py-3"
+                    >
+                      <FieldContent>
+                        <FieldTitle>Start the app on boot</FieldTitle>
+                        <FieldDescription>
+                          Launches Lumina in the tray when you log in.
+                        </FieldDescription>
+                      </FieldContent>
+                      <Switch
+                        checked={appAutostart?.enabled ?? false}
+                        onCheckedChange={toggleAppAutostart}
+                        aria-label="Start the app on boot"
+                      />
+                    </Field>
+                  )}
+                </div>
+
+                {localService.isAvailable() && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" variant="outline" onClick={startLocalService}>
+                      <Play data-icon="inline-start" />
+                      Start service
+                    </Button>
+                    <Button type="button" variant="outline" onClick={restartLocalService}>
+                      <RotateCw data-icon="inline-start" />
+                      Restart
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={stopLocalService}
+                      className="text-danger hover:text-danger"
+                    >
+                      <Square data-icon="inline-start" />
+                      Stop
+                    </Button>
+                  </div>
+                )}
+
+                <Field>
+                  <FieldLabel htmlFor="service-url">Service endpoint address</FieldLabel>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <Input
+                      id="service-url"
+                      type="url"
+                      value={serverInput}
+                      onChange={(e) => setServerInput(e.target.value)}
+                      placeholder="http://127.0.0.1:17420"
+                      className="font-mono text-xs"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => updateServerUrl(serverInput)}
+                    >
+                      Reconnect
+                    </Button>
+                  </div>
+                </Field>
+              </CardContent>
+            </Card>
+
+            {/* ------------------------------------------ security */}
+            <Card id="security" className="gap-0 py-0 scroll-mt-4 shadow-none">
+              <CardContent className="flex flex-col gap-5 p-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-heading text-base font-semibold">
+                      Security &amp; login
+                    </h2>
+                    <p className="mt-0.5 text-[13px] text-muted-foreground">
+                      Protect remote or server deployments with a password.
+                    </p>
+                  </div>
+                  {authStatus?.enabled && (
+                    <Button type="button" variant="outline" size="sm" onClick={logout}>
+                      <LogOut data-icon="inline-start" />
+                      Sign out
+                    </Button>
+                  )}
+                </div>
+
+                {!authStatus?.enabled ? (
+                  <div className="flex flex-col gap-4">
+                    <p className="text-[13px] leading-relaxed text-muted-foreground">
+                      Lumina protects its API with a password, stored with
+                      PBKDF2-SHA256 and a brute-force lockout.
+                    </p>
+                    <FieldGroup className="gap-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <Field>
+                          <FieldLabel htmlFor="auth-username">Username</FieldLabel>
+                          <Input
+                            id="auth-username"
+                            type="text"
+                            value={authUsername}
+                            onChange={(e) => setAuthUsername(e.target.value)}
+                            placeholder="admin"
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor="auth-new-password">
+                            New password
+                          </FieldLabel>
+                          <Input
+                            id="auth-new-password"
+                            type="password"
+                            value={newPassword}
+                            onChange={(e) => setNewPassword(e.target.value)}
+                            placeholder="At least 6 characters"
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor="auth-confirm-password">
+                            Confirm password
+                          </FieldLabel>
+                          <Input
+                            id="auth-confirm-password"
+                            type="password"
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            placeholder="Repeat the password"
+                          />
+                        </Field>
+                      </div>
+                    </FieldGroup>
+                    <Button
+                      type="button"
+                      disabled={authBusy}
+                      onClick={async () => {
+                        if (newPassword.length < 6) {
+                          showToast("Password must be at least 6 characters", "error");
+                          return;
+                        }
+                        if (newPassword !== confirmPassword) {
+                          showToast("Passwords do not match", "error");
+                          return;
+                        }
+                        setAuthBusy(true);
+                        try {
+                          await setAuthPassword(
+                            authUsername.trim() || "admin",
+                            newPassword,
+                          );
+                          setNewPassword("");
+                          setConfirmPassword("");
+                        } catch (err) {
+                          showToast(
+                            err instanceof Error ? err.message : String(err),
+                            "error",
+                          );
+                        } finally {
+                          setAuthBusy(false);
+                        }
+                      }}
+                      className="self-start"
+                    >
+                      <KeyRound data-icon="inline-start" />
+                      Enable login protection
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-5">
+                    <p className="text-[13px] text-muted-foreground">
+                      Signed in as{" "}
+                      <span className="font-mono text-foreground">
+                        {authStatus.username ?? "admin"}
+                      </span>
+                      . Login protection is active.
+                    </p>
+
+                    <div className="flex flex-col gap-3 border-t border-hairline pt-5">
+                      <h3 className="text-[13px] font-semibold">Change the password</h3>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <Field>
+                          <FieldLabel htmlFor="change-current-password">
+                            Current password
+                          </FieldLabel>
+                          <Input
+                            id="change-current-password"
+                            type="password"
+                            value={currentPassword}
+                            onChange={(e) => setCurrentPassword(e.target.value)}
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor="change-new-password">
+                            New password
+                          </FieldLabel>
+                          <Input
+                            id="change-new-password"
+                            type="password"
+                            value={newPassword}
+                            onChange={(e) => setNewPassword(e.target.value)}
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor="change-confirm-password">
+                            Confirm new password
+                          </FieldLabel>
+                          <Input
+                            id="change-confirm-password"
+                            type="password"
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                          />
+                        </Field>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={authBusy}
+                        onClick={async () => {
+                          if (newPassword.length < 6) {
+                            showToast(
+                              "New password must be at least 6 characters",
+                              "error",
+                            );
+                            return;
+                          }
+                          if (newPassword !== confirmPassword) {
+                            showToast("New passwords do not match", "error");
+                            return;
+                          }
+                          setAuthBusy(true);
+                          try {
+                            await changeAuthPassword(currentPassword, newPassword);
+                            setCurrentPassword("");
+                            setNewPassword("");
+                            setConfirmPassword("");
+                          } catch (err) {
+                            showToast(
+                              err instanceof Error ? err.message : String(err),
+                              "error",
+                            );
+                          } finally {
+                            setAuthBusy(false);
+                          }
+                        }}
+                        className="self-start"
+                      >
+                        <KeyRound data-icon="inline-start" />
+                        Update the password
+                      </Button>
+                    </div>
+
+                    <div className="flex flex-col gap-3 border-t border-hairline pt-5">
+                      <h3 className="text-[13px] font-semibold">
+                        Disable login protection
+                      </h3>
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <Input
+                          type="password"
+                          value={disablePassword}
+                          onChange={(e) => setDisablePassword(e.target.value)}
+                          placeholder="Enter the current password to disable it"
+                          aria-label="Current password"
+                          className="flex-1"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={authBusy || !disablePassword}
+                          onClick={async () => {
+                            setAuthBusy(true);
+                            try {
+                              await disableAuth(disablePassword);
+                              setDisablePassword("");
+                            } catch (err) {
+                              showToast(
+                                err instanceof Error ? err.message : String(err),
+                                "error",
+                              );
+                            } finally {
+                              setAuthBusy(false);
+                            }
+                          }}
+                        >
+                          <Power data-icon="inline-start" />
+                          Disable
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
           </div>
         </div>
-      )}
+      </PageBody>
+
+      <Dialog open={previewJson !== null} onOpenChange={(open) => !open && setPreviewJson(null)}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>
+              {draft.coreType === "xray"
+                ? "Xray"
+                : draft.coreType === "pattCore"
+                  ? "PattCore"
+                  : "sing-box"}{" "}
+              configuration
+            </DialogTitle>
+            <DialogDescription>
+              The configuration the core is running with right now.
+            </DialogDescription>
+          </DialogHeader>
+          <pre className="max-h-[60vh] overflow-auto rounded-lg border border-hairline bg-field p-4 font-mono text-[11px] leading-relaxed select-text">
+            {previewJson}
+          </pre>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

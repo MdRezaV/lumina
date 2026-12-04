@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState } from "react"
 import {
   Activity,
   Check,
@@ -8,10 +8,28 @@ import {
   Search,
   Square,
   Zap,
-} from "lucide-react";
-import { Select } from "../components/Select";
-import { SignalBars } from "../components/SignalBars";
-import { SpeedTestModal } from "../components/SpeedTestModal";
+} from "lucide-react"
+import { PageBody, PageHeader } from "../components/PageHeader"
+import { ProtocolBadge } from "../components/ProtocolBadge"
+import { SignalBars } from "../components/SignalBars"
+import { SpeedTestModal } from "../components/SpeedTestModal"
+import { Button } from "../components/ui/button"
+import { Card } from "../components/ui/card"
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "../components/ui/empty"
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "../components/ui/input-group"
+import { SelectField } from "../components/SelectField"
+import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group"
 import { latencyTone } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
 import type { ProxySortBy } from "../types/lumina";
@@ -44,6 +62,9 @@ const COUNTRY_NAMES: Record<string, string> = {
   RU: "Russia",
   IR: "Iran",
 };
+
+/** Radix treats an empty string as a placeholder, so "no filter" needs a key. */
+const ALL_COUNTRIES = "all";
 
 export function ProxiesPage() {
   const {
@@ -78,9 +99,8 @@ export function ProxiesPage() {
   }, [activeProfile]);
 
   const countryOptions = useMemo(() => {
-    if (!activeProfile) return [{ value: "", label: "All countries" }];
     const counts = new Map<string, number>();
-    for (const n of activeProfile.nodes) {
+    for (const n of activeProfile?.nodes ?? []) {
       if (n.countryCode) {
         counts.set(n.countryCode, (counts.get(n.countryCode) ?? 0) + 1);
       }
@@ -91,7 +111,7 @@ export function ProxiesPage() {
         value: code,
         label: `${code} · ${COUNTRY_NAMES[code] ?? code} (${count})`,
       }));
-    return [{ value: "", label: "All countries" }, ...items];
+    return [{ value: ALL_COUNTRIES, label: "All countries" }, ...items];
   }, [activeProfile]);
 
   const { activeList, restingList } = useMemo(() => {
@@ -148,30 +168,33 @@ export function ProxiesPage() {
 
   if (!activeProfile) {
     return (
-      <div className="h-full flex flex-col items-center justify-center gap-3 p-8 text-center">
-        <div className="text-sm font-medium text-[var(--text-primary)]">
-          No active profile
-        </div>
-        <div className="text-xs text-[var(--text-secondary)] max-w-sm">
-          Add or select a profile to browse and test servers
-        </div>
-        <button
-          type="button"
-          onClick={() => setAddModalOpen(true)}
-          className="btn-primary h-9 px-4 rounded-lg text-xs font-medium cursor-pointer"
-        >
-          Add profile
-        </button>
+      <div className="flex h-full flex-col">
+        <PageHeader title="Proxies" description="Browse and test the servers of a profile." />
+        <PageBody className="grid place-items-center px-6 py-16">
+          <Empty className="max-w-sm">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Activity aria-hidden="true" />
+              </EmptyMedia>
+              <EmptyTitle>No active profile</EmptyTitle>
+              <EmptyDescription>
+                Add a subscription first, then pick the server that should carry
+                your traffic.
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button type="button" onClick={() => setAddModalOpen(true)}>
+                Add profile
+              </Button>
+            </EmptyContent>
+          </Empty>
+        </PageBody>
       </div>
     );
   }
 
   const handleTestAll = async () => {
     await testAllLatencies(activeProfile.id);
-  };
-
-  const handleOpenSpeedTest = () => {
-    setSpeedModalOpen(true);
   };
 
   const handlePickFastest = async () => {
@@ -198,7 +221,7 @@ export function ProxiesPage() {
     const hasUp = node.uploadMbps !== undefined && node.uploadMbps !== null;
 
     return (
-      <div
+      <Card
         key={node.id}
         role="button"
         tabIndex={0}
@@ -210,39 +233,37 @@ export function ProxiesPage() {
             selectProxyNode(activeProfile.id, node.id);
           }
         }}
-        className={`rounded-xl p-4 flex flex-col justify-between gap-3 cursor-pointer transition-colors duration-150 ${
-          isSelected || isCurrentSpeedTarget
-            ? "surface-raised border-[var(--border-strong)]"
-            : "surface-card hover:border-[var(--border-strong)]"
+        className={`cursor-pointer gap-3 py-3.5 transition-colors hover:border-hairline-strong ${
+          isSelected
+            ? "border-primary/50 bg-primary/5"
+            : isCurrentSpeedTarget
+              ? "border-hairline-strong"
+              : ""
         }`}
       >
-        <div className="min-w-0 space-y-1">
+        <div className="flex min-w-0 flex-col gap-1.5 px-4">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-[var(--text-primary)] truncate">
-              {node.name}
-            </span>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <span className="truncate text-sm font-medium">{node.name}</span>
+            <div className="flex shrink-0 items-center gap-1.5">
               {node.countryCode && (
-                <span className=" text-xs text-[var(--text-muted)]">
+                <span className="font-mono text-[11px] text-muted-foreground">
                   {node.countryCode}
                 </span>
               )}
               {isSelected && (
-                <Check
-                  className="w-3.5 h-3.5 text-[var(--positive)]"
-                  strokeWidth={2}
-                  aria-hidden="true"
-                />
+                <Check className="size-3.5 text-primary" strokeWidth={2.25} aria-hidden="true" />
               )}
             </div>
           </div>
-          <div className=" text-xs text-[var(--text-muted)] truncate tabular-nums">
+
+          <div className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
             {node.server}:{node.port}
           </div>
+
           {node.lastError && (
             <div
               title={node.lastError}
-              className="text-[11px] font-medium text-[var(--negative)] truncate"
+              className="truncate text-[11px] font-medium text-danger"
             >
               {node.lastError.startsWith("NOT Secure")
                 ? "NOT Secure"
@@ -251,16 +272,19 @@ export function ProxiesPage() {
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <span className=" text-xs text-[var(--text-muted)] truncate">
-            {node.protocol} · {node.transport.network}
-            {node.tls.realityPublicKey ? " · reality" : ""}
-          </span>
+        <div className="flex items-center justify-between gap-2 border-t border-hairline px-4 pt-2.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <ProtocolBadge protocol={node.protocol} />
+            <span className="truncate text-[11px] text-muted-foreground">
+              {node.transport.network}
+              {node.tls.realityPublicKey ? " · reality" : ""}
+            </span>
+          </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
-              aria-label={`Speed test ${node.name}`}
+              aria-label={`Measure the speed of ${node.name}`}
               title="Speed test"
               onClick={async (e) => {
                 e.stopPropagation();
@@ -273,11 +297,11 @@ export function ProxiesPage() {
                   setTestingSpeedId(null);
                 }
               }}
-              className="h-8 flex items-center gap-1.5 px-2.5 rounded-md interactive-hover text-[13px] text-[var(--text-secondary)] tabular-nums cursor-pointer"
+              className="flex h-7 items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               <Gauge
-                className={`w-3.5 h-3.5 ${isSpeedTesting ? "animate-spin" : ""}`}
-                strokeWidth={1.5}
+                className={`size-3.5 ${isSpeedTesting ? "animate-spin" : ""}`}
+                strokeWidth={1.6}
                 aria-hidden="true"
               />
               {hasDown && <span>↓{node.speedMbps!.toFixed(1)}</span>}
@@ -286,7 +310,8 @@ export function ProxiesPage() {
 
             <button
               type="button"
-              aria-label={`Ping ${node.name}`}
+              aria-label={`Measure the latency of ${node.name}`}
+              title="Ping"
               onClick={async (e) => {
                 e.stopPropagation();
                 setTestingId(node.id);
@@ -298,267 +323,258 @@ export function ProxiesPage() {
                   setTestingId(null);
                 }
               }}
-              className="h-8 flex items-center gap-1.5 px-2.5 rounded-md interactive-hover text-[13px] tabular-nums cursor-pointer"
+              className="flex h-7 items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] tabular-nums transition-colors hover:bg-muted hover:text-foreground"
             >
               <SignalBars latencyMs={node.latencyMs} />
               <span className={lat.colorClass}>
-                {isTesting ? "..." : lat.label}
+                {isTesting ? "···" : lat.label}
               </span>
             </button>
           </div>
         </div>
-      </div>
+      </Card>
     );
   };
 
   return (
-    <div className="h-full flex flex-col p-4 sm:p-6 gap-4 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
-            Proxies
-          </h1>
-          <p className="text-sm text-[var(--text-muted)] tabular-nums mt-0.5">
-            {activeProfile.name} · {activeList.length}/{activeProfile.nodes.length} active
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handlePickFastest}
-            className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
-          >
-            <Zap className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-            <span>Fastest</span>
-          </button>
-          {isSpeedRunning ? (
-            <button
-              type="button"
-              onClick={cancelSpeedTest}
-              className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium text-[var(--negative)] cursor-pointer"
-            >
-              <Square className="w-3 h-3" strokeWidth={1.5} aria-hidden="true" />
-              <span>Stop ({speedTestProgress?.completed}/{speedTestProgress?.total})</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleOpenSpeedTest}
-              className="btn-secondary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
-            >
-              <Gauge className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-              <span>Speed test</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={handleTestAll}
-            disabled={pingingAll}
-            className="btn-primary h-9 flex items-center gap-2 px-3.5 rounded-lg text-sm font-medium disabled:opacity-60 cursor-pointer"
-          >
-            {pingingAll ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
+    <div className="flex h-full flex-col">
+      <PageHeader
+        title="Proxies"
+        description="Choose the server that carries your traffic and measure how it behaves."
+        actions={
+          <>
+            <Button type="button" variant="outline" onClick={handlePickFastest}>
+              <Zap data-icon="inline-start" />
+              Fastest
+            </Button>
+            {isSpeedRunning ? (
+              <Button type="button" variant="outline" onClick={cancelSpeedTest}>
+                <Square data-icon="inline-start" />
+                Stop ({speedTestProgress?.completed}/{speedTestProgress?.total})
+              </Button>
             ) : (
-              <Activity className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+              <Button type="button" variant="outline" onClick={() => setSpeedModalOpen(true)}>
+                <Gauge data-icon="inline-start" />
+                Speed test
+              </Button>
             )}
-            <span>{pingingAll ? "Pinging" : "Ping all"}</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-0 basis-[160px]">
-          <Search
-            className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
-            strokeWidth={1.5}
-            aria-hidden="true"
-          />
-          <input
-            type="text"
-            aria-label="Search servers"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search"
-            className="surface-input w-full h-10 pl-9 pr-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
-          />
-        </div>
-
-        <Select<string>
-          ariaLabel="Country filter"
-          value={settings.preferredCountry ?? ""}
-          onChange={(cc) =>
-            saveSettings({ ...settings, preferredCountry: cc || null })
-          }
-          className="w-full sm:w-48"
-          options={countryOptions}
-        />
-
-        <Select<string>
-          ariaLabel="Max active servers"
-          value={String(settings.maxActiveServers)}
-          onChange={(v) =>
-            saveSettings({ ...settings, maxActiveServers: Number(v) })
-          }
-          className="w-full sm:w-40"
-          options={[
-            { value: "0", label: "Limit: All" },
-            { value: "5", label: "Keep top 5" },
-            { value: "10", label: "Keep top 10" },
-            { value: "20", label: "Keep top 20" },
-            { value: "50", label: "Keep top 50" },
-          ]}
-        />
-
-        <Select<ProxySortBy>
-          ariaLabel="Sort proxies"
-          value={sortBy}
-          onChange={(v) => saveSettings({ ...settings, proxySortBy: v })}
-          className="w-full sm:w-40"
-          options={[
-            { value: "default", label: "Sort: Default" },
-            { value: "latency", label: "Sort: Latency" },
-            { value: "speed", label: "Sort: Speed" },
-            { value: "name", label: "Sort: Name" },
-          ]}
-        />
-      </div>
-
-      {isSpeedRunning && speedTestProgress && (
-        <div className="surface-card rounded-xl px-4 py-2.5 space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-[var(--text-secondary)]">
-              Running background speed test
-            </span>
-            <span className=" text-[var(--text-primary)] tabular-nums">
-              {speedTestProgress.completed} / {speedTestProgress.total}
-            </span>
-          </div>
-          <div className="h-1 w-full rounded-full bg-[var(--bg-raised)] overflow-hidden">
-            <div
-              className="h-full rounded-full bg-[var(--positive)] transition-[width] duration-200"
-              style={{
-                width: `${
-                  speedTestProgress.total > 0
-                    ? (speedTestProgress.completed / speedTestProgress.total) * 100
-                    : 0
-                }%`,
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      {availableProtocols.length > 1 && (
-        <div className="flex flex-wrap items-center gap-1">
-          {["all", ...availableProtocols].map((proto) => {
-            const active = protocolFilter === proto;
-            return (
-              <button
-                key={proto}
-                type="button"
-                onClick={() =>
-                  saveSettings({ ...settings, proxyProtocolFilter: proto })
-                }
-                className={`h-8 px-3 rounded-md text-[13px] transition-colors duration-150 cursor-pointer ${
-                  active
-                    ? "surface-raised font-medium text-[var(--text-primary)]"
-                    : "text-[var(--text-muted)] interactive-hover hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {proto}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      <div className="flex-1 overflow-y-auto pr-1 space-y-4">
-        {/* Pinned Auto (Best) selection card */}
-        <div
-          role="button"
-          tabIndex={0}
-          aria-pressed={settings.autoSelect}
-          onClick={() => selectProxyNode(activeProfile.id, "auto")}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              selectProxyNode(activeProfile.id, "auto");
-            }
-          }}
-          className={`rounded-xl p-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 cursor-pointer transition-colors duration-150 ${
-            settings.autoSelect
-              ? "surface-raised border-[var(--border-strong)]"
-              : "surface-card hover:border-[var(--border-strong)]"
-          }`}
-        >
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-base font-medium text-[var(--text-primary)]">
-                Auto (Best)
-              </span>
-              {settings.preferredCountry && (
-                <span className=" text-xs text-[var(--text-muted)]">
-                  · {settings.preferredCountry}
-                </span>
+            <Button type="button" onClick={handleTestAll} disabled={pingingAll}>
+              {pingingAll ? (
+                <Loader2 className="animate-spin" data-icon="inline-start" />
+              ) : (
+                <Activity data-icon="inline-start" />
               )}
-              {settings.maxActiveServers > 0 && (
-                <span className=" text-xs text-[var(--text-muted)]">
-                  · top {settings.maxActiveServers}
-                </span>
-              )}
-            </div>
-            <div className="text-[13px] text-[var(--text-secondary)] truncate">
-              {settings.autoSelect && resolvedAutoNodeName
-                ? `Active: ${resolvedAutoNodeName}`
-                : "Automatically picks lowest-latency server"}
-            </div>
-          </div>
+              {pingingAll ? "Pinging" : "Ping all"}
+            </Button>
+          </>
+        }
+      />
 
-          {settings.autoSelect && (
-            <Check
-              className="w-4 h-4 text-[var(--positive)] shrink-0"
-              strokeWidth={2}
-              aria-hidden="true"
-            />
-          )}
-        </div>
+      <PageBody>
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-5 sm:px-6">
+          {/* ------------------------------------------------- toolbar */}
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+            <InputGroup className="h-9 w-full sm:min-w-[200px] sm:flex-1">
+              <InputGroupAddon align="inline-start">
+                <Search
+                  className="size-4 text-muted-foreground"
+                  strokeWidth={1.6}
+                  aria-hidden="true"
+                />
+              </InputGroupAddon>
+              <InputGroupInput
+                type="text"
+                aria-label="Search servers"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search by name, protocol or address"
+              />
+            </InputGroup>
 
-        {/* Active servers grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {activeList.map(renderNodeCard)}
-        </div>
-
-        {/* Resting servers (when Keep Top limit is active) */}
-        {restingList.length > 0 && (
-          <div className="space-y-3 pt-2">
-            <button
-              type="button"
-              onClick={() =>
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+            <SelectField
+              value={settings.preferredCountry ?? ALL_COUNTRIES}
+              onValueChange={(cc) =>
                 saveSettings({
                   ...settings,
-                  showRestingProxies: !showResting,
+                  preferredCountry: cc === ALL_COUNTRIES ? null : cc,
                 })
               }
-              className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <ChevronDown
-                className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                  showResting ? "rotate-180" : ""
-                }`}
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-              <span>Resting servers ({restingList.length})</span>
-            </button>
-            {showResting && (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {restingList.map(renderNodeCard)}
-              </div>
-            )}
+              options={countryOptions}
+              className="w-full sm:w-52"
+              ariaLabel="Country filter"
+            />
+
+            <SelectField
+              value={String(settings.maxActiveServers)}
+              onValueChange={(v) =>
+                saveSettings({ ...settings, maxActiveServers: Number(v) })
+              }
+              options={[
+                { value: "0", label: "Keep all servers" },
+                { value: "5", label: "Keep the top 5" },
+                { value: "10", label: "Keep the top 10" },
+                { value: "20", label: "Keep the top 20" },
+                { value: "50", label: "Keep the top 50" },
+              ]}
+              className="w-full sm:w-44"
+              ariaLabel="Max active servers"
+            />
+
+            <SelectField
+              value={sortBy}
+              onValueChange={(v) => saveSettings({ ...settings, proxySortBy: v })}
+              options={[
+                { value: "default", label: "Sort: default" },
+                { value: "latency", label: "Sort: latency" },
+                { value: "speed", label: "Sort: speed" },
+                { value: "name", label: "Sort: name" },
+              ]}
+              className="col-span-2 w-full sm:col-span-1 sm:w-40"
+              ariaLabel="Sort servers"
+            />
+            </div>
           </div>
-        )}
-      </div>
+
+          {availableProtocols.length > 1 && (
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              value={protocolFilter}
+              onValueChange={(v) =>
+                v && saveSettings({ ...settings, proxyProtocolFilter: v })
+              }
+              className="flex-wrap"
+            >
+              {["all", ...availableProtocols].map((proto) => (
+                <ToggleGroupItem
+                  key={proto}
+                  value={proto}
+                  className="h-7 px-2.5 text-[13px] font-normal data-[state=on]:border-primary/40 data-[state=on]:bg-primary/5 data-[state=on]:font-medium data-[state=on]:text-foreground"
+                >
+                  {proto}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          )}
+
+          {isSpeedRunning && speedTestProgress && (
+            <div className="flex flex-col gap-1.5 rounded-xl border border-hairline bg-card px-4 py-3">
+              <div className="flex items-center justify-between gap-3 text-[12px]">
+                <span className="text-muted-foreground">
+                  Background speed test running
+                </span>
+                <span className="font-mono tabular-nums">
+                  {speedTestProgress.completed} / {speedTestProgress.total}
+                </span>
+              </div>
+              <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className="h-full rounded-full bg-primary transition-[width] duration-200"
+                  style={{
+                    width: `${
+                      speedTestProgress.total > 0
+                        ? (speedTestProgress.completed / speedTestProgress.total) * 100
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* --------------------------------------------------- auto */}
+          <button
+            type="button"
+            aria-pressed={settings.autoSelect}
+            onClick={() => selectProxyNode(activeProfile.id, "auto")}
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
+              settings.autoSelect
+                ? "border-primary/50 bg-primary/5"
+                : "border-hairline bg-card hover:border-hairline-strong"
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium">Auto (best answer)</span>
+                {settings.preferredCountry && (
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {settings.preferredCountry}
+                  </span>
+                )}
+                {settings.maxActiveServers > 0 && (
+                  <span className="text-[11px] text-muted-foreground">
+                    top {settings.maxActiveServers}
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 truncate text-[12px] text-muted-foreground">
+                {settings.autoSelect && resolvedAutoNodeName
+                  ? `Carrying traffic through ${resolvedAutoNodeName}`
+                  : "Picks the server that answers fastest"}
+              </div>
+            </div>
+
+            {settings.autoSelect && (
+              <Check className="size-4 shrink-0 text-primary" strokeWidth={2.25} aria-hidden="true" />
+            )}
+          </button>
+
+          {/* ------------------------------------------------ servers */}
+          {activeList.length === 0 ? (
+            <Empty className="max-w-sm">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Search aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No server matches</EmptyTitle>
+                <EmptyDescription>
+                  Clear the search or widen the filters to see the servers of
+                  this profile again.
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {activeList.map(renderNodeCard)}
+            </div>
+          )}
+
+          {restingList.length > 0 && (
+            <div className="flex flex-col gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  saveSettings({
+                    ...settings,
+                    showRestingProxies: !showResting,
+                  })
+                }
+                aria-expanded={showResting}
+                className="flex items-center gap-2 self-start text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ChevronDown
+                  className={`size-3.5 transition-transform duration-150 ${
+                    showResting ? "rotate-180" : ""
+                  }`}
+                  strokeWidth={1.6}
+                  aria-hidden="true"
+                />
+                Resting servers ({restingList.length})
+              </button>
+              {showResting && (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {restingList.map(renderNodeCard)}
+                </div>
+              )}
+            </div>
+          )}
+
+          <p className="pt-1 text-[12px] tabular-nums text-muted-foreground">
+            {activeList.length} of {activeProfile.nodes.length} servers shown
+          </p>
+        </div>
+      </PageBody>
 
       <SpeedTestModal
         open={speedModalOpen}
@@ -574,7 +590,7 @@ export function ProxiesPage() {
               activeList.map((n) => n.id),
               dir,
               sizeMb,
-              lim
+              lim,
             );
           } catch (err) {
             showToast(String(err), "error");

@@ -1,0 +1,89 @@
+import type { ReactNode } from "react"
+import { cn } from "cn"
+import { Button } from "@/components/ui/button"
+
+interface PageHeaderProps {
+  title: string
+  description?: ReactNode
+  /** Actions rendered on the trailing edge of the header. */
+  actions?: ReactNode
+  /** A back affordance rendered before the title. */
+  onBack?: () => void
+  backLabel?: string
+  className?: string
+}
+
+/**
+ * The sticky masthead every page shares: title on the left, the page's
+ * primary actions on the right.
+ */
+export function PageHeader({
+  title,
+  description,
+  actions,
+  onBack,
+  backLabel = "Back",
+  className,
+}: PageHeaderProps) {
+  return (
+    <header
+      className={cn(
+        "flex shrink-0 flex-wrap items-start justify-between gap-x-4 gap-y-3 border-b border-hairline bg-canvas/90 px-4 py-4 backdrop-blur-md sm:px-6",
+        className,
+      )}
+    >
+      <div className="flex min-w-0 items-start gap-3">
+        {onBack && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={backLabel}
+            title={backLabel}
+            onClick={onBack}
+            className="mt-0.5 text-muted-foreground hover:text-foreground"
+          >
+            <svg viewBox="0 0 24 24" className="size-4" fill="none" aria-hidden="true">
+              <path
+                d="M15 5l-7 7 7 7"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </Button>
+        )}
+        <div className="min-w-0">
+          <h1 className="font-heading text-xl font-semibold tracking-tight text-foreground">
+            {title}
+          </h1>
+          {description && (
+            <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted-foreground">
+              {description}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {actions && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+      )}
+    </header>
+  )
+}
+
+/** The scrollable body of a page, below the masthead. */
+export function PageBody({
+  className,
+  children,
+}: {
+  className?: string
+  children: ReactNode
+}) {
+  return (
+    <div className={cn("min-h-0 flex-1 overflow-y-auto", className)}>
+      {children}
+    </div>
+  )
+}

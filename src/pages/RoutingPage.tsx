@@ -1,7 +1,13 @@
-import React, { useState } from "react";
-import { Check, Plus, Trash2 } from "lucide-react";
-import { Select } from "../components/Select";
-import { ToggleSwitch } from "../components/ToggleSwitch";
+import React, { useState } from "react"
+import { Check, Plus, Trash2 } from "lucide-react"
+import { PageBody, PageHeader } from "../components/PageHeader"
+import { Button } from "../components/ui/button"
+import { Card, CardContent } from "../components/ui/card"
+import { Field, FieldGroup, FieldLabel } from "../components/ui/field"
+import { Input } from "../components/ui/input"
+import { SelectField } from "@/components/SelectField"
+import { Switch } from "@/components/ui/switch"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useLumina } from "../store/useLuminaStore";
 import type {
   RegionPreset,
@@ -11,11 +17,25 @@ import type {
 } from "../types/lumina";
 
 const REGION_PRESETS: { id: RegionPreset; label: string; desc: string }[] = [
-  { id: "bypassLan", label: "Bypass LAN", desc: "Private IPs go direct" },
-  { id: "iran", label: "Iran", desc: "Direct .ir and private IPs" },
-  { id: "china", label: "China", desc: "Direct .cn and private IPs" },
-  { id: "russia", label: "Russia", desc: "Direct .ru, .su, private IPs" },
-  { id: "global", label: "Global", desc: "Proxy all traffic" },
+  { id: "bypassLan", label: "Bypass LAN", desc: "Private addresses go direct" },
+  { id: "iran", label: "Iran", desc: "Direct .ir and private addresses" },
+  { id: "china", label: "China", desc: "Direct .cn and private addresses" },
+  { id: "russia", label: "Russia", desc: "Direct .ru, .su and private addresses" },
+  { id: "global", label: "Global", desc: "Send everything through the proxy" },
+];
+
+const MATCH_TYPES: { value: RuleMatchType; label: string }[] = [
+  { value: "domainSuffix", label: "Domain suffix" },
+  { value: "domain", label: "Exact domain" },
+  { value: "domainKeyword", label: "Domain keyword" },
+  { value: "ipCidr", label: "IP CIDR" },
+  { value: "port", label: "Port" },
+];
+
+const ACTIONS: { value: RuleAction; label: string }[] = [
+  { value: "direct", label: "Direct" },
+  { value: "proxy", label: "Proxy" },
+  { value: "block", label: "Block" },
 ];
 
 export function RoutingPage() {
@@ -27,9 +47,10 @@ export function RoutingPage() {
   const [action, setAction] = useState<RuleAction>("direct");
   const [note, setNote] = useState("");
 
-  const handleRegionChange = async (preset: RegionPreset) => {
+  const handleRegionChange = async (preset: string) => {
+    if (!preset || preset === settings.regionPreset) return;
     try {
-      await saveSettings({ ...settings, regionPreset: preset });
+      await saveSettings({ ...settings, regionPreset: preset as RegionPreset });
       showToast(`Region preset set to ${preset}`, "success");
     } catch (err) {
       showToast(String(err), "error");
@@ -55,7 +76,7 @@ export function RoutingPage() {
 
   const toggleRule = async (id: string) => {
     await saveRouteRules(
-      rules.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r))
+      rules.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r)),
     );
   };
 
@@ -64,175 +85,198 @@ export function RoutingPage() {
   };
 
   return (
-    <div className="h-full flex flex-col p-4 sm:p-6 gap-6 overflow-y-auto">
-      <div>
-        <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
-          Routing
-        </h1>
-        <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-          Regional bypass presets and custom domain or IP rules
-        </p>
-      </div>
+    <div className="flex h-full flex-col">
+      <PageHeader
+        title="Routing"
+        description="Decide which traffic travels through the proxy and which goes out directly."
+      />
 
-      <section className="space-y-2.5">
-        <h2 className="text-sm font-medium text-[var(--text-secondary)]">
-          Region preset
-        </h2>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          {REGION_PRESETS.map((p) => {
-            const active = settings.regionPreset === p.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => handleRegionChange(p.id)}
-                className={`rounded-xl p-4 text-left cursor-pointer transition-colors duration-150 ${
-                  active
-                    ? "surface-raised border-[var(--border-strong)]"
-                    : "surface-card hover:border-[var(--border-strong)]"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[13px] font-medium text-[var(--text-primary)]">
-                    {p.label}
-                  </span>
-                  {active && (
-                    <Check
-                      className="w-3.5 h-3.5 text-[var(--positive)] shrink-0"
-                      strokeWidth={2}
-                      aria-hidden="true"
-                    />
-                  )}
-                </div>
-                <div className="text-xs text-[var(--text-muted)] mt-1">
-                  {p.desc}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      <section className="space-y-3">
-        <h2 className="text-sm font-medium text-[var(--text-secondary)]">
-          Custom rules
-        </h2>
-
-        <form
-          onSubmit={handleAddRule}
-          className="surface-card rounded-xl p-3 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
-        >
-          <Select<RuleMatchType>
-            ariaLabel="Match type"
-            value={matchType}
-            onChange={setMatchType}
-            className="sm:col-span-3"
-            options={[
-              { value: "domainSuffix", label: "Domain suffix" },
-              { value: "domain", label: "Exact domain" },
-              { value: "domainKeyword", label: "Domain keyword" },
-              { value: "ipCidr", label: "IP CIDR" },
-              { value: "port", label: "Port" },
-            ]}
-          />
-
-          <input
-            type="text"
-            aria-label="Rule value"
-            required
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder=".example.com or 10.0.0.0/8"
-            className="surface-input sm:col-span-4 h-10 px-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
-          />
-
-          <Select<RuleAction>
-            ariaLabel="Rule action"
-            value={action}
-            onChange={setAction}
-            className="sm:col-span-2"
-            options={[
-              { value: "direct", label: "Direct" },
-              { value: "proxy", label: "Proxy" },
-              { value: "block", label: "Block" },
-            ]}
-          />
-
-          <input
-            type="text"
-            aria-label="Rule note"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="Note (optional)"
-            className="surface-input sm:col-span-2 h-10 px-3.5 rounded-lg text-sm placeholder:text-[var(--text-muted)]"
-          />
-
-          <button
-            type="submit"
-            aria-label="Add rule"
-            className="btn-primary sm:col-span-1 h-10 flex items-center justify-center rounded-lg text-sm font-medium cursor-pointer"
-          >
-            <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
-          </button>
-        </form>
-
-        <div className="surface-card rounded-xl divide-y divide-[var(--border-hairline)]">
-          {rules.length === 0 ? (
-            <div className="p-6 text-center text-xs text-[var(--text-muted)]">
-              No custom route rules defined
+      <PageBody>
+        <div className="mx-auto flex w-full max-w-5xl flex-col gap-8 px-4 py-6 sm:px-6">
+          {/* ------------------------------------------------- presets */}
+          <section className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <h2 className="font-heading text-sm font-semibold">Region preset</h2>
+              <p className="text-[13px] text-muted-foreground">
+                A starting point for the built-in rules. Custom rules below are
+                always applied on top.
+              </p>
             </div>
-          ) : (
-            rules.map((rule) => (
-              <div
-                key={rule.id}
-                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3 px-4 py-3.5 text-sm"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <ToggleSwitch
-                    checked={rule.enabled}
-                    onChange={() => toggleRule(rule.id)}
-                    label=""
-                  />
-                  <span className=" text-[var(--text-muted)] shrink-0">
-                    {rule.matchType}
-                  </span>
-                  <span className=" text-[var(--text-primary)] truncate">
-                    {rule.value}
-                  </span>
-                  {rule.note && (
-                    <span className="text-[var(--text-muted)] truncate">
-                      ({rule.note})
-                    </span>
-                  )}
-                </div>
 
-                <div className="flex items-center gap-3 shrink-0">
-                  <span
-                    className={` text-xs font-medium ${
-                      rule.action === "direct"
-                        ? "text-[var(--positive)]"
-                        : rule.action === "block"
-                          ? "text-[var(--negative)]"
-                          : "text-[var(--text-secondary)]"
-                    }`}
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              value={settings.regionPreset}
+              onValueChange={handleRegionChange}
+              className="grid h-auto w-full grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5"
+            >
+              {REGION_PRESETS.map((preset) => {
+                const active = settings.regionPreset === preset.id;
+                return (
+                  <ToggleGroupItem
+                    key={preset.id}
+                    value={preset.id}
+                    className="h-auto w-full flex-col items-start gap-1 border-hairline px-3.5 py-3 text-left data-[state=on]:border-primary/50 data-[state=on]:bg-primary/10"
                   >
-                    {rule.action}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={`Delete rule ${rule.value}`}
-                    onClick={() => deleteRule(rule.id)}
-                    className="w-7 h-7 flex items-center justify-center rounded-md interactive-hover text-[var(--text-muted)] hover:text-[var(--negative)] cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
+                    <span className="flex w-full items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium">
+                        {preset.label}
+                      </span>
+                      {active && (
+                        <Check
+                          className="size-3.5 shrink-0 text-primary"
+                          strokeWidth={2.25}
+                          aria-hidden="true"
+                        />
+                      )}
+                    </span>
+                    <span className="text-[11px] font-normal leading-snug text-muted-foreground">
+                      {preset.desc}
+                    </span>
+                  </ToggleGroupItem>
+                );
+              })}
+            </ToggleGroup>
+          </section>
+
+          {/* --------------------------------------------------- rules */}
+          <section className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <h2 className="font-heading text-sm font-semibold">Custom rules</h2>
+              <p className="text-[13px] text-muted-foreground">
+                Rules are matched in the order they appear here.
+              </p>
+            </div>
+
+            <Card className="gap-0 py-0 shadow-none">
+              <CardContent className="flex flex-col gap-4 p-4">
+                <form
+                  onSubmit={handleAddRule}
+                  className="grid grid-cols-1 items-end gap-3 sm:grid-cols-12"
+                >
+                  <Field className="sm:col-span-3">
+                    <FieldLabel htmlFor="rule-match-type">Match</FieldLabel>
+                    <SelectField
+                      value={matchType}
+                      onValueChange={setMatchType}
+                      options={MATCH_TYPES}
+                      id="rule-match-type"
+                      className="w-full"
+                    />
+                  </Field>
+
+                  <Field className="sm:col-span-4">
+                    <FieldLabel htmlFor="rule-value">Value</FieldLabel>
+                    <Input
+                      id="rule-value"
+                      type="text"
+                      required
+                      value={value}
+                      onChange={(e) => setValue(e.target.value)}
+                      placeholder=".example.com or 10.0.0.0/8"
+                    />
+                  </Field>
+
+                  <Field className="sm:col-span-2">
+                    <FieldLabel htmlFor="rule-action">Action</FieldLabel>
+                    <SelectField
+                      value={action}
+                      onValueChange={setAction}
+                      options={ACTIONS}
+                      id="rule-action"
+                      className="w-full"
+                    />
+                  </Field>
+
+                  <Field className="sm:col-span-2">
+                    <FieldLabel htmlFor="rule-note">Note</FieldLabel>
+                    <Input
+                      id="rule-note"
+                      type="text"
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      placeholder="Optional"
+                    />
+                  </Field>
+
+                  <Field className="sm:col-span-1">
+                    <Button
+                      type="submit"
+                      aria-label="Add rule"
+                      className="w-full"
+                    >
+                      <Plus data-icon="inline-start" />
+                      Add
+                    </Button>
+                  </Field>
+                </form>
+
+                <FieldGroup className="gap-0">
+                  {rules.length === 0 ? (
+                    <p className="rounded-lg border border-dashed border-hairline px-4 py-8 text-center text-[13px] text-muted-foreground">
+                      No custom route rules yet. Add one above to send a
+                      domain, address or port somewhere specific.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline">
+                      {rules.map((rule) => (
+                        <div
+                          key={rule.id}
+                          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3"
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-3">
+                            <Switch
+                              checked={rule.enabled}
+                              onCheckedChange={() => toggleRule(rule.id)}
+                              aria-label={`Enable the rule for ${rule.value}`}
+                              className="shrink-0"
+                            />
+                            <span className="shrink-0 rounded-[5px] bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                              {rule.matchType}
+                            </span>
+                            <span className="truncate font-mono text-[13px]">
+                              {rule.value}
+                            </span>
+                            {rule.note && (
+                              <span className="truncate text-[12px] text-muted-foreground">
+                                {rule.note}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-3">
+                            <span
+                              className={`text-[12px] font-medium ${
+                                rule.action === "direct"
+                                  ? "text-success"
+                                  : rule.action === "block"
+                                    ? "text-danger"
+                                    : "text-primary"
+                              }`}
+                            >
+                              {rule.action}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`Delete the rule for ${rule.value}`}
+                              onClick={() => deleteRule(rule.id)}
+                              className="text-muted-foreground hover:text-danger"
+                            >
+                              <Trash2 aria-hidden="true" />
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </FieldGroup>
+              </CardContent>
+            </Card>
+          </section>
         </div>
-      </section>
+      </PageBody>
     </div>
   );
 }
