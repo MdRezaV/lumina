@@ -24,3 +24,14 @@ Rules for working in this codebase:
   `TunnelGauge`, `ThroughputChart`, `SelectField`, `UsageMeter`, `ProtocolBadge`.
 - The service API is unchanged. All backend calls go through `src/lib/tauri.ts`
   and the store in `src/store/useLuminaStore.tsx`.
+
+## After every round
+
+Rebuild and install the desktop app so the change is live on the machine:
+
+```bash
+bash scripts/update-lumina.sh
+```
+
+It builds the frontend, builds the release binaries, installs them over the
+running build, and restarts both the app and the background service.
