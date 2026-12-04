@@ -132,7 +132,7 @@ export function LogsPage() {
         }
       />
 
-      <PageBody>
+      <PageBody className="pb-0">
         <div className="mx-auto flex h-full w-full max-w-6xl flex-col gap-4 px-4 py-5 sm:px-6">
           <div className="flex flex-wrap items-center gap-2">
             <InputGroup className="h-9 min-w-[180px] flex-1">
@@ -166,7 +166,7 @@ export function LogsPage() {
                   className="h-8 gap-1.5 px-2.5 text-[13px] font-normal data-[state=on]:border-primary/40 data-[state=on]:bg-primary/5 data-[state=on]:font-medium data-[state=on]:text-foreground"
                 >
                   {t.label}
-                  <span className="font-mono text-[11px] tabular-nums opacity-60">
+                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                     {counts[t.id]}
                   </span>
                 </ToggleGroupItem>
@@ -189,29 +189,36 @@ export function LogsPage() {
                 </EmptyHeader>
               </Empty>
             ) : (
-              <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2 font-mono text-[12px] leading-relaxed">
+              <div
+                className="min-h-0 flex-1 overflow-y-auto px-2 py-2 font-mono text-[12px] leading-relaxed"
+                tabIndex={0}
+                role="region"
+                aria-label="Log output"
+              >
                 {visibleLogs.map((l, idx) => (
                   <div
                     key={`${l.timestamp}-${idx}`}
-                    className="flex items-start gap-3 rounded-md px-2 py-0.5 transition-colors hover:bg-muted/60"
+                    className="flex flex-col gap-0.5 rounded-md px-2 py-1 transition-colors hover:bg-muted/60 sm:flex-row sm:items-start sm:gap-3 sm:py-0.5"
                   >
-                    <span className="shrink-0 tabular-nums text-muted-foreground">
-                      {l.timestamp}
-                    </span>
-                    <span
-                      className={`w-11 shrink-0 font-medium uppercase ${LEVEL_CLASS[l.level]}`}
-                    >
-                      {l.level}
-                    </span>
-                    <span className="shrink-0 text-muted-foreground">
-                      [{l.source}]
-                    </span>
-                    {setups.length > 1 && l.setupId && (
-                      <span className="shrink-0 text-muted-foreground">
-                        {setupName(l.setupId)}
+                    <div className="flex shrink-0 items-center gap-2 sm:contents">
+                      <span className="tabular-nums text-muted-foreground">
+                        {l.timestamp}
                       </span>
-                    )}
-                    <span className="break-all text-foreground">{l.message}</span>
+                      <span
+                        className={`font-medium uppercase ${LEVEL_CLASS[l.level]}`}
+                      >
+                        {l.level}
+                      </span>
+                      <span className="text-muted-foreground">[{l.source}]</span>
+                      {setups.length > 1 && l.setupId && (
+                        <span className="text-muted-foreground">
+                          {setupName(l.setupId)}
+                        </span>
+                      )}
+                    </div>
+                    <span className="min-w-0 flex-1 break-all text-foreground">
+                      {l.message}
+                    </span>
                   </div>
                 ))}
               </div>

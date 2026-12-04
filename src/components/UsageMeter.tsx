@@ -19,7 +19,12 @@ export function UsageMeter({
 
   return (
     <div className={cn("flex flex-col gap-1.5", className)}>
-      <Progress value={pct} className="h-1.5" />
+      <Progress
+        value={pct}
+        className="h-1.5"
+        aria-label="Subscription data used"
+        aria-valuetext={`${pct.toFixed(0)} percent of ${formatBytes(total)} used`}
+      />
       <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground">
         <span>
           {formatBytes(used)} used · {pct.toFixed(0)}%

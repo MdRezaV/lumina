@@ -47,7 +47,7 @@ import {
 } from "@/components/ui/input-group"
 import { SelectField } from "@/components/SelectField"
 import { Switch } from "@/components/ui/switch";
-import { formatBytes, latencyTone } from "../lib/format";
+import { displayName, formatBytes, latencyTone } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
 import type {
   GroupAutoPolicy,
@@ -373,7 +373,7 @@ function GroupCard({
             className="min-w-0 flex-1 text-left"
           >
             <div className="flex flex-wrap items-center gap-2">
-              <span className="truncate text-[15px] font-medium">{group.name}</span>
+              <span className="truncate text-[15px] font-medium">{displayName(group.name)}</span>
               <span className="rounded-[5px] bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                 {kindLabel(group.kind)}
               </span>
@@ -430,7 +430,7 @@ function GroupCard({
                 key={profile.id}
                 className="rounded-md bg-muted px-2 py-0.5 text-[11px] text-muted-foreground"
               >
-                {profile.name}
+                {displayName(profile.name)}
               </span>
             ))}
           </div>
@@ -494,7 +494,7 @@ function SubscriptionList({
                 <span className="min-w-0">
                   <span className="flex min-w-0 items-center gap-2">
                     <span className="truncate text-[13px] font-medium">
-                      {profile.name}
+                      {displayName(profile.name)}
                     </span>
                     {isPicked && (
                       <span className="shrink-0 rounded-[5px] bg-success-soft px-1.5 py-0.5 text-[10px] font-medium text-success">

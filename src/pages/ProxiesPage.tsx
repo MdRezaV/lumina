@@ -30,7 +30,7 @@ import {
 } from "../components/ui/input-group"
 import { SelectField } from "../components/SelectField"
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group"
-import { latencyTone } from "../lib/format";
+import { displayName, latencyTone } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
 import type { ProxySortBy } from "../types/lumina";
 
@@ -223,17 +223,7 @@ export function ProxiesPage() {
     return (
       <Card
         key={node.id}
-        role="button"
-        tabIndex={0}
-        aria-pressed={isSelected}
-        onClick={() => selectProxyNode(activeProfile.id, node.id)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            selectProxyNode(activeProfile.id, node.id);
-          }
-        }}
-        className={`cursor-pointer gap-3 py-3.5 transition-colors hover:border-hairline-strong ${
+        className={`relative gap-3 py-3.5 transition-colors hover:border-hairline-strong ${
           isSelected
             ? "border-primary/50 bg-primary/5"
             : isCurrentSpeedTarget
@@ -241,9 +231,26 @@ export function ProxiesPage() {
               : ""
         }`}
       >
-        <div className="flex min-w-0 flex-col gap-1.5 px-4">
+        {/*
+          The card itself picks the server, so the whole surface is one
+          button. It is a sibling of the content, never its parent: a
+          control inside a control is announced twice and swallows the
+          clicks of the actions below it.
+        */}
+        <button
+          type="button"
+          aria-pressed={isSelected}
+          onClick={() => selectProxyNode(activeProfile.id, node.id)}
+          className="focus-ring-inset absolute inset-0 z-0 rounded-[inherit]"
+        >
+          <span className="sr-only">
+            {isSelected ? `Selected server: ${node.name}` : `Select server: ${node.name}`}
+          </span>
+        </button>
+
+        <div className="pointer-events-none relative z-10 flex min-w-0 flex-col gap-1.5 px-4">
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-sm font-medium">{node.name}</span>
+            <span className="truncate text-sm font-medium">{displayName(node.name)}</span>
             <div className="flex shrink-0 items-center gap-1.5">
               {node.countryCode && (
                 <span className="font-mono text-[11px] text-muted-foreground">
@@ -272,8 +279,8 @@ export function ProxiesPage() {
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-hairline px-4 pt-2.5">
-          <div className="flex min-w-0 items-center gap-1.5">
+        <div className="pointer-events-none relative z-10 flex items-center justify-between gap-2 border-t border-hairline px-4 pt-2.5">
+          <div className="flex min-w-0 items-center gap-2">
             <ProtocolBadge protocol={node.protocol} />
             <span className="truncate text-[11px] text-muted-foreground">
               {node.transport.network}
@@ -281,7 +288,7 @@ export function ProxiesPage() {
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               aria-label={`Measure the speed of ${node.name}`}
@@ -297,7 +304,7 @@ export function ProxiesPage() {
                   setTestingSpeedId(null);
                 }
               }}
-              className="flex h-7 items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="pointer-events-auto flex h-7 items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               <Gauge
                 className={`size-3.5 ${isSpeedTesting ? "animate-spin" : ""}`}
@@ -323,7 +330,7 @@ export function ProxiesPage() {
                   setTestingId(null);
                 }
               }}
-              className="flex h-7 items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] tabular-nums transition-colors hover:bg-muted hover:text-foreground"
+              className="pointer-events-auto flex h-7 items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] tabular-nums transition-colors hover:bg-muted hover:text-foreground"
             >
               <SignalBars latencyMs={node.latencyMs} />
               <span className={lat.colorClass}>
@@ -391,7 +398,7 @@ export function ProxiesPage() {
               />
             </InputGroup>
 
-            <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+            <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-2 sm:flex sm:items-center">
             <SelectField
               value={settings.preferredCountry ?? ALL_COUNTRIES}
               onValueChange={(cc) =>
@@ -430,7 +437,7 @@ export function ProxiesPage() {
                 { value: "speed", label: "Sort: speed" },
                 { value: "name", label: "Sort: name" },
               ]}
-              className="col-span-2 w-full sm:col-span-1 sm:w-40"
+              className="col-span-1 w-full min-[380px]:col-span-2 sm:col-span-1 sm:w-40"
               ariaLabel="Sort servers"
             />
             </div>

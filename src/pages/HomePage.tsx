@@ -34,6 +34,7 @@ import { Label } from "../components/ui/label"
 import { SelectField } from "../components/SelectField"
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group"
 import {
+  displayName,
   formatBytes,
   formatDuration,
   formatRemainingDays,
@@ -214,13 +215,15 @@ export function HomePage() {
     : [];
   const activeServerLabel = activeGroup
     ? groupMember
-      ? `${activeGroup.group.name} · ${groupMember.name}`
-      : `${activeGroup.group.name} · Auto`
+      ? `${displayName(activeGroup.group.name)} · ${displayName(groupMember.name)}`
+      : `${displayName(activeGroup.group.name)} · Auto`
     : settings.autoSelect
       ? resolvedAutoNodeName
-        ? `Auto · ${resolvedAutoNodeName}`
+        ? `Auto · ${displayName(resolvedAutoNodeName)}`
         : "Auto (best answer)"
-      : activeNode?.name;
+      : activeNode
+        ? displayName(activeNode.name)
+        : undefined;
   const activeServerTag = activeGroup
     ? "group"
     : settings.autoSelect
@@ -300,36 +303,28 @@ export function HomePage() {
               </div>
 
               {(activeGroup || settings.autoSelect || activeNode) && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("proxies")}
-                  className="mt-5 flex w-full max-w-md items-center justify-between gap-3 rounded-xl border border-hairline bg-card px-4 py-3 text-left transition-colors hover:border-hairline-strong"
-                >
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    <span className="truncate text-sm font-medium">
-                      {activeServerLabel}
+                <div className="mt-5 flex w-full max-w-md items-center justify-between gap-3 rounded-xl border border-hairline bg-card px-4 py-3 transition-colors hover:border-hairline-strong">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("proxies")}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <span className="truncate text-sm font-medium">
+                        {activeServerLabel}
+                      </span>
+                      <span className="shrink-0 rounded-[5px] bg-muted px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+                        {activeServerTag}
+                      </span>
                     </span>
-                    <span className="shrink-0 rounded-[5px] bg-muted px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
-                      {activeServerTag}
-                    </span>
-                  </span>
+                  </button>
 
                   <span className="flex shrink-0 items-center gap-3">
                     {activeNode && (
-                      <span
-                        role="button"
-                        tabIndex={0}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handlePing();
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.stopPropagation();
-                            e.preventDefault();
-                            void handlePing();
-                          }
-                        }}
+                      <button
+                        type="button"
+                        onClick={() => void handlePing()}
+                        aria-label="Measure the latency of the active server"
                         title="Measure the latency of the active server"
                         className="flex items-center gap-2 rounded-md px-1.5 py-1 font-mono text-xs tabular-nums transition-colors hover:bg-muted"
                       >
@@ -337,15 +332,22 @@ export function HomePage() {
                         <span className={latency.colorClass}>
                           {pinging ? "···" : latency.label}
                         </span>
-                      </span>
+                      </button>
                     )}
-                    <ChevronRight
-                      className="size-4 shrink-0 text-muted-foreground"
-                      strokeWidth={1.6}
-                      aria-hidden="true"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("proxies")}
+                      aria-label="Show the active server"
+                      className="flex items-center rounded-md"
+                    >
+                      <ChevronRight
+                        className="size-4 shrink-0 text-muted-foreground"
+                        strokeWidth={1.6}
+                        aria-hidden="true"
+                      />
+                    </button>
                   </span>
-                </button>
+                </div>
               )}
             </div>
 
@@ -373,7 +375,7 @@ export function HomePage() {
                         value={mode.id}
                         className="h-auto w-full items-start justify-start gap-2.5 whitespace-normal px-2.5 py-2 text-left"
                       >
-                        <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground transition-colors group-data-[state=on]/toggle:bg-primary/15 group-data-[state=on]/toggle:text-primary">
+                        <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground transition-colors group-data-[state=on]/toggle:bg-primary-soft group-data-[state=on]/toggle:text-primary-soft-foreground">
                           <mode.icon className="size-4" strokeWidth={1.8} aria-hidden="true" />
                         </span>
                         <span className="min-w-0 flex-1">
@@ -446,11 +448,11 @@ export function HomePage() {
                           <span className="block text-[13px] font-medium leading-tight">
                             {item.label}
                           </span>
-                          <span className="mt-0.5 block text-[11px] leading-snug opacity-80">
+                          <span className="mt-0.5 block text-[11px] leading-snug">
                             {item.hint}
                           </span>
                         </span>
-                        <span className="mt-0.5 shrink-0 font-mono text-[11px] uppercase opacity-80">
+                        <span className="mt-0.5 shrink-0 font-mono text-[11px] uppercase">
                           {item.mode}
                         </span>
                       </button>
@@ -598,7 +600,7 @@ export function HomePage() {
                         />
                       ) : (
                         <div className="min-w-0 flex-1 truncate text-sm font-medium">
-                          {activeGroup.group.name}
+                          {displayName(activeGroup.group.name)}
                         </div>
                       )}
 
@@ -661,7 +663,7 @@ export function HomePage() {
                             <div key={profile.id} className="flex flex-col gap-1.5">
                               <div className="flex items-center justify-between gap-2 text-[11px]">
                                 <span className="truncate text-muted-foreground">
-                                  {profile.name}
+                                  {displayName(profile.name)}
                                 </span>
                                 {formatRemainingDays(profile.subscriptionInfo?.expire) && (
                                   <span className="shrink-0 tabular-nums text-muted-foreground">

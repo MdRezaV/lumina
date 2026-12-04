@@ -2958,8 +2958,9 @@ impl LuminaRuntime {
         let pick_note = if picked {
             let how = if group.auto.test_random { " at random" } else { "" };
             format!(
-                " (picked {} of {total_candidates} servers{how})",
-                candidates.len()
+                " (picked {} of {total_candidates} {}{how})",
+                candidates.len(),
+                if total_candidates == 1 { "server" } else { "servers" },
             )
         } else {
             String::new()
@@ -3014,9 +3015,10 @@ impl LuminaRuntime {
         let members: Vec<ServerRef> = ranked.iter().map(|(r, _)| r.clone()).collect();
 
         let summary = format!(
-            "{note}tested {}{pick_note}, {} of {total_candidates} server(s) in the group",
+            "{note}tested {}{pick_note}, {} of {total_candidates} {} in the group",
             candidates.len(),
-            members.len()
+            members.len(),
+            if total_candidates == 1 { "server" } else { "servers" },
         );
 
         {

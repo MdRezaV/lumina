@@ -38,7 +38,12 @@ export function SetupPicker({
       onValueChange={onValueChange}
       options={setups.map((setup) => ({
         value: setup.id,
-        label: setup.default ? `${setup.name} (default)` : setup.name,
+        // The default setup is often called "default": repeating it would
+        // read as "Default (default)".
+        label:
+          setup.default && !/^default$/i.test(setup.name)
+            ? `${setup.name} (default)`
+            : setup.name,
       }))}
       className={className}
       id={id}

@@ -52,10 +52,11 @@ const THEME_OPTIONS: {
   card: string;
   dot: string;
 }[] = [
-  { id: "system", label: "System", bg: "#f6f4f0", card: "#ffffff", dot: "#5b4ae0" },
-  { id: "dark", label: "Graphite", bg: "#131211", card: "#1b1a18", dot: "#6a5bf0" },
-  { id: "black", label: "Black", bg: "#000000", card: "#0d0d0c", dot: "#6a5bf0" },
-  { id: "light", label: "Light", bg: "#f6f4f0", card: "#ffffff", dot: "#5b4ae0" },
+  // The swatches preview the other themes, so they carry their own colours.
+  { id: "system", label: "System", bg: "#f6f4f0", card: "#ffffff", dot: "#5b4ae0" }, // lint:ignore
+  { id: "dark", label: "Graphite", bg: "#131211", card: "#1b1a18", dot: "#6a5bf0" }, // lint:ignore
+  { id: "black", label: "Black", bg: "#000000", card: "#0d0d0c", dot: "#6a5bf0" }, // lint:ignore
+  { id: "light", label: "Light", bg: "#f6f4f0", card: "#ffffff", dot: "#5b4ae0" }, // lint:ignore
 ];
 
 const SECTIONS = [
@@ -187,25 +188,44 @@ export function SettingsPage() {
         title="Settings"
         description="Appearance, DNS, TLS tricks and the proxy core."
         actions={
-          <Button
-            type="button"
-            onClick={handleSave}
-            disabled={saving || !isDirty}
-            variant={isDirty ? "default" : "outline"}
-          >
-            {saving ? (
-              <Loader2 className="animate-spin" data-icon="inline-start" />
-            ) : (
-              <Save data-icon="inline-start" />
-            )}
-            {isDirty ? "Save changes" : "All saved"}
-          </Button>
+          isDirty ? (
+            <Button type="button" onClick={handleSave} disabled={saving}>
+              {saving ? (
+                <Loader2 className="animate-spin" data-icon="inline-start" />
+              ) : (
+                <Save data-icon="inline-start" />
+              )}
+              Save changes
+            </Button>
+          ) : (
+            // A status, not a disabled control: a greyed-out button reads
+            // as broken and its label fails the contrast minimum.
+            <span className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
+              <Check className="size-3.5" strokeWidth={2.25} aria-hidden="true" />
+              All saved
+            </span>
+          )
         }
       />
 
       <PageBody>
         <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[180px_minmax(0,1fr)]">
           {/* ------------------------------------------------ index */}
+          <nav
+            className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 lg:hidden"
+            aria-label="Settings sections"
+          >
+            {SECTIONS.map((section) => (
+              <a
+                key={section.id}
+                href={`#${section.id}`}
+                className="inline-flex min-h-8 shrink-0 items-center rounded-full border border-hairline px-3 text-[13px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                {section.label}
+              </a>
+            ))}
+          </nav>
+
           <nav className="hidden lg:block" aria-label="Settings sections">
             <ul className="sticky top-2 flex flex-col gap-0.5">
               {SECTIONS.map((section) => (
@@ -455,7 +475,7 @@ export function SettingsPage() {
                     <FieldLabel htmlFor="connection-test-url">
                       Connection test address
                     </FieldLabel>
-                    <div className="flex flex-wrap gap-1">
+                    <div className="flex flex-wrap gap-2">
                       {[
                         {
                           label: "gstatic",
@@ -474,7 +494,7 @@ export function SettingsPage() {
                           key={preset.label}
                           type="button"
                           onClick={() => update("connectionTestUrl", preset.url)}
-                          className="rounded-md border border-hairline px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-hairline-strong hover:text-foreground"
+                          className="min-h-6 rounded-md border border-hairline px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:border-hairline-strong hover:text-foreground"
                         >
                           {preset.label}
                         </button>
@@ -683,7 +703,7 @@ export function SettingsPage() {
                     <FieldLabel htmlFor="sub-user-agent">
                       Subscription User-Agent
                     </FieldLabel>
-                    <div className="flex flex-wrap gap-1">
+                    <div className="flex flex-wrap gap-2">
                       {[
                         { label: "Lumina", ua: "Lumina/0.1.0" },
                         { label: "Hiddify", ua: "HiddifyNext/2.0.5" },
@@ -695,7 +715,7 @@ export function SettingsPage() {
                           onClick={() =>
                             update("subscriptionUserAgent", preset.ua)
                           }
-                          className="rounded-md border border-hairline px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-hairline-strong hover:text-foreground"
+                          className="min-h-6 rounded-md border border-hairline px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:border-hairline-strong hover:text-foreground"
                         >
                           {preset.label}
                         </button>

@@ -1,6 +1,6 @@
 # Lumina — UI/UX Audit
 
-- Date: 2026-12-04
+- Date: 2026-12-04 (audit), 2026-12-05 (fix round — see §7)
 - Target: Lumina desktop app (React 19 + Tailwind v4 + shadcn/ui, Radix base) at `/mnt/127/Projects/lumina`
 - Live app under audit: `http://[::1]:1420` (Vite dev server) proxying `/api` to the running `luminad` service on `127.0.0.1:17420`
 - Auditor: ui-ux-audit profile (objective gates first, then visual inspection)
@@ -69,7 +69,7 @@ Severity scale: **P0** blocker / accessibility violation, **P1** serious usabili
 
 - `verify_states.mjs` failures on every page are a **tool limitation**, not an app defect: the tokens resolve to `oklab(...)`, which the gate cannot convert, so it prints 1.00:1 for 56–254 elements per page.
 - `verify_keyboard.mjs` "dead key" failures on proxies/profiles are **snapshot artifacts**: the captured DOM has no React handlers. The live probe shows Enter on a proxy card toggling `aria-pressed` from `false` to `true`.
-- `verify_overflow.mjs` on Routing is a **true positive**, independently reproduced live at 414 px (see A-06).
+- `verify_overflow.mjs` on Routing was a **true positive** at audit time, independently reproduced live at 414 px (see A-06). The fix round re-measured it: the bottom nav is a flex sibling of the scroll container, and the control is clipped by the container rather than covered by the nav (see §7, A-06).
 
 ---
 
@@ -110,7 +110,7 @@ Pluralisation, "Default (default)", nav naming, and lint baselining.
 
 - Gate receipts: `.ds-receipts/local.jsonl` (one JSON line per gate run: gate, args, exit code, measured values, SHA-256 of the target file).
 - Rendered DOM snapshots used as gate inputs: `.audit/pages/*.html` (git-ignored; regenerate with the capture script).
-- Screenshots referenced by this report: `docs/audit-shots/` — `m320-logs.png`, `m390-logs.png` (log row collapse), `m414-routing-rules-under-nav.png` (form under the bottom nav), `drawer-still-open.png` (mobile drawer not closing), plus `proxies-dark.png`, `profiles-dark.png`, `home-dark.png`, `logs-dark.png`, `settings-light.png`, `setups-dark.png` for the contrast and nesting findings.
+- Screenshots referenced by this report: `docs/audit-shots/` — `m320-logs.png`, `m390-logs.png` (log row collapse), `m414-routing-rules-under-nav.png` (form under the bottom nav), `drawer-still-open.png` (mobile drawer not closing), plus `proxies-dark.png`, `profiles-dark.png`, `home-dark.png`, `logs-dark.png`, `settings-light.png`, `setups-dark.png` for the contrast and nesting findings. The post-fix equivalents are the `after-*.png` files listed in §7.
 - Live probe scripts (Playwright): `/tmp/opencode/*.mjs` in the audit session — `contrast2.mjs` (canvas-resolved contrast), `drawer2.mjs`, `focusrestore2.mjs`, `logswidth.mjs`, `routing414.mjs`, `speed320.mjs`, `targets.mjs`, `pixels3.mjs`.
 
 ---
@@ -122,3 +122,64 @@ Pluralisation, "Default (default)", nav naming, and lint baselining.
 No P0 blocker remains unresolved in the sense of an unreproducible crash or a total loss of function, but five genuine WCAG A/AA violations (A-01 … A-05) are open and two of them (A-01 nested interactive controls, A-04 the mobile drawer that never closes) block real user journeys on a shipped path. Both are small, well-localised fixes. Fix Block 1 before the next release; Blocks 2 and 3 should follow in the same cycle.
 
 The objective gates, the live interaction probes, and the visual review agree on the substance of these findings; the only disagreements came from `verify_states` and `verify_keyboard`, both of which are documented above as tool artifacts with the live-verified counter-evidence.
+
+---
+
+## 7. Fix Round (2026-12-05)
+
+All eighteen findings were implemented in source and re-verified against the same gate set plus live probes. Status per finding:
+
+| ID | Status | What changed | Verification |
+| --- | --- | --- | --- |
+| A-01 | Fixed | The proxy and profile cards are plain containers again; the card owns a sibling overlay `<button aria-pressed>` (`absolute inset-0`, `focus-ring-inset`) instead of a `role="button"` wrapper, so no control is nested in another. The Home chain chip was split into a label button, a ping button and a chevron button. | `axe_audit.mjs` 0 violations on all 21 snapshots (was `nested-interactive` on 6). Live: clicking the card flips `aria-pressed` false → true, Enter does the same, clicking "Ping" or "Speed test" leaves `aria-pressed` unchanged (the bubble-to-parent bug is gone). |
+| A-02 | Fixed | The log list container is a focusable `role="region"` with `aria-label="Log output"`. | `axe_audit.mjs` 0 violations on `logs-dark` / `logs-light` (was `scrollable-region-focusable`). Live: region reports `tabindex="0"`. |
+| A-03 | Fixed | `Progress` in `UsageMeter` carries an accessible name. | `axe_audit.mjs` 0 violations on `home-*` / `profiles-*` (was `aria-progressbar-name`). |
+| A-04 | Fixed | `AppShell` closes the mobile sheet on navigation (`setOpenMobile(false)`). | Live probe after tapping "Proxies" in the drawer: overlay present `false`, heading "Proxies". Shot: `docs/audit-shots/after-drawer-closes.png`. |
+| A-05 | Fixed | Light `--muted-foreground` lifted from `#6c6a67` to `#5f5d5a`; the sidebar group labels use it without the extra opacity. | Canvas contrast probe: "OK: all text meets WCAG AA" on every snapshot. |
+| A-06 | Reclassified + mitigated | Live geometry shows the bottom nav is a flex sibling (nav top = scroll container bottom), so content is clipped by the container, not covered by the nav — the original measurement was taken mid-scroll. The container still gained `pb-[calc(3.75rem+env(safe-area-inset-bottom))] md:pb-0` so the last control always clears the nav. | Live at 320 / 390 / 414 px, scrolled to the end, on Home, Proxies, Routing and Profiles: **no interactive control intersects the nav band** (hit test returns the control itself, not the nav). Shot: `docs/audit-shots/after-m414-routing.png`. |
+| A-07 | Fixed | The log row stacks below `sm`: metadata wrapper `flex … sm:contents`, message `min-w-0 flex-1 break-all`. | Measured message width 254 px at 320, 324 px at 390, 348 px at 414 (was 14 / 81 / 105 px). Shot: `docs/audit-shots/after-m320-logs.png`. |
+| A-08 | Fixed | One focus treatment for the whole app: a solid 2 px outline in the ring colour, declared unlayered at the end of `src/index.css` (`outline: 2px solid var(--ring)`), with `.focus-ring-inset` for card-clipped rings. The 50 %-alpha `outline-ring/50` on `*` and the `ring-3 ring-ring` utilities in `src/components/ui/*` were removed. | Ring pixels measured from a Tab-focused card button: `rgb(139,124,255)` on the card surface `rgb(27,26,24)` = **5.32:1** (was 2.54:1). Light theme ring `#5b4ae0` on white = 6.0:1. Computed style: `outline-style: solid`, `outline-width: 2px`, `outline-offset: 2px`. Shot: `docs/audit-shots/after-focus-ring.png`. |
+| A-09 | Fixed | New `src/hooks/useFocusRestore.ts` captures the opener in a layout effect and restores it on the next frame; the dialogs stay mounted so Radix does not drop the focus to the body. | Live: active element after Escape = `BUTTON "Add profile"`; after the Close button = `BUTTON "Add profile"` (was `BODY`). |
+| A-10 | Fixed | Token sweep: light `--muted-foreground` `#6c6a67` → `#5f5d5a`, `--destructive` `#cf3b41` → `#b32d33`, `--status-success` `#14804a` → `#116a3d`, `--status-warning` `#a9600a` → `#8f4f07`, `--status-idle` `#8c877e` → `#6f6a61`; new `--primary-soft` / `--primary-soft-foreground` for the "default" badge; the "All saved" line is now a status line, not a disabled button; `opacity-80` / `opacity-60` / `text-muted-foreground/80` removed from small text. | Canvas contrast probe on all 18 page snapshots (dark and light): "OK: all text meets WCAG AA". |
+| A-11 | Fixed | Settings gained a horizontally scrollable chip bar built from the existing `SECTIONS` list (`lg:hidden`). | Shot: `docs/audit-shots/after-settings-mobile.png`; `verify_keyboard.mjs` OK on `settings-mobile` (70 controls reachable). |
+| A-12 | Fixed | Preset chips `min-h-6 px-2.5 py-1`; the switch root is `data-[size=default]:h-6 w-9`, `data-[size=sm]:h-6 w-8`. | `verify_target_size.mjs` OK on all 21 snapshots (was exit 1 on `settings-dark`). |
+| A-13 | Fixed | `crates/lumina-core/src/runtime.rs` emits a real singular/plural. | `cargo check -p luminad` passes. |
+| A-14 | Fixed | The setup picker omits the parenthetical when it repeats the name. | `SetupPicker.tsx` — "Default" no longer renders as "Default (default)". |
+| A-15 | Fixed | The bottom nav gaps are 8 px (`gap-2`) instead of 4 px. | Measured gaps 8 / 8 / 8 / 8 at 320, 360, 390 and 414 px; no label is clipped (each label's `scrollWidth` equals its `clientWidth`). |
+| A-16 | Fixed | The sidebar item, the page heading and the drawer entry all say "Connection chain". | Nav label and page heading match; the capture script was updated for the new name. |
+| A-17 | Fixed | New `displayName()` helper in `src/lib/format.ts` strips regional-indicator flags, mathematical alphanumerics, variation selectors and zero-width / bidi marks from the visible name; the raw name is kept for the accessible label. | Live names render as `¹ | ⚡` instead of `¹ | 𝐒𝐏𝐄𝐔𝐃 𝐓𝐔𝐍 𝟏`; the overlay button's `aria-label` still carries the raw name. |
+| A-18 | Fixed | New repo lint `scripts/lint-design.mjs` (hard-coded colours outside `src/index.css` and `src/components/ui`, emoji) wired as `pnpm run lint:design`. | `pnpm run lint:design` → "no findings". |
+
+### Gate results after the fix round
+
+Re-captured snapshots (`.audit/pages/*.html`, 21 files: 9 pages × dark/light, plus home / settings / proxies at mobile width) and re-run gates:
+
+| Gate | Result |
+| --- | --- |
+| `axe_audit.mjs` | **OK: 0 violations on all 21 snapshots.** |
+| `verify_target_size.mjs` | OK on all 21 snapshots (e.g. `settings-dark`: "156 targets, all >= 24x24 or exception-covered"). |
+| `verify_keyboard.mjs` | OK on all 21 snapshots (e.g. `proxies-dark`: 66 controls + 1 composite widget, all reachable, Enter/Space and arrow keys answer). |
+| `verify_responsive.mjs` | OK on all 21 snapshots — no horizontal overflow at 280/320/382/385/414/594/669/951 px. |
+| `verify_mobile_first.mjs` | OK on all 21 snapshots. |
+| `verify_reduced_motion.mjs` | OK on all 21 snapshots. |
+| `verify_rtl.mjs` | OK on all 21 snapshots. |
+| `verify_screen_economy.mjs` | OK on all 21 snapshots. |
+| `verify_spacing.mjs` | Improved; three residual signals, all structural (see below). |
+| `verify_overflow.mjs` | Improved; residual signals are the card overlay pattern and the scroll-container clip (see below). |
+| `lint:design` (new) | "no findings". |
+
+### Residual gate signals, with the reason each is not an app defect
+
+1. **`verify_spacing.mjs` — "side by side 0.0 px: the sidebar rail / main".** The desktop rail is a full-height surface that meets the content area at a hairline divider; the gap between two adjacent full-bleed panels is 0 by design. Adding an 8 px gutter would put a stripe of canvas between the rail and the content.
+2. **`verify_spacing.mjs` — "stacked 1–7 px: the scroll container / the mobile nav".** Same divider, measured on the content area that ends where the nav's 1 px top border starts. The mobile nav items themselves are now 8 px apart.
+3. **`verify_spacing.mjs` — "stacked 6.4 px: the setup title / the Start button".** The Start button is vertically centred next to a two-line label; the two blocks are not adjacent controls.
+4. **`verify_overflow.mjs` — "the card overlay button overlaps the Ping / Speed test button by 100 %".** This is the stretched-overlay pattern the audit itself prescribes for A-01: the overlay is the card's own activation button and the actions sit above it. The gate exempts a layered affordance only when the *smaller* control is positioned, so it does not recognise this case. Live hit test at the centre of every action button returns the button (or its own icon), never the overlay; the click reaches the action.
+5. **`verify_overflow.mjs` — "the TUN button / the rule input overlaps the bottom-nav buttons".** The gate compares raw layout rects and ignores clipping by an ancestor scroll container, so a control that is scrolled out of the container still "overlaps" the nav band. Live at the end of the scroll, no control intersects the nav band at 320 / 390 / 414 px.
+6. **`verify_overflow.mjs` — "[A clipped] 'Keep all servers', 10 px cut off"** was a **true positive** and is fixed: the filter row is now one column below 380 px (`grid-cols-1 min-[380px]:grid-cols-2`), so the select value is never cut. No clipped-text signal remains on any snapshot.
+
+### Artifacts of the fix round
+
+- `docs/audit-shots/after-*.png` — post-fix evidence: `after-m320-logs.png` (stacked log row), `after-m414-routing.png` (form clear of the nav), `after-drawer-open.png` / `after-drawer-closes.png` (A-04), `after-settings-mobile.png` (A-11 chip bar), `after-focus-ring.png` (A-08 solid ring), `after-home-dark.png`, `after-proxies-dark.png`, `after-profiles-dark.png`, `after-logs-dark.png`, `after-setups-dark.png`.
+- The pre-fix shots (`m320-logs.png`, `m390-logs.png`, `m414-routing-rules-under-nav.png`, `drawer-still-open.png`, …) are kept as the evidence for the original findings.
+- Live probe scripts: `/tmp/opencode/contrast2.mjs`, `verify4.mjs` (focus-ring pixels), `focusrestore2.mjs`, `drawer2.mjs`, `liveoverlap2.mjs` (nav-band hit test), `navgap.mjs`, `logswidth.mjs`, `hittest.mjs`.
+

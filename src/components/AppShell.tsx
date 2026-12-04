@@ -58,7 +58,7 @@ const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
     label: "Library",
     items: [
       { id: "profiles", label: "Profiles", icon: FolderSync },
-      { id: "chain", label: "Chain", icon: GitBranch },
+      { id: "chain", label: "Connection chain", icon: GitBranch },
     ],
   },
   {
@@ -86,12 +86,13 @@ function modeLabel(mode: string): string {
 
 function NavItems({ onNavigate }: { onNavigate?: () => void }) {
   const { activeTab, setActiveTab } = useLumina();
+  const { isMobile, setOpenMobile } = useSidebar();
 
   return (
     <>
       {NAV_GROUPS.map((group) => (
         <SidebarGroup key={group.label} className="py-0">
-          <SidebarGroupLabel className="px-2.5 pb-1 text-[11px] font-medium tracking-normal text-muted-foreground/80">
+          <SidebarGroupLabel className="px-2.5 pb-1 text-[11px] font-medium tracking-normal text-muted-foreground">
             {group.label}
           </SidebarGroupLabel>
           <SidebarGroupContent>
@@ -105,6 +106,9 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
                       isActive={active}
                       onClick={() => {
                         setActiveTab(item.id);
+                        // On a phone the sidebar is a sheet: navigating has to
+                        // dismiss it, or the scrim keeps swallowing taps.
+                        if (isMobile) setOpenMobile(false);
                         onNavigate?.();
                       }}
                       className={cn(
@@ -250,7 +254,7 @@ function MobileBottomBar() {
 
   return (
     <nav
-      className="flex shrink-0 items-stretch border-t border-hairline bg-canvas pb-[env(safe-area-inset-bottom)] md:hidden"
+      className="flex shrink-0 items-stretch gap-2 border-t border-hairline bg-canvas px-1 pb-[env(safe-area-inset-bottom)] md:hidden"
       aria-label="Primary navigation"
     >
       {BOTTOM_NAV.map((item) => {

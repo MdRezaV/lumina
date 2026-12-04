@@ -29,6 +29,22 @@ export function formatRemainingDays(expireUnix?: number | null): string | null {
   return `${days}d left`;
 }
 
+/**
+ * Subscription names arrive decorated: flag emoji, mathematical bold
+ * characters, variation selectors and zero-width marks. The visible name
+ * drops the decoration so a list of servers reads as text; the raw value
+ * stays the accessible name and is what gets copied.
+ */
+export function displayName(name: string): string {
+  return name
+    .replace(/[\u{1F1E6}-\u{1F1FF}]{2}/gu, "")
+    .replace(/[\u{1D400}-\u{1D7FF}]/gu, "")
+    .replace(/[\u{FE0E}\u{FE0F}]/gu, "")
+    .replace(/[\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}]/gu, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
 export function latencyTone(ms?: number | null): {
   label: string;
   colorClass: string;

@@ -40,7 +40,7 @@ import {
 } from "../components/ui/empty"
 import { Field, FieldGroup, FieldLabel } from "../components/ui/field"
 import { Input } from "../components/ui/input"
-import { formatBytes, formatRemainingDays } from "../lib/format";
+import { displayName, formatBytes, formatRemainingDays } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
 import type { Profile } from "../types/lumina";
 
@@ -166,21 +166,29 @@ export function ProfilesPage() {
                 return (
                   <Card
                     key={profile.id}
-                    role="button"
-                    tabIndex={0}
-                    aria-pressed={active}
-                    onClick={() => setActiveProfile(profile.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setActiveProfile(profile.id);
-                      }
-                    }}
-                    className={`cursor-pointer gap-3 py-3.5 transition-colors hover:border-hairline-strong ${
+                    className={`relative gap-3 py-3.5 transition-colors hover:border-hairline-strong ${
                       active ? "border-primary/50 bg-primary/5" : ""
                     }`}
                   >
-                    <CardContent className="flex flex-col gap-3 px-4">
+                    {/*
+                      One button picks the profile. It sits beside the card
+                      content instead of wrapping it, so the update, edit and
+                      delete actions stay independent controls.
+                    */}
+                    <button
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setActiveProfile(profile.id)}
+                      className="focus-ring-inset absolute inset-0 z-0 rounded-[inherit]"
+                    >
+                      <span className="sr-only">
+                        {active
+                          ? `Active profile: ${profile.name}`
+                          : `Make ${profile.name} the active profile`}
+                      </span>
+                    </button>
+
+                    <CardContent className="pointer-events-none relative z-10 flex flex-col gap-3 px-4">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex min-w-0 flex-col gap-1">
                           <div className="flex items-center gap-2">
@@ -192,7 +200,7 @@ export function ProfilesPage() {
                               />
                             )}
                             <span className="truncate text-sm font-medium">
-                              {profile.name}
+                              {displayName(profile.name)}
                             </span>
                           </div>
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
@@ -218,7 +226,7 @@ export function ProfilesPage() {
                           )}
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-0.5">
+                        <div className="flex shrink-0 items-center gap-2">
                           {profile.url && (
                             <Button
                               type="button"
@@ -231,7 +239,7 @@ export function ProfilesPage() {
                                 handleUpdate(profile.id);
                               }}
                               disabled={updatingId === profile.id}
-                              className="text-muted-foreground hover:text-foreground"
+                              className="pointer-events-auto text-muted-foreground hover:text-foreground"
                             >
                               <RefreshCw
                                 className={
@@ -251,7 +259,7 @@ export function ProfilesPage() {
                               e.stopPropagation();
                               openEdit(profile);
                             }}
-                            className="text-muted-foreground hover:text-foreground"
+                            className="pointer-events-auto text-muted-foreground hover:text-foreground"
                           >
                             <Pencil aria-hidden="true" />
                           </Button>
@@ -265,7 +273,7 @@ export function ProfilesPage() {
                               e.stopPropagation();
                               setPendingDelete(profile);
                             }}
-                            className="text-muted-foreground hover:text-danger"
+                            className="pointer-events-auto text-muted-foreground hover:text-danger"
                           >
                             <Trash2 aria-hidden="true" />
                           </Button>

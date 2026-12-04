@@ -25,13 +25,15 @@ html.light {
   --popover-foreground: #1a1918;
   --primary: #5b4ae0;
   --primary-foreground: #ffffff;
+  --primary-soft: rgba(91, 74, 224, 0.12);
+  --primary-soft-foreground: #4c3ec4;
   --secondary: #e9e9e7;
   --secondary-foreground: #1a1918;
   --muted: #eeeef0;
-  --muted-foreground: #6c6a67;
+  --muted-foreground: #5f5d5a;
   --accent: #e6e6e4;
   --accent-foreground: #1a1918;
-  --destructive: #cf3b41;
+  --destructive: #b32d33;
   --destructive-foreground: #ffffff;
   --border: rgba(24, 23, 21, 0.11);
   --input: rgba(24, 23, 21, 0.16);
@@ -64,13 +66,13 @@ html.light {
   --app-field: rgba(24, 23, 21, 0.035);
 
   /* Status */
-  --status-success: #14804a;
-  --status-success-soft: rgba(20, 128, 74, 0.1);
-  --status-warning: #a9600a;
-  --status-warning-soft: rgba(169, 96, 10, 0.1);
-  --status-danger: #cf3b41;
-  --status-danger-soft: rgba(207, 59, 65, 0.1);
-  --status-idle: #8c877e;
+  --status-success: #116a3d;
+  --status-success-soft: rgba(17, 106, 61, 0.1);
+  --status-warning: #8f4f07;
+  --status-warning-soft: rgba(143, 79, 7, 0.1);
+  --status-danger: #b32d33;
+  --status-danger-soft: rgba(179, 45, 51, 0.1);
+  --status-idle: #6f6a61;
 
   --radius: 0.625rem;
 }
@@ -86,6 +88,8 @@ html.dark {
   --popover-foreground: #efede8;
   --primary: #6a5bf0;
   --primary-foreground: #ffffff;
+  --primary-soft: rgba(106, 91, 240, 0.16);
+  --primary-soft-foreground: #a99df7;
   --secondary: #262421;
   --secondary-foreground: #efede8;
   --muted: #221f1d;
@@ -96,7 +100,7 @@ html.dark {
   --destructive-foreground: #ffffff;
   --border: rgba(239, 237, 232, 0.09);
   --input: rgba(239, 237, 232, 0.13);
-  --ring: #6a5bf0;
+  --ring: #8b7cff;
 
   --chart-1: #6a5bf0;
   --chart-2: #3fcf8e;
@@ -143,6 +147,8 @@ html.black {
   --popover-foreground: #f2f0eb;
   --primary: #6a5bf0;
   --primary-foreground: #ffffff;
+  --primary-soft: rgba(106, 91, 240, 0.18);
+  --primary-soft-foreground: #a99df7;
   --secondary: #1e1d1b;
   --secondary-foreground: #f2f0eb;
   --muted: #171615;
@@ -153,7 +159,7 @@ html.black {
   --destructive-foreground: #ffffff;
   --border: rgba(242, 240, 235, 0.1);
   --input: rgba(242, 240, 235, 0.14);
-  --ring: #6a5bf0;
+  --ring: #8b7cff;
 
   --chart-1: #6a5bf0;
   --chart-2: #3fcf8e;
@@ -222,6 +228,8 @@ html.black {
   --color-secondary: var(--secondary);
   --color-primary-foreground: var(--primary-foreground);
   --color-primary: var(--primary);
+  --color-primary-soft: var(--primary-soft);
+  --color-primary-soft-foreground: var(--primary-soft-foreground);
   --color-popover-foreground: var(--popover-foreground);
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
@@ -255,7 +263,9 @@ html.black {
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border;
+    /* Solid, so the focus ring clears 3:1 on every surface. */
+    outline-color: var(--ring);
   }
 
   html {
@@ -278,13 +288,13 @@ html.black {
     user-select: text;
   }
 
-  /* One soft focus glow rather than a hard border sitting next to a halo. */
+  /* The focus ring is a solid outline (see the focus block at the end of
+     this file); the border just follows it. */
   [data-slot="input"]:focus-visible,
   [data-slot="textarea"]:focus-visible,
   [data-slot="select-trigger"]:focus-visible,
   [data-slot="input-group"]:has([data-slot="input-group-control"]:focus-visible) {
-    --tw-ring-color: color-mix(in oklch, var(--color-ring) 25%, transparent);
-    border-color: color-mix(in oklch, var(--color-ring) 70%, transparent);
+    border-color: var(--ring);
   }
 
   code,
@@ -391,4 +401,24 @@ html.black {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ==========================================================================
+   Focus
+
+   One ring for the whole app: a solid outline in the ring colour. A soft
+   glow measured below 3:1 against the canvas, so it cannot be used here.
+   These rules sit outside the cascade layers on purpose: the `outline-none`
+   utility on the controls is in the utilities layer and would otherwise
+   win over anything in the base layer.
+   ========================================================================== */
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Inside a card the outline would be clipped by the card's overflow. */
+.focus-ring-inset:focus-visible {
+  outline-offset: -3px;
 }

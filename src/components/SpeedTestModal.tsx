@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useFocusRestore } from "@/hooks/useFocusRestore";
 import type { SpeedTestDirection } from "../types/lumina";
 
 interface SpeedTestModalProps {
@@ -43,6 +44,7 @@ export function SpeedTestModal({
     useState<SpeedTestDirection>(initialDirection);
   const [sizeMb, setSizeMb] = useState<number>(initialSizeMb);
   const [limit, setLimit] = useState<number>(initialLimit);
+  const restoreFocus = useFocusRestore(open);
 
   useEffect(() => {
     if (!open) return;
@@ -51,7 +53,8 @@ export function SpeedTestModal({
     setLimit(initialLimit);
   }, [open, initialDirection, initialSizeMb, initialLimit]);
 
-  if (!open) return null;
+  // The dialog stays mounted while it is closed so that Radix can restore
+  // the focus to the button that opened it.
 
   const effectiveLimit =
     limit <= 0 || limit >= totalAvailable ? 0 : limit;
@@ -61,7 +64,15 @@ export function SpeedTestModal({
   const isHeavy = totalMb >= 500;
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          restoreFocus();
+          onClose();
+        }
+      }}
+    >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">

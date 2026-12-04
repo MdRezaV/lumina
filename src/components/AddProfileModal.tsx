@@ -20,6 +20,7 @@ import { Input } from "../components/ui/input"
 import { Textarea } from "../components/ui/textarea"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs"
 import { useLumina } from "../store/useLuminaStore";
+import { useFocusRestore } from "../hooks/useFocusRestore";
 
 type ImportTab = "url" | "paste" | "file";
 
@@ -36,6 +37,7 @@ export function AddProfileModal() {
   const [content, setContent] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const restoreFocus = useFocusRestore(addModalOpen);
 
   const close = useCallback(() => {
     if (submitting) return;
@@ -44,7 +46,8 @@ export function AddProfileModal() {
     setUrl("");
     setContent("");
     setError(null);
-  }, [submitting, setAddModalOpen]);
+    restoreFocus();
+  }, [submitting, setAddModalOpen, restoreFocus]);
 
   useEffect(() => {
     if (!addModalOpen) return;
@@ -55,7 +58,8 @@ export function AddProfileModal() {
     return () => window.removeEventListener("keydown", onKey);
   }, [addModalOpen, close]);
 
-  if (!addModalOpen) return null;
+  // The dialog stays mounted while it is closed: unmounting the whole tree
+  // is what stopped Radix from putting the focus back on the trigger.
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,6 +75,7 @@ export function AddProfileModal() {
       setName("");
       setUrl("");
       setContent("");
+      restoreFocus();
     } catch (err) {
       setError(String(err));
     } finally {

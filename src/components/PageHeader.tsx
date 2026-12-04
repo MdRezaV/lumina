@@ -82,7 +82,15 @@ export function PageBody({
   children: ReactNode
 }) {
   return (
-    <div className={cn("min-h-0 flex-1 overflow-y-auto", className)}>
+    <div
+      className={cn(
+        "min-h-0 flex-1 overflow-y-auto",
+        // Room for the mobile bottom bar so the last row of a page is never
+        // flush against it.
+        "pb-[calc(3.75rem+env(safe-area-inset-bottom))] md:pb-0",
+        className,
+      )}
+    >
       {children}
     </div>
   )
