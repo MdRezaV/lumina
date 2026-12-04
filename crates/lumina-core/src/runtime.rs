@@ -55,18 +55,39 @@ pub struct LuminaRuntime {
     pub group_running: Arc<Mutex<HashSet<String>>>,
 }
 
+/// Fill in the missing country codes and give every server its own id.
+///
+/// A subscription can list the same endpoint twice under different names. A
+/// refresh used to hand both entries the id of the first one, which left the
+/// core configuration and the UI pointing at two servers with one id. Every
+/// node gets a unique id here; the caller saves the profiles when this
+/// reports a repair.
+fn repair_profiles(profiles: &mut [Profile]) -> bool {
+    let mut repaired = false;
+    for p in profiles.iter_mut() {
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        for n in p.nodes.iter_mut() {
+            if n.country_code.is_none() {
+                n.country_code = detect_country_code(&n.name);
+            }
+            if !seen_ids.insert(n.id.clone()) {
+                n.id = Uuid::new_v4().to_string();
+                repaired = true;
+            }
+        }
+    }
+    repaired
+}
+
 impl LuminaRuntime {
     pub fn init(data_dir: PathBuf) -> Result<Self, String> {
         let storage = Arc::new(Storage::new(data_dir.clone())?);
         let auth = Arc::new(AuthManager::new(data_dir)?);
 
         let mut profiles = storage.load_profiles();
-        for p in &mut profiles {
-            for n in &mut p.nodes {
-                if n.country_code.is_none() {
-                    n.country_code = detect_country_code(&n.name);
-                }
-            }
+        let repaired_ids = repair_profiles(&mut profiles);
+        if repaired_ids {
+            let _ = storage.save_profiles(&profiles);
         }
         let mut persisted_state = storage.load_state();
         if persisted_state.active_profile_id.is_none() {
@@ -518,15 +539,18 @@ impl LuminaRuntime {
 
         // The servers that were already there keep their id and their
         // measurements: the running core knows them by that id, so a refresh
-        // does not change its configuration.
+        // does not change its configuration. An old node is only ever handed
+        // out once: a subscription can list the same endpoint twice under
+        // different names, and those entries must not share an id.
         let previous_nodes = profile.nodes.clone();
         let mut nodes = nodes;
+        let mut claimed_old_ids: HashSet<String> = HashSet::new();
         for node in nodes.iter_mut() {
             let fingerprint = node_fingerprint(node);
-            if let Some(old) = previous_nodes
-                .iter()
-                .find(|old| node_fingerprint(old) == fingerprint)
-            {
+            if let Some(old) = previous_nodes.iter().find(|old| {
+                node_fingerprint(old) == fingerprint && !claimed_old_ids.contains(&old.id)
+            }) {
+                claimed_old_ids.insert(old.id.clone());
                 node.id = old.id.clone();
                 node.latency_ms = old.latency_ms;
                 node.speed_mbps = old.speed_mbps;
@@ -2825,4 +2849,73 @@ async fn spawn_ephemeral_core(
         return Err(format!("Speedtest core exited immediately ({status})"));
     }
     Ok((child, config_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{ProxyNode, ProxyProtocol, TlsSettings, TransportSettings};
+
+    fn node(id: &str, name: &str) -> ProxyNode {
+        ProxyNode {
+            id: id.to_string(),
+            name: name.to_string(),
+            protocol: ProxyProtocol::Vless,
+            server: "example.com".into(),
+            port: 443,
+            uuid_or_password: "uuid-1".into(),
+            method: None,
+            flow: None,
+            obfs: None,
+            obfs_password: None,
+            congestion_control: None,
+            transport: TransportSettings::default(),
+            tls: TlsSettings::default(),
+            raw_uri: String::new(),
+            latency_ms: None,
+            speed_mbps: None,
+            upload_mbps: None,
+            last_error: None,
+            country_code: None,
+        }
+    }
+
+    fn profile(nodes: Vec<ProxyNode>) -> Profile {
+        Profile {
+            id: "p1".into(),
+            name: "Test".into(),
+            url: None,
+            nodes,
+            active_node_id: None,
+            subscription_info: None,
+            last_updated: String::new(),
+            auto_update_hours: 0,
+        }
+    }
+
+    #[test]
+    fn gives_every_node_its_own_id() {
+        let mut profiles = vec![profile(vec![
+            node("same", "Berlin 1"),
+            node("same", "Berlin 3"),
+            node("other", "Berlin 2"),
+        ])];
+
+        assert!(repair_profiles(&mut profiles));
+
+        let ids: HashSet<&str> = profiles[0].nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids.len(), 3);
+        // The first entry keeps its id, the others get a fresh one.
+        assert_eq!(profiles[0].nodes[0].id, "same");
+        assert_ne!(profiles[0].nodes[1].id, "same");
+    }
+
+    #[test]
+    fn leaves_unique_ids_alone() {
+        let mut profiles = vec![profile(vec![node("a", "Berlin 1"), node("b", "Berlin 2")])];
+
+        assert!(!repair_profiles(&mut profiles));
+        assert_eq!(profiles[0].nodes[0].id, "a");
+        assert_eq!(profiles[0].nodes[1].id, "b");
+    }
 }

@@ -5,9 +5,15 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Globe,
+  Plug,
   Plus,
   RefreshCw,
+  ShieldCheck,
+  Unlock,
+  Waypoints,
 } from "lucide-react"
+import type { LucideIcon } from "lucide-react"
 import { PageBody, PageHeader } from "../components/PageHeader"
 import { SignalBars } from "../components/SignalBars"
 import { TunnelGauge } from "../components/TunnelGauge"
@@ -35,10 +41,30 @@ import {
 import { useLumina } from "../store/useLuminaStore";
 import type { ChainStatus, Profile, ProxyMode } from "../types/lumina";
 
-const PROXY_MODES: { id: ProxyMode; label: string; hint: string }[] = [
-  { id: "systemProxy", label: "System proxy", hint: "Route the system browser and apps" },
-  { id: "proxyOnly", label: "Proxy only", hint: "Only apps that use the local ports" },
-  { id: "tun", label: "TUN", hint: "Capture every interface, including UDP" },
+const PROXY_MODES: {
+  id: ProxyMode;
+  label: string;
+  hint: string;
+  icon: LucideIcon;
+}[] = [
+  {
+    id: "systemProxy",
+    label: "System proxy",
+    hint: "Route the browser and system apps",
+    icon: Globe,
+  },
+  {
+    id: "proxyOnly",
+    label: "Proxy only",
+    hint: "Just the apps that use the local ports",
+    icon: Plug,
+  },
+  {
+    id: "tun",
+    label: "TUN",
+    hint: "Capture every interface, including UDP",
+    icon: Waypoints,
+  },
 ];
 
 /** Radix reserves the empty string for a placeholder, so "no group" needs a key. */
@@ -316,18 +342,33 @@ export function HomePage() {
                   <ToggleGroup
                     type="single"
                     variant="outline"
+                    orientation="vertical"
                     value={settings.proxyMode}
                     onValueChange={handleModeChange}
-                    className="mt-auto w-full [&>*]:flex-1"
+                    className="w-full flex-col items-stretch gap-2"
                   >
                     {PROXY_MODES.map((mode) => (
                       <ToggleGroupItem
                         key={mode.id}
                         value={mode.id}
-                        title={mode.hint}
-                        className="h-8 text-[13px]"
+                        className="h-auto w-full items-start justify-start gap-2.5 whitespace-normal px-2.5 py-2 text-left"
                       >
-                        {mode.label}
+                        <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground transition-colors group-data-[state=on]/toggle:bg-primary/15 group-data-[state=on]/toggle:text-primary">
+                          <mode.icon className="size-4" strokeWidth={1.8} aria-hidden="true" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[13px] font-medium leading-tight">
+                            {mode.label}
+                          </span>
+                          <span className="mt-0.5 block text-[11px] font-normal leading-snug text-muted-foreground">
+                            {mode.hint}
+                          </span>
+                        </span>
+                        <Check
+                          className="mt-0.5 size-4 shrink-0 text-primary opacity-0 transition-opacity group-data-[state=on]/toggle:opacity-100"
+                          strokeWidth={2.4}
+                          aria-hidden="true"
+                        />
                       </ToggleGroupItem>
                     ))}
                   </ToggleGroup>
@@ -347,40 +388,49 @@ export function HomePage() {
                       {
                         id: "extraSecurity" as const,
                         label: "Extra security",
+                        hint: "Adds an encrypted hop before the tunnel",
+                        icon: ShieldCheck,
                         mode: settings.extraSecurityMode,
-                        activeClass: "border-success/40 bg-success-soft text-success",
+                        activeClass:
+                          "border-success/40 bg-success-soft text-success",
                       },
                       {
                         id: "unblocker" as const,
                         label: "Unblocker",
+                        hint: "Routes blocked destinations around the tunnel",
+                        icon: Unlock,
                         mode: settings.unblockerMode,
-                        activeClass: "border-warning/40 bg-warning-soft text-warning",
+                        activeClass:
+                          "border-warning/40 bg-warning-soft text-warning",
                       },
                     ] as const
                   ).map((item) => {
                     const active = settings.chainStatus === item.id;
+                    const Icon = item.icon;
                     return (
                       <button
                         key={item.id}
                         type="button"
                         aria-pressed={active}
                         onClick={() => handleQuickChain(item.id)}
-                        className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-[13px] transition-colors ${
+                        className={`flex items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors ${
                           active
                             ? item.activeClass
                             : "border-hairline text-muted-foreground hover:border-hairline-strong hover:text-foreground"
                         }`}
                       >
-                        <span className="flex items-center gap-2">
-                          <span
-                            className={`size-1.5 rounded-full ${
-                              active ? "bg-current" : "bg-hairline-strong"
-                            }`}
-                            aria-hidden="true"
-                          />
-                          {item.label}
+                        <span className="grid size-7 shrink-0 place-items-center rounded-md bg-current/10">
+                          <Icon className="size-4" strokeWidth={1.8} aria-hidden="true" />
                         </span>
-                        <span className="font-mono text-[11px] uppercase opacity-80">
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[13px] font-medium leading-tight">
+                            {item.label}
+                          </span>
+                          <span className="mt-0.5 block text-[11px] leading-snug opacity-80">
+                            {item.hint}
+                          </span>
+                        </span>
+                        <span className="mt-0.5 shrink-0 font-mono text-[11px] uppercase opacity-80">
                           {item.mode}
                         </span>
                       </button>
