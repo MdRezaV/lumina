@@ -397,7 +397,7 @@ export function HomePage() {
                       {
                         id: "unblocker" as const,
                         label: "Unblocker",
-                        hint: "Routes blocked destinations around the tunnel",
+                        hint: "Reaches what the main tunnel cannot",
                         icon: Unlock,
                         mode: settings.unblockerMode,
                         activeClass:
