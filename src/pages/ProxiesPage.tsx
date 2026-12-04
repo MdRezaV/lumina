@@ -225,7 +225,7 @@ export function ProxiesPage() {
         key={node.id}
         className={`relative gap-3 py-3.5 transition-colors hover:border-hairline-strong ${
           isSelected
-            ? "border-primary/50 bg-primary/5"
+            ? "border-primary bg-primary/5"
             : isCurrentSpeedTarget
               ? "border-hairline-strong"
               : ""
@@ -258,7 +258,7 @@ export function ProxiesPage() {
                 </span>
               )}
               {isSelected && (
-                <Check className="size-3.5 text-primary" strokeWidth={2.25} aria-hidden="true" />
+                <Check className="size-3.5 text-primary-strong" strokeWidth={2.25} aria-hidden="true" />
               )}
             </div>
           </div>
@@ -457,7 +457,7 @@ export function ProxiesPage() {
                 <ToggleGroupItem
                   key={proto}
                   value={proto}
-                  className="h-7 px-2.5 text-[13px] font-normal data-[state=on]:border-primary/40 data-[state=on]:bg-primary/5 data-[state=on]:font-medium data-[state=on]:text-foreground"
+                  className="h-7 px-2.5 text-[13px] font-normal data-[state=on]:border-primary data-[state=on]:bg-primary/5 data-[state=on]:font-medium data-[state=on]:text-foreground"
                 >
                   {proto}
                 </ToggleGroupItem>
@@ -477,7 +477,7 @@ export function ProxiesPage() {
               </div>
               <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
                 <div
-                  className="h-full rounded-full bg-primary transition-[width] duration-200"
+                  className="h-full rounded-full bg-primary-strong transition-[width] duration-200"
                   style={{
                     width: `${
                       speedTestProgress.total > 0
@@ -497,7 +497,7 @@ export function ProxiesPage() {
             onClick={() => selectProxyNode(activeProfile.id, "auto")}
             className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
               settings.autoSelect
-                ? "border-primary/50 bg-primary/5"
+                ? "border-primary bg-primary/5"
                 : "border-hairline bg-card hover:border-hairline-strong"
             }`}
           >
@@ -523,7 +523,7 @@ export function ProxiesPage() {
             </div>
 
             {settings.autoSelect && (
-              <Check className="size-4 shrink-0 text-primary" strokeWidth={2.25} aria-hidden="true" />
+              <Check className="size-4 shrink-0 text-primary-strong" strokeWidth={2.25} aria-hidden="true" />
             )}
           </button>
 

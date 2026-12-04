@@ -85,13 +85,13 @@ export function ThroughputChart({
       ))}
 
       {areaPath && (
-        <path d={areaPath} fill="var(--color-primary)" opacity="0.1" />
+        <path d={areaPath} fill="var(--color-primary-strong)" opacity="0.1" />
       )}
       {downPath && (
         <path
           d={downPath}
           fill="none"
-          stroke="var(--color-primary)"
+          stroke="var(--color-primary-strong)"
           strokeWidth="1.75"
           strokeLinecap="round"
           strokeLinejoin="round"

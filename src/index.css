@@ -8,9 +8,16 @@
    Lumina design tokens
 
    The product is a network instrument: a control surface for a proxy tunnel.
-   The palette is a warm graphite (never pure grey-blue) so the single iris
+   The palette is a warm graphite (never pure grey-blue) so the single azure
    accent stays the only chromatic element on screen. Success, warning and
    danger are reserved for state and never used for decoration.
+
+   The accent comes in two weights. `--primary` is the fill of a control and
+   carries a white label, so it is deep enough to hold white text. The accent
+   used as text or as an icon on a surface is `--primary-strong`, which is
+   light enough to read on the dark themes. One colour cannot do both jobs:
+   a fill needs a relative luminance of 0.183 or less, text on a surface
+   needs 0.200 or more.
    ========================================================================== */
 
 :root,
@@ -23,10 +30,11 @@ html.light {
   --card-foreground: #1a1918;
   --popover: #ffffff;
   --popover-foreground: #1a1918;
-  --primary: #5b4ae0;
+  --primary: #1e4bb8;
   --primary-foreground: #ffffff;
-  --primary-soft: rgba(91, 74, 224, 0.12);
-  --primary-soft-foreground: #4c3ec4;
+  --primary-strong: #1e4bb8;
+  --primary-soft: rgba(30, 75, 184, 0.12);
+  --primary-soft-foreground: #1a44ac;
   --secondary: #e9e9e7;
   --secondary-foreground: #1a1918;
   --muted: #eeeef0;
@@ -37,9 +45,9 @@ html.light {
   --destructive-foreground: #ffffff;
   --border: rgba(24, 23, 21, 0.11);
   --input: rgba(24, 23, 21, 0.16);
-  --ring: #5b4ae0;
+  --ring: #1e4bb8;
 
-  --chart-1: #5b4ae0;
+  --chart-1: #1e4bb8;
   --chart-2: #2f9e6e;
   --chart-3: #c4841d;
   --chart-4: #cf3b41;
@@ -47,12 +55,12 @@ html.light {
 
   --sidebar: #ebebe9;
   --sidebar-foreground: #1a1918;
-  --sidebar-primary: #5b4ae0;
+  --sidebar-primary: #1e4bb8;
   --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: #e0e0de;
   --sidebar-accent-foreground: #1a1918;
   --sidebar-border: rgba(24, 23, 21, 0.1);
-  --sidebar-ring: #5b4ae0;
+  --sidebar-ring: #1e4bb8;
 
   /* Application surfaces */
   --app-canvas: #f4f4f3;
@@ -86,10 +94,11 @@ html.dark {
   --card-foreground: #efede8;
   --popover: #201f1d;
   --popover-foreground: #efede8;
-  --primary: #6a5bf0;
+  --primary: #2563eb;
   --primary-foreground: #ffffff;
-  --primary-soft: rgba(106, 91, 240, 0.16);
-  --primary-soft-foreground: #a99df7;
+  --primary-strong: #60a5fa;
+  --primary-soft: rgba(96, 165, 250, 0.16);
+  --primary-soft-foreground: #a9cdff;
   --secondary: #262421;
   --secondary-foreground: #efede8;
   --muted: #221f1d;
@@ -100,9 +109,9 @@ html.dark {
   --destructive-foreground: #ffffff;
   --border: rgba(239, 237, 232, 0.09);
   --input: rgba(239, 237, 232, 0.13);
-  --ring: #8b7cff;
+  --ring: #7cb3ff;
 
-  --chart-1: #6a5bf0;
+  --chart-1: #60a5fa;
   --chart-2: #3fcf8e;
   --chart-3: #e8a33d;
   --chart-4: #f2555a;
@@ -110,12 +119,12 @@ html.dark {
 
   --sidebar: #0e0d0c;
   --sidebar-foreground: #efede8;
-  --sidebar-primary: #6a5bf0;
+  --sidebar-primary: #2563eb;
   --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: #262421;
   --sidebar-accent-foreground: #f6f3ee;
   --sidebar-border: rgba(239, 237, 232, 0.07);
-  --sidebar-ring: #7c6cf5;
+  --sidebar-ring: #7cb3ff;
 
   --app-canvas: #131211;
   --app-panel: #1b1a18;
@@ -145,10 +154,11 @@ html.black {
   --card-foreground: #f2f0eb;
   --popover: #131312;
   --popover-foreground: #f2f0eb;
-  --primary: #6a5bf0;
+  --primary: #2563eb;
   --primary-foreground: #ffffff;
-  --primary-soft: rgba(106, 91, 240, 0.18);
-  --primary-soft-foreground: #a99df7;
+  --primary-strong: #60a5fa;
+  --primary-soft: rgba(96, 165, 250, 0.18);
+  --primary-soft-foreground: #a9cdff;
   --secondary: #1e1d1b;
   --secondary-foreground: #f2f0eb;
   --muted: #171615;
@@ -159,9 +169,9 @@ html.black {
   --destructive-foreground: #ffffff;
   --border: rgba(242, 240, 235, 0.1);
   --input: rgba(242, 240, 235, 0.14);
-  --ring: #8b7cff;
+  --ring: #7cb3ff;
 
-  --chart-1: #6a5bf0;
+  --chart-1: #60a5fa;
   --chart-2: #3fcf8e;
   --chart-3: #e8a33d;
   --chart-4: #ff5f63;
@@ -169,12 +179,12 @@ html.black {
 
   --sidebar: #000000;
   --sidebar-foreground: #f2f0eb;
-  --sidebar-primary: #6a5bf0;
+  --sidebar-primary: #2563eb;
   --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: #1e1d1b;
   --sidebar-accent-foreground: #f7f4ef;
   --sidebar-border: rgba(242, 240, 235, 0.08);
-  --sidebar-ring: #8b7cff;
+  --sidebar-ring: #7cb3ff;
 
   --app-canvas: #000000;
   --app-panel: #0d0d0c;
@@ -228,6 +238,7 @@ html.black {
   --color-secondary: var(--secondary);
   --color-primary-foreground: var(--primary-foreground);
   --color-primary: var(--primary);
+  --color-primary-strong: var(--primary-strong);
   --color-primary-soft: var(--primary-soft);
   --color-primary-soft-foreground: var(--primary-soft-foreground);
   --color-popover-foreground: var(--popover-foreground);

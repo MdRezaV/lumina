@@ -53,10 +53,10 @@ const THEME_OPTIONS: {
   dot: string;
 }[] = [
   // The swatches preview the other themes, so they carry their own colours.
-  { id: "system", label: "System", bg: "#f6f4f0", card: "#ffffff", dot: "#5b4ae0" }, // lint:ignore
-  { id: "dark", label: "Graphite", bg: "#131211", card: "#1b1a18", dot: "#6a5bf0" }, // lint:ignore
-  { id: "black", label: "Black", bg: "#000000", card: "#0d0d0c", dot: "#6a5bf0" }, // lint:ignore
-  { id: "light", label: "Light", bg: "#f6f4f0", card: "#ffffff", dot: "#5b4ae0" }, // lint:ignore
+  { id: "system", label: "System", bg: "#f6f4f0", card: "#ffffff", dot: "#1e4bb8" }, // lint:ignore
+  { id: "dark", label: "Graphite", bg: "#131211", card: "#1b1a18", dot: "#2563eb" }, // lint:ignore
+  { id: "black", label: "Black", bg: "#000000", card: "#0d0d0c", dot: "#2563eb" }, // lint:ignore
+  { id: "light", label: "Light", bg: "#f6f4f0", card: "#ffffff", dot: "#1e4bb8" }, // lint:ignore
 ];
 
 const SECTIONS = [
@@ -267,7 +267,7 @@ export function SettingsPage() {
                           onClick={() => handleThemeSelect(t.id)}
                           className={`rounded-lg border p-2 text-left transition-colors ${
                             active
-                              ? "border-primary/50 bg-primary/5"
+                              ? "border-primary bg-primary/5"
                               : "border-hairline hover:border-hairline-strong"
                           }`}
                         >
@@ -1134,7 +1134,7 @@ export function SettingsPage() {
                           onClick={() => update("coreType", c.id)}
                           className={`rounded-lg border p-3 text-left transition-colors ${
                             active
-                              ? "border-primary/50 bg-primary/5"
+                              ? "border-primary bg-primary/5"
                               : "border-hairline hover:border-hairline-strong"
                           }`}
                         >

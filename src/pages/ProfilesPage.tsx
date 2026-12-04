@@ -167,7 +167,7 @@ export function ProfilesPage() {
                   <Card
                     key={profile.id}
                     className={`relative gap-3 py-3.5 transition-colors hover:border-hairline-strong ${
-                      active ? "border-primary/50 bg-primary/5" : ""
+                      active ? "border-primary bg-primary/5" : ""
                     }`}
                   >
                     {/*
@@ -194,7 +194,7 @@ export function ProfilesPage() {
                           <div className="flex items-center gap-2">
                             {active && (
                               <Check
-                                className="size-3.5 shrink-0 text-primary"
+                                className="size-3.5 shrink-0 text-primary-strong"
                                 strokeWidth={2.25}
                                 aria-hidden="true"
                               />

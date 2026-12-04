@@ -120,7 +120,7 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
                       <Icon
                         className={cn(
                           "size-4 shrink-0",
-                          active ? "text-primary" : "text-muted-foreground",
+                          active ? "text-primary-strong" : "text-muted-foreground",
                         )}
                         strokeWidth={1.6}
                         aria-hidden="true"
@@ -269,7 +269,7 @@ function MobileBottomBar() {
             className={cn(
               "flex min-h-[58px] flex-1 flex-col items-center justify-center gap-1 px-1 text-[10px] transition-colors",
               active
-                ? "font-medium text-primary"
+                ? "font-medium text-primary-strong"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >

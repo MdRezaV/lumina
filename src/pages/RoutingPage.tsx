@@ -150,7 +150,7 @@ export function RoutingPage() {
                   <ToggleGroupItem
                     key={preset.id}
                     value={preset.id}
-                    className="h-auto w-full flex-col items-start gap-1 border-hairline px-3.5 py-3 text-left data-[state=on]:border-primary/50 data-[state=on]:bg-primary/10"
+                    className="h-auto w-full flex-col items-start gap-1 border-hairline px-3.5 py-3 text-left data-[state=on]:border-primary data-[state=on]:bg-primary/10"
                   >
                     <span className="flex w-full items-center justify-between gap-2">
                       <span className="text-[13px] font-medium">
@@ -158,7 +158,7 @@ export function RoutingPage() {
                       </span>
                       {active && (
                         <Check
-                          className="size-3.5 shrink-0 text-primary"
+                          className="size-3.5 shrink-0 text-primary-strong"
                           strokeWidth={2.25}
                           aria-hidden="true"
                         />
@@ -282,7 +282,7 @@ export function RoutingPage() {
                                   ? "text-success"
                                   : rule.action === "block"
                                     ? "text-danger"
-                                    : "text-primary"
+                                    : "text-primary-strong"
                               }`}
                             >
                               {rule.action}

@@ -387,7 +387,7 @@ export function HomePage() {
                           </span>
                         </span>
                         <Check
-                          className="mt-0.5 size-4 shrink-0 text-primary opacity-0 transition-opacity group-data-[state=on]/toggle:opacity-100"
+                          className="mt-0.5 size-4 shrink-0 text-primary-strong opacity-0 transition-opacity group-data-[state=on]/toggle:opacity-100"
                           strokeWidth={2.4}
                           aria-hidden="true"
                         />

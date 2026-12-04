@@ -163,7 +163,7 @@ export function LogsPage() {
                 <ToggleGroupItem
                   key={t.id}
                   value={t.id}
-                  className="h-8 gap-1.5 px-2.5 text-[13px] font-normal data-[state=on]:border-primary/40 data-[state=on]:bg-primary/5 data-[state=on]:font-medium data-[state=on]:text-foreground"
+                  className="h-8 gap-1.5 px-2.5 text-[13px] font-normal data-[state=on]:border-primary data-[state=on]:bg-primary/5 data-[state=on]:font-medium data-[state=on]:text-foreground"
                 >
                   {t.label}
                   <span className="font-mono text-[11px] tabular-nums text-muted-foreground">

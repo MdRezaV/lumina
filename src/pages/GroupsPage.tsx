@@ -543,7 +543,7 @@ function SubscriptionList({
                   <div className="flex flex-col gap-1.5">
                     <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
                       <div
-                        className="h-full rounded-full bg-primary"
+                        className="h-full rounded-full bg-primary-strong"
                         style={{ width: `${usagePct}%` }}
                       />
                     </div>
@@ -1318,13 +1318,13 @@ function PickButton({
       onClick={onClick}
       className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-colors ${
         active
-          ? "border-primary/50 bg-primary/5"
+          ? "border-primary bg-primary/5"
           : "border-hairline hover:border-hairline-strong"
       }`}
     >
       <span
         className={`mt-0.5 shrink-0 ${
-          active ? "text-primary" : "text-muted-foreground"
+          active ? "text-primary-strong" : "text-muted-foreground"
         }`}
       >
         {icon}
