@@ -152,9 +152,9 @@ export function RoutingPage() {
               <CardContent className="flex flex-col gap-4 p-4">
                 <form
                   onSubmit={handleAddRule}
-                  className="grid grid-cols-1 items-end gap-3 sm:grid-cols-12"
+                  className="flex flex-wrap items-end gap-3"
                 >
-                  <Field className="sm:col-span-3">
+                  <Field className="w-full sm:w-[170px] sm:shrink-0">
                     <FieldLabel htmlFor="rule-match-type">Match</FieldLabel>
                     <SelectField
                       value={matchType}
@@ -165,7 +165,7 @@ export function RoutingPage() {
                     />
                   </Field>
 
-                  <Field className="sm:col-span-4">
+                  <Field className="w-full sm:min-w-[190px] sm:flex-1">
                     <FieldLabel htmlFor="rule-value">Value</FieldLabel>
                     <Input
                       id="rule-value"
@@ -177,7 +177,7 @@ export function RoutingPage() {
                     />
                   </Field>
 
-                  <Field className="sm:col-span-2">
+                  <Field className="w-full sm:w-[140px] sm:shrink-0">
                     <FieldLabel htmlFor="rule-action">Action</FieldLabel>
                     <SelectField
                       value={action}
@@ -188,7 +188,7 @@ export function RoutingPage() {
                     />
                   </Field>
 
-                  <Field className="sm:col-span-2">
+                  <Field className="w-full sm:min-w-[150px] sm:flex-1">
                     <FieldLabel htmlFor="rule-note">Note</FieldLabel>
                     <Input
                       id="rule-note"
@@ -199,16 +199,13 @@ export function RoutingPage() {
                     />
                   </Field>
 
-                  <Field className="sm:col-span-1">
-                    <Button
-                      type="submit"
-                      aria-label="Add rule"
-                      className="w-full"
-                    >
-                      <Plus data-icon="inline-start" />
-                      Add
-                    </Button>
-                  </Field>
+                  <Button
+                    type="submit"
+                    className="w-full sm:w-auto sm:shrink-0"
+                  >
+                    <Plus data-icon="inline-start" />
+                    Add rule
+                  </Button>
                 </form>
 
                 <FieldGroup className="gap-0">

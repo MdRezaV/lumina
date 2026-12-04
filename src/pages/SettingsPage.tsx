@@ -53,8 +53,8 @@ const THEME_OPTIONS: {
   dot: string;
 }[] = [
   { id: "system", label: "System", bg: "#f6f4f0", card: "#ffffff", dot: "#5b4ae0" },
-  { id: "dark", label: "Graphite", bg: "#131211", card: "#1b1a18", dot: "#7c6cf5" },
-  { id: "black", label: "Black", bg: "#000000", card: "#0d0d0c", dot: "#8b7cff" },
+  { id: "dark", label: "Graphite", bg: "#131211", card: "#1b1a18", dot: "#6a5bf0" },
+  { id: "black", label: "Black", bg: "#000000", card: "#0d0d0c", dot: "#6a5bf0" },
   { id: "light", label: "Light", bg: "#f6f4f0", card: "#ffffff", dot: "#5b4ae0" },
 ];
 

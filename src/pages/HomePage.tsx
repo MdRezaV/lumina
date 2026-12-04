@@ -142,11 +142,9 @@ export function HomePage() {
         : "Auto (best answer)"
       : activeNode?.name;
   const activeServerTag = activeGroup
-    ? activeGroup.group.kind === "select"
-      ? "group"
-      : "auto"
+    ? "group"
     : settings.autoSelect
-      ? settings.preferredCountry ?? "ALL"
+      ? settings.preferredCountry ?? "auto"
       : activeNode?.protocol;
 
   const copy = CONNECTION_COPY[connection.status] ?? CONNECTION_COPY.disconnected;
@@ -272,20 +270,20 @@ export function HomePage() {
 
             {/* ------------------------------------------- controls */}
             <div className="grid gap-4 sm:grid-cols-2">
-              <Card className="gap-0 py-0 shadow-none">
+              <Card className="h-full gap-0 shadow-none">
                 <CardHeader className="pb-3">
                   <CardTitle className="text-sm">Proxy mode</CardTitle>
                   <CardDescription className="text-[13px]">
                     How the tunnel takes over the system traffic.
                   </CardDescription>
                 </CardHeader>
-                <CardContent>
+                <CardContent className="flex flex-1 flex-col">
                   <ToggleGroup
                     type="single"
                     variant="outline"
                     value={settings.proxyMode}
                     onValueChange={handleModeChange}
-                    className="w-full [&>*]:flex-1"
+                    className="mt-auto w-full [&>*]:flex-1"
                   >
                     {PROXY_MODES.map((mode) => (
                       <ToggleGroupItem
@@ -301,7 +299,7 @@ export function HomePage() {
                 </CardContent>
               </Card>
 
-              <Card className="gap-0 py-0 shadow-none">
+              <Card className="h-full gap-0 shadow-none">
                 <CardHeader className="pb-3">
                   <CardTitle className="text-sm">Chain hops</CardTitle>
                   <CardDescription className="text-[13px]">
@@ -358,7 +356,7 @@ export function HomePage() {
             </div>
 
             {/* ------------------------------------- local endpoints */}
-            <Card className="gap-0 py-0 shadow-none">
+            <Card className="gap-0 shadow-none">
               <CardHeader className="pb-3">
                 <CardTitle className="text-sm">Local endpoints</CardTitle>
                 <CardDescription className="text-[13px]">
@@ -395,7 +393,7 @@ export function HomePage() {
 
           {/* ------------------------------------------------ aside */}
           <aside className="flex flex-col gap-4">
-            <Card className="gap-0 py-0 shadow-none">
+            <Card className="gap-0 shadow-none">
               <CardHeader className="pb-3">
                 <CardTitle className="text-sm">Active profile</CardTitle>
                 <CardDescription className="text-[13px]">
@@ -473,7 +471,7 @@ export function HomePage() {
               </CardContent>
             </Card>
 
-            <Card className="gap-0 py-0 shadow-none">
+            <Card className="gap-0 shadow-none">
               <CardHeader className="pb-3">
                 <CardTitle className="text-sm">Traffic</CardTitle>
                 <CardDescription className="text-[13px]">

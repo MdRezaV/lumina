@@ -65,7 +65,7 @@ export function LoginPage() {
           </p>
         </div>
 
-        <Card className="gap-0 py-0 shadow-sm">
+        <Card className="gap-0 shadow-sm">
           <CardHeader className="border-b border-hairline">
             <CardTitle>Sign in</CardTitle>
             <CardDescription>

@@ -86,8 +86,8 @@ html.dark {
   --card-foreground: #efede8;
   --popover: #201f1d;
   --popover-foreground: #efede8;
-  --primary: #7c6cf5;
-  --primary-foreground: #100e1c;
+  --primary: #6a5bf0;
+  --primary-foreground: #ffffff;
   --secondary: #262421;
   --secondary-foreground: #efede8;
   --muted: #221f1d;
@@ -98,9 +98,9 @@ html.dark {
   --destructive-foreground: #ffffff;
   --border: rgba(239, 237, 232, 0.09);
   --input: rgba(239, 237, 232, 0.13);
-  --ring: #7c6cf5;
+  --ring: #6a5bf0;
 
-  --chart-1: #7c6cf5;
+  --chart-1: #6a5bf0;
   --chart-2: #3fcf8e;
   --chart-3: #e8a33d;
   --chart-4: #f2555a;
@@ -108,8 +108,8 @@ html.dark {
 
   --sidebar: #0e0d0c;
   --sidebar-foreground: #efede8;
-  --sidebar-primary: #7c6cf5;
-  --sidebar-primary-foreground: #100e1c;
+  --sidebar-primary: #6a5bf0;
+  --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: #262421;
   --sidebar-accent-foreground: #f6f3ee;
   --sidebar-border: rgba(239, 237, 232, 0.07);
@@ -143,8 +143,8 @@ html.black {
   --card-foreground: #f2f0eb;
   --popover: #131312;
   --popover-foreground: #f2f0eb;
-  --primary: #8b7cff;
-  --primary-foreground: #0b0a12;
+  --primary: #6a5bf0;
+  --primary-foreground: #ffffff;
   --secondary: #1e1d1b;
   --secondary-foreground: #f2f0eb;
   --muted: #171615;
@@ -155,9 +155,9 @@ html.black {
   --destructive-foreground: #ffffff;
   --border: rgba(242, 240, 235, 0.1);
   --input: rgba(242, 240, 235, 0.14);
-  --ring: #8b7cff;
+  --ring: #6a5bf0;
 
-  --chart-1: #8b7cff;
+  --chart-1: #6a5bf0;
   --chart-2: #3fcf8e;
   --chart-3: #e8a33d;
   --chart-4: #ff5f63;
@@ -165,8 +165,8 @@ html.black {
 
   --sidebar: #000000;
   --sidebar-foreground: #f2f0eb;
-  --sidebar-primary: #8b7cff;
-  --sidebar-primary-foreground: #0b0a12;
+  --sidebar-primary: #6a5bf0;
+  --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: #1e1d1b;
   --sidebar-accent-foreground: #f7f4ef;
   --sidebar-border: rgba(242, 240, 235, 0.08);
@@ -277,6 +277,15 @@ html.black {
   textarea,
   [data-slot="select-value"] {
     user-select: text;
+  }
+
+  /* One soft focus glow rather than a hard border sitting next to a halo. */
+  [data-slot="input"]:focus-visible,
+  [data-slot="textarea"]:focus-visible,
+  [data-slot="select-trigger"]:focus-visible,
+  [data-slot="input-group"]:has([data-slot="input-group-control"]:focus-visible) {
+    --tw-ring-color: color-mix(in oklch, var(--color-ring) 25%, transparent);
+    border-color: color-mix(in oklch, var(--color-ring) 70%, transparent);
   }
 
   code,
