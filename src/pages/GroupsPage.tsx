@@ -88,63 +88,6 @@ function formatRunTime(value?: string | null): string {
   return date.toLocaleString();
 }
 
-/**
- * The whole policy as one sentence, so the settings can be read instead of
- * decoded. It names what runs, how often, what it drops and what it keeps.
- */
-function policySummary(policy: GroupAutoPolicy): string {
-  if (!policy.enabled) {
-    return "Auto-management is off. The group keeps the servers it has and never changes them by itself.";
-  }
-
-  const parts: string[] = [];
-
-  if (policy.updateHours > 0) {
-    parts.push(
-      `The subscriptions are refreshed every ${policy.updateHours} hour${
-        policy.updateHours === 1 ? "" : "s"
-      }.`,
-    );
-  }
-
-  const pingScope =
-    policy.testLimit > 0
-      ? `${policy.testLimit} of the servers`
-      : "every server";
-  parts.push(
-    `Every ${policy.testMinutes} minute${
-      policy.testMinutes === 1 ? "" : "s"
-    } the group pings ${pingScope}${
-      policy.testRandom ? " at random" : ""
-    }.`,
-  );
-
-  if (policy.maxLatencyMs > 0) {
-    parts.push(`Servers slower than ${policy.maxLatencyMs} ms are dropped.`);
-  }
-  if (policy.maxMembers > 0) {
-    parts.push(`Only the ${policy.maxMembers} fastest stay in the group.`);
-  }
-
-  if (policy.speedTestEnabled) {
-    parts.push(
-      `Every ${policy.speedTestIntervalHours} hour${
-        policy.speedTestIntervalHours === 1 ? "" : "s"
-      }, ${policy.speedTestLimit} server${
-        policy.speedTestLimit === 1 ? "" : "s"
-      } get a speed test of ${policy.speedTestSizeMb} MB each.`,
-    );
-  }
-
-  parts.push(
-    policy.pick === "speed" && policy.speedTestEnabled
-      ? "The tunnel follows the fastest download."
-      : "The tunnel follows the fastest answer.",
-  );
-
-  return parts.join(" ");
-}
-
 export function GroupsPage() {
   const {
     groups,
@@ -1190,13 +1133,6 @@ function GroupDetail({
                   />
                 </div>
               </PolicySection>
-
-              <div className="flex flex-col gap-3 rounded-xl border border-hairline bg-field px-3.5 py-3">
-                <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                  In short
-                </div>
-                <p className="text-[13px] leading-relaxed">{policySummary(policy)}</p>
-              </div>
 
               <div className="flex flex-wrap items-center gap-3">
                 <Button type="button" onClick={() => onSavePolicy(policy)}>
