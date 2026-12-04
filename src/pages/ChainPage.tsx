@@ -1,8 +1,9 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { ChevronDown, Loader2, RefreshCw } from "lucide-react"
 import { PageBody, PageHeader } from "../components/PageHeader"
+import { SetupPicker } from "../components/SetupPicker"
 import { Button } from "../components/ui/button"
-import { Card, CardContent } from "../components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { SelectField } from "@/components/SelectField"
@@ -29,22 +30,45 @@ export function ChainPage() {
   const {
     profiles,
     activeProfile,
+    setups,
+    defaultSetup,
     settings,
     saveSettings,
+    updateSetup,
     registerWarpAccount,
     showToast,
   } = useLumina();
 
+  const [setupId, setSetupId] = useState<string | null>(null);
   const [registering, setRegistering] = useState(false);
 
-  const secondaryProfiles = profiles.filter((p) => p.id !== activeProfile?.id);
+  // The chain belongs to a setup. The default one comes first.
+  useEffect(() => {
+    if (setupId && setups.some((s) => s.id === setupId)) return;
+    setSetupId(defaultSetup?.id ?? setups[0]?.id ?? null);
+  }, [setups, defaultSetup, setupId]);
 
-  const setChainStatus = async (next: ChainStatus) => {
+  const setup = setups.find((s) => s.id === setupId) ?? null;
+  const chain = setup?.chain ?? null;
+
+  // The main profile is the one the setup itself runs.
+  const mainProfile =
+    profiles.find((p) => p.id === setup?.profileId) ?? activeProfile;
+  const secondaryProfiles = profiles.filter((p) => p.id !== mainProfile?.id);
+
+  const saveChain = async (
+    patch: Partial<NonNullable<typeof chain>>,
+  ) => {
+    if (!setup || !chain) return;
     try {
-      await saveSettings({ ...settings, chainStatus: next });
+      await updateSetup({ ...setup, chain: { ...chain, ...patch } });
     } catch (err) {
       showToast(String(err), "error");
     }
+  };
+
+  const setChainStatus = async (next: ChainStatus) => {
+    await saveChain({ status: next });
   };
 
   const handleRegisterWarp = async () => {
@@ -70,8 +94,8 @@ export function ChainPage() {
     });
   };
 
-  const isExtra = settings.chainStatus === "extraSecurity";
-  const isUnblocker = settings.chainStatus === "unblocker";
+  const isExtra = chain?.status === "extraSecurity";
+  const isUnblocker = chain?.status === "unblocker";
 
   const renderWarpControls = () => (
     <div className="flex flex-col gap-3 border-t border-hairline pt-4">
@@ -187,6 +211,18 @@ export function ChainPage() {
       <PageHeader
         title="Connection chain"
         description="Send traffic through an extra hop to reach blocked servers, or to hide your exit address."
+        actions={
+          setups.length > 1 ? (
+            <SetupPicker
+              setups={setups}
+              value={setupId}
+              onValueChange={setSetupId}
+              fallbackId={defaultSetup?.id}
+              className="w-56"
+              ariaLabel="Setup"
+            />
+          ) : undefined
+        }
       />
 
       <PageBody>
@@ -236,15 +272,15 @@ export function ChainPage() {
                   />
                 </div>
 
-                {isUnblocker && (
+                {isUnblocker && chain && (
                   <div className="mt-4 flex flex-col gap-4">
-                    {renderModeBar(settings.unblockerMode, (m) =>
-                      saveSettings({ ...settings, unblockerMode: m }),
+                    {renderModeBar(chain.unblockerMode, (m) =>
+                      saveChain({ unblockerMode: m }),
                     )}
-                    {settings.unblockerMode === "warp"
+                    {chain.unblockerMode === "warp"
                       ? renderWarpControls()
-                      : renderProfileSelector(settings.unblockerProfileId, (id) =>
-                          saveSettings({ ...settings, unblockerProfileId: id }),
+                      : renderProfileSelector(chain.unblockerProfileId, (id) =>
+                          saveChain({ unblockerProfileId: id }),
                         )}
                   </div>
                 )}
@@ -259,12 +295,12 @@ export function ChainPage() {
                     Main profile
                   </div>
                   <div className="truncate text-[13px] font-medium">
-                    {activeProfile?.name ?? "None selected"}
+                    {mainProfile?.name ?? "None selected"}
                   </div>
                 </div>
-                {activeProfile && (
+                {mainProfile && (
                   <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {activeProfile.nodes.length} servers
+                    {mainProfile.nodes.length} servers
                   </span>
                 )}
               </div>
@@ -304,15 +340,15 @@ export function ChainPage() {
                   />
                 </div>
 
-                {isExtra && (
+                {isExtra && chain && (
                   <div className="mt-4 flex flex-col gap-4">
-                    {renderModeBar(settings.extraSecurityMode, (m) =>
-                      saveSettings({ ...settings, extraSecurityMode: m }),
+                    {renderModeBar(chain.extraSecurityMode, (m) =>
+                      saveChain({ extraSecurityMode: m }),
                     )}
-                    {settings.extraSecurityMode === "warp"
+                    {chain.extraSecurityMode === "warp"
                       ? renderWarpControls()
-                      : renderProfileSelector(settings.extraSecurityProfileId, (id) =>
-                          saveSettings({ ...settings, extraSecurityProfileId: id }),
+                      : renderProfileSelector(chain.extraSecurityProfileId, (id) =>
+                          saveChain({ extraSecurityProfileId: id }),
                         )}
                   </div>
                 )}

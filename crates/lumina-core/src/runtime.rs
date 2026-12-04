@@ -24,9 +24,10 @@ use crate::latency::{
     test_upload_via_http_proxy,
 };
 use crate::models::{
-    AppSettings, BootstrapState, ConnectionStatus, CoreInfo, CoreType, GroupAutoPolicy,
-    GroupKind, GroupView, LatencyTestResult, LogLevel, LuminaEvent, PersistedState, Profile,
-    ProxyGroup, ProxyMode, ProxyNode, RouteRule, ServerRef, ServiceStatus, SpeedTestDirection,
+    AppSettings, BootstrapState, ChainStatus, ConnectionSnapshot, ConnectionStatus, CoreInfo,
+    CoreType, GroupAutoPolicy, GroupKind, GroupView, LatencyTestResult, LogEntry, LogLevel,
+    LuminaEvent, PersistedState, Profile, ProxyGroup, ProxyMode, ProxyNode, RouteRule,
+    ServerRef, ServiceStatus, Setup, SetupChain, SetupView, SpeedTestDirection,
     SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig, XrayGroupPlan,
 };
 use crate::parser::{
@@ -40,19 +41,20 @@ use crate::xray_config::generate_xray_config;
 
 pub struct LuminaRuntime {
     pub storage: Arc<Storage>,
-    pub core: SharedCore,
     pub profiles: Arc<Mutex<Vec<Profile>>>,
-    pub active_profile_id: Arc<Mutex<Option<String>>>,
-    pub was_connected: Arc<Mutex<bool>>,
     pub settings: Arc<Mutex<AppSettings>>,
-    pub rules: Arc<Mutex<Vec<RouteRule>>>,
+    /// Every proxy endpoint of the machine. Each one runs its own core.
+    pub setups: Arc<Mutex<Vec<Setup>>>,
+    /// One core per setup.
+    pub cores: Arc<Mutex<HashMap<String, SharedCore>>>,
     pub auth: Arc<AuthManager>,
     pub events: EventSender,
     pub speed_test_cancel: Arc<AtomicBool>,
     pub speed_test_running: Arc<AtomicBool>,
     pub groups: Arc<Mutex<Vec<ProxyGroup>>>,
-    pub active_group_id: Arc<Mutex<Option<String>>>,
     pub group_running: Arc<Mutex<HashSet<String>>>,
+    /// The setups that are up.
+    pub connected_setups: Arc<Mutex<HashSet<String>>>,
 }
 
 /// Fill in the missing country codes and give every server its own id.
@@ -79,6 +81,64 @@ fn repair_profiles(profiles: &mut [Profile]) -> bool {
     repaired
 }
 
+/// Builds the first setup of a machine that was used before the setups
+/// existed. Everything it had becomes that one setup: the ports, the
+/// subscription, the group, the routing rules and the chain.
+fn migrate_to_setup(
+    settings: &AppSettings,
+    rules: &[RouteRule],
+    state: &PersistedState,
+) -> Setup {
+    Setup {
+        id: Uuid::new_v4().to_string(),
+        name: "Default".to_string(),
+        mixed_port: settings.mixed_port,
+        http_port: settings.http_port,
+        clash_api_port: settings.clash_api_port,
+        listen_host: settings.proxy_listen_host.clone(),
+        profile_id: state.active_profile_id.clone(),
+        group_id: state.active_group_id.clone(),
+        rules: rules.to_vec(),
+        region_preset: settings.region_preset,
+        chain: SetupChain {
+            status: settings.chain_status,
+            extra_security_mode: settings.extra_security_mode,
+            extra_security_profile_id: settings.extra_security_profile_id.clone(),
+            unblocker_mode: settings.unblocker_mode,
+            unblocker_profile_id: settings.unblocker_profile_id.clone(),
+        },
+        enabled: true,
+        autostart: true,
+        default: true,
+    }
+}
+
+/// The settings a setup runs with: the global settings with the parts that
+/// belong to a setup taken over by it.
+fn effective_settings(base: &AppSettings, setup: &Setup, is_default: bool) -> AppSettings {
+    let mut settings = base.clone();
+    settings.mixed_port = setup.mixed_port;
+    settings.http_port = setup.http_port;
+    settings.clash_api_port = setup.clash_api_port;
+    settings.region_preset = setup.region_preset;
+    settings.chain_status = setup.chain.status;
+    settings.extra_security_mode = setup.chain.extra_security_mode;
+    settings.extra_security_profile_id = setup.chain.extra_security_profile_id.clone();
+    settings.unblocker_mode = setup.chain.unblocker_mode;
+    settings.unblocker_profile_id = setup.chain.unblocker_profile_id.clone();
+    settings.proxy_listen_host = if base.allow_lan {
+        setup.listen_host.clone()
+    } else {
+        "127.0.0.1".to_string()
+    };
+    // A machine has one tunnel device, so only the setup the operating
+    // system points at may take it.
+    if !is_default && settings.proxy_mode == ProxyMode::Tun {
+        settings.proxy_mode = ProxyMode::ProxyOnly;
+    }
+    settings
+}
+
 impl LuminaRuntime {
     pub fn init(data_dir: PathBuf) -> Result<Self, String> {
         let storage = Arc::new(Storage::new(data_dir.clone())?);
@@ -98,35 +158,89 @@ impl LuminaRuntime {
         let groups = storage.load_groups();
         let (events, _) = broadcast::channel(256);
 
+        // A machine that was used before the setups existed gets one setup
+        // that carries everything it had: the ports, the subscription, the
+        // group, the routing rules and the chain.
+        let mut setups = storage.load_setups();
+        if setups.is_empty() {
+            let setup = migrate_to_setup(&settings, &rules, &persisted_state);
+            setups.push(setup);
+            let _ = storage.save_setups(&setups);
+        }
+        if !setups.iter().any(|s| s.default) {
+            setups[0].default = true;
+        }
+        if setups.iter().all(|s| s.profile_id.is_none() && s.group_id.is_none()) {
+            let first = profiles.first().map(|p| p.id.clone());
+            for setup in setups.iter_mut() {
+                if setup.default {
+                    setup.profile_id = first.clone();
+                    break;
+                }
+            }
+        }
+
+        // The setups that were up when the session ended come back up.
+        let mut connected: HashSet<String> = persisted_state
+            .connected_setups
+            .iter()
+            .filter(|id| setups.iter().any(|s| &s.id == *id))
+            .cloned()
+            .collect();
+        if persisted_state.was_connected {
+            if let Some(default) = setups.iter().find(|s| s.default) {
+                connected.insert(default.id.clone());
+            }
+        }
+
         Ok(Self {
             storage,
-            core: Arc::new(Mutex::new(CoreState::default())),
             profiles: Arc::new(Mutex::new(profiles)),
-            active_profile_id: Arc::new(Mutex::new(persisted_state.active_profile_id)),
-            was_connected: Arc::new(Mutex::new(persisted_state.was_connected)),
             settings: Arc::new(Mutex::new(settings)),
-            rules: Arc::new(Mutex::new(rules)),
+            setups: Arc::new(Mutex::new(setups)),
+            cores: Arc::new(Mutex::new(HashMap::new())),
             auth,
             events,
             speed_test_cancel: Arc::new(AtomicBool::new(false)),
             speed_test_running: Arc::new(AtomicBool::new(false)),
             groups: Arc::new(Mutex::new(groups)),
-            active_group_id: Arc::new(Mutex::new(persisted_state.active_group_id)),
             group_running: Arc::new(Mutex::new(HashSet::new())),
+            connected_setups: Arc::new(Mutex::new(connected)),
         })
     }
 
-    async fn persist_state(
-        &self,
-        active_profile_id: Option<String>,
-        was_connected: bool,
-    ) -> Result<(), String> {
-        let active_group_id = self.active_group_id.lock().await.clone();
+    /// Remembers what was up, so the next session can bring it back.
+    async fn persist_state(&self) -> Result<(), String> {
+        let default = self.default_setup().await;
+        let connected: Vec<String> = {
+            let guard = self.connected_setups.lock().await;
+            let mut ids: Vec<String> = guard.iter().cloned().collect();
+            ids.sort();
+            ids
+        };
+        let was_connected = match default.as_ref() {
+            Some(setup) => connected.iter().any(|id| id == &setup.id),
+            None => false,
+        };
         self.storage.save_state(&PersistedState {
-            active_profile_id,
+            active_profile_id: default.as_ref().and_then(|s| s.profile_id.clone()),
             was_connected,
-            active_group_id,
+            active_group_id: default.as_ref().and_then(|s| s.group_id.clone()),
+            connected_setups: connected,
         })
+    }
+
+    /// Marks a setup as up (or down) and remembers it for the next session.
+    async fn set_setup_connected(&self, setup_id: &str, connected: bool) {
+        {
+            let mut guard = self.connected_setups.lock().await;
+            if connected {
+                guard.insert(setup_id.to_string());
+            } else {
+                guard.remove(setup_id);
+            }
+        }
+        let _ = self.persist_state().await;
     }
 
     pub async fn maybe_auto_connect_on_startup(&self) {
@@ -134,46 +248,63 @@ impl LuminaRuntime {
             let settings = self.settings.lock().await;
             settings.auto_connect
         };
-        let was_connected = *self.was_connected.lock().await;
+        let connected = self.connected_setups.lock().await.clone();
         // A session that ended while connected comes back connected: logging
-        // out and in again, or a reboot, restores the same profile and node.
-        // The auto-connect setting forces a connection even when the previous
+        // out and in again, or a reboot, restores the same setups. The
+        // auto-connect setting forces a connection even when the previous
         // run ended disconnected.
-        if !auto_connect && !was_connected {
+        if !auto_connect && connected.is_empty() {
             return;
         }
-        {
-            let mut guard = self.core.lock().await;
-            push_log(
-                &mut guard,
-                Some(&self.events),
-                LogLevel::Info,
-                "core",
-                if was_connected {
-                    "Restoring the previous connection..."
-                } else {
-                    "Auto-connecting on service startup..."
-                },
-            );
-        }
-        // At boot the network may still be coming up, so retry a few times
-        // before giving up.
-        for attempt in 1..=5u32 {
-            match self.restore_connection().await {
-                Ok(()) => return,
-                Err(err) => {
-                    {
-                        let mut guard = self.core.lock().await;
-                        push_log(
-                            &mut guard,
-                            Some(&self.events),
-                            LogLevel::Warn,
-                            "core",
-                            format!("Auto-connect attempt {attempt} failed: {err}"),
-                        );
-                    }
-                    if attempt < 5 {
-                        tokio::time::sleep(Duration::from_secs(5)).await;
+        let setups = self.setup_list().await;
+        let wanted: Vec<String> = if connected.is_empty() {
+            setups
+                .iter()
+                .filter(|s| s.enabled && s.autostart)
+                .map(|s| s.id.clone())
+                .collect()
+        } else {
+            setups
+                .iter()
+                .filter(|s| connected.contains(&s.id))
+                .map(|s| s.id.clone())
+                .collect()
+        };
+        for setup_id in wanted {
+            let core = self.core_for(&setup_id).await;
+            {
+                let mut guard = core.lock().await;
+                push_log(
+                    &mut guard,
+                    Some(&self.events),
+                    LogLevel::Info,
+                    "core",
+                    if connected.is_empty() {
+                        "Auto-connecting on service startup..."
+                    } else {
+                        "Restoring the previous connection..."
+                    },
+                );
+            }
+            // At boot the network may still be coming up, so retry a few
+            // times before giving up.
+            for attempt in 1..=5u32 {
+                match self.restore_connection(&setup_id).await {
+                    Ok(()) => break,
+                    Err(err) => {
+                        {
+                            let mut guard = core.lock().await;
+                            push_log(
+                                &mut guard,
+                                Some(&self.events),
+                                LogLevel::Warn,
+                                "core",
+                                format!("Auto-connect attempt {attempt} failed: {err}"),
+                            );
+                        }
+                        if attempt < 5 {
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                        }
                     }
                 }
             }
@@ -183,10 +314,13 @@ impl LuminaRuntime {
     /// Connects and makes sure the tunnel really carries traffic. The
     /// remembered server can be down, so the other servers of the profile are
     /// tried until one answers.
-    async fn restore_connection(&self) -> Result<(), String> {
-        self.connect().await?;
+    async fn restore_connection(&self, setup_id: &str) -> Result<(), String> {
+        self.connect_setup(setup_id).await?;
 
-        let profile_id = match self.active_profile_id.lock().await.clone() {
+        let Some(setup) = self.setup_by_id(setup_id).await else {
+            return Ok(());
+        };
+        let profile_id = match setup.profile_id.clone() {
             Some(id) => id,
             None => return Ok(()),
         };
@@ -203,7 +337,7 @@ impl LuminaRuntime {
 
         // The core needs a moment before the first request goes through.
         for _ in 0..2 {
-            if self.tunnel_works().await {
+            if self.tunnel_works(setup_id).await {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -211,8 +345,9 @@ impl LuminaRuntime {
 
         // The remembered server is not carrying traffic: look for one that
         // does, closest first.
+        let core = self.core_for(setup_id).await;
         let clash_port = {
-            let guard = self.core.lock().await;
+            let guard = core.lock().await;
             guard.clash_api_port
         };
         let reachable = test_all_nodes(&nodes, None, 3000, "", 8, 1).await;
@@ -235,7 +370,7 @@ impl LuminaRuntime {
             if switch_active_proxy(clash_port, &node_tag(node)).await.is_err() {
                 continue;
             }
-            if !self.tunnel_works().await {
+            if !self.tunnel_works(setup_id).await {
                 continue;
             }
             // This server works: remember it and reconnect on it.
@@ -246,9 +381,9 @@ impl LuminaRuntime {
             {
                 continue;
             }
-            let _ = self.connect().await;
+            let _ = self.connect_setup(setup_id).await;
             {
-                let mut guard = self.core.lock().await;
+                let mut guard = core.lock().await;
                 push_log(
                     &mut guard,
                     Some(&self.events),
@@ -261,7 +396,7 @@ impl LuminaRuntime {
         }
 
         {
-            let mut guard = self.core.lock().await;
+            let mut guard = core.lock().await;
             push_log(
                 &mut guard,
                 Some(&self.events),
@@ -274,12 +409,12 @@ impl LuminaRuntime {
         Ok(())
     }
 
-    /// Whether the tunnel carries traffic right now: a request through the
-    /// local proxy has to come back from the far side.
-    async fn tunnel_works(&self) -> bool {
-        let mixed_port = {
-            let settings = self.settings.lock().await;
-            settings.mixed_port
+    /// Whether the tunnel of a setup carries traffic right now: a request
+    /// through the local proxy has to come back from the far side.
+    async fn tunnel_works(&self, setup_id: &str) -> bool {
+        let mixed_port = match self.setup_by_id(setup_id).await {
+            Some(setup) => setup.mixed_port,
+            None => return false,
         };
         let Ok(proxy) = reqwest::Proxy::http(format!("http://127.0.0.1:{mixed_port}")) else {
             return false;
@@ -317,20 +452,24 @@ impl LuminaRuntime {
             if settings.proxy_mode != ProxyMode::SystemProxy {
                 continue;
             }
+            let Some(setup) = self.default_setup().await else {
+                continue;
+            };
+            let core = self.core_for(&setup.id).await;
             let connected = {
-                let guard = self.core.lock().await;
+                let guard = core.lock().await;
                 guard.connection.status == ConnectionStatus::Connected
             };
             if !connected {
                 continue;
             }
-            if system_proxy_matches("127.0.0.1", settings.http_port) {
+            if system_proxy_matches("127.0.0.1", setup.http_port) {
                 continue;
             }
             if let Err(err) =
-                apply_system_proxy("127.0.0.1", settings.http_port, settings.mixed_port)
+                apply_system_proxy("127.0.0.1", setup.http_port, setup.mixed_port)
             {
-                let mut guard = self.core.lock().await;
+                let mut guard = core.lock().await;
                 push_log(
                     &mut guard,
                     Some(&self.events),
@@ -346,29 +485,119 @@ impl LuminaRuntime {
         self.storage.base_dir().to_path_buf()
     }
 
+    /// Every setup of the machine.
+    pub async fn setup_list(&self) -> Vec<Setup> {
+        self.setups.lock().await.clone()
+    }
+
+    /// The setup the operating system proxy points at.
+    pub async fn default_setup(&self) -> Option<Setup> {
+        let setups = self.setups.lock().await;
+        setups
+            .iter()
+            .find(|s| s.default)
+            .cloned()
+            .or_else(|| setups.first().cloned())
+    }
+
+    pub async fn setup_by_id(&self, setup_id: &str) -> Option<Setup> {
+        self.setups
+            .lock()
+            .await
+            .iter()
+            .find(|s| s.id == setup_id)
+            .cloned()
+    }
+
+    /// The core of a setup. Every setup gets its own core the first time it
+    /// needs one.
+    pub async fn core_for(&self, setup_id: &str) -> SharedCore {
+        let mut cores = self.cores.lock().await;
+        if let Some(core) = cores.get(setup_id) {
+            return Arc::clone(core);
+        }
+        let core = Arc::new(Mutex::new(CoreState {
+            setup_id: Some(setup_id.to_string()),
+            ..CoreState::default()
+        }));
+        cores.insert(setup_id.to_string(), Arc::clone(&core));
+        core
+    }
+
+    /// The core of the default setup: the one the interface reports on.
+    pub async fn default_core(&self) -> SharedCore {
+        match self.default_setup().await {
+            Some(setup) => self.core_for(&setup.id).await,
+            None => self.core_for("default").await,
+        }
+    }
+
+    /// The setups as the interface sees them.
+    pub async fn setup_views(&self) -> Vec<SetupView> {
+        let setups = self.setup_list().await;
+        let mut views = Vec::with_capacity(setups.len());
+        for setup in setups {
+            let core = self.core_for(&setup.id).await;
+            let (status, node_name, group_name, core_type) = {
+                let guard = core.lock().await;
+                (
+                    guard.connection.status,
+                    guard.connection.active_node_name.clone(),
+                    guard.connection.active_group_name.clone(),
+                    guard.active_core.clone(),
+                )
+            };
+            views.push(SetupView {
+                setup,
+                status,
+                active_node_name: node_name,
+                active_group_name: group_name,
+                core_type,
+            });
+        }
+        views
+    }
+
     pub async fn get_bootstrap_state(&self) -> Result<BootstrapState, String> {
         let profiles = self.profiles.lock().await.clone();
-        let active_profile_id = self.active_profile_id.lock().await.clone();
         let settings = self.settings.lock().await.clone();
-        let rules = self.rules.lock().await.clone();
-        let active_group_id = self.active_group_id.lock().await.clone();
+        let setups = self.setup_views().await;
+        let default = self.default_setup().await;
         let groups = self.group_views().await;
-        let core_guard = self.core.lock().await;
-        let connection = core_guard.connection.clone();
-        let logs = core_guard.logs.iter().cloned().collect();
+        let core_guard = self.default_core().await;
+        let (connection, mut logs): (ConnectionSnapshot, Vec<LogEntry>) = {
+            let guard = core_guard.lock().await;
+            (
+                guard.connection.clone(),
+                guard.logs.iter().cloned().collect(),
+            )
+        };
         drop(core_guard);
+        // Every core has its own log. The page shows them all.
+        for view in setups.iter() {
+            let setup = &view.setup;
+            if default.as_ref().map(|d| &d.id) == Some(&setup.id) {
+                continue;
+            }
+            let core = self.core_for(&setup.id).await;
+            let guard = core.lock().await;
+            logs.extend(guard.logs.iter().cloned());
+        }
+        logs.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+        logs.truncate(600);
         let core_info = query_core_info(&self.app_data_dir(), &settings);
 
         Ok(BootstrapState {
             profiles,
-            active_profile_id,
+            active_profile_id: default.as_ref().and_then(|s| s.profile_id.clone()),
             settings,
-            rules,
+            rules: default.as_ref().map(|s| s.rules.clone()).unwrap_or_default(),
             connection,
             core_info,
             logs,
             groups,
-            active_group_id,
+            active_group_id: default.as_ref().and_then(|s| s.group_id.clone()),
+            setups,
         })
     }
 
@@ -400,13 +629,9 @@ impl LuminaRuntime {
         let mut profiles = self.profiles.lock().await;
         profiles.push(profile.clone());
         self.storage.save_profiles(&profiles)?;
+        drop(profiles);
 
-        let mut active_id = self.active_profile_id.lock().await;
-        if active_id.is_none() {
-            *active_id = Some(profile.id.clone());
-            let was_connected = *self.was_connected.lock().await;
-            self.persist_state(active_id.clone(), was_connected).await?;
-        }
+        self.adopt_profile(&profile.id).await?;
         Ok(profile)
     }
 
@@ -501,13 +726,9 @@ impl LuminaRuntime {
         let mut profiles = self.profiles.lock().await;
         profiles.push(profile.clone());
         self.storage.save_profiles(&profiles)?;
+        drop(profiles);
 
-        let mut active_id = self.active_profile_id.lock().await;
-        if active_id.is_none() {
-            *active_id = Some(profile.id.clone());
-            let was_connected = *self.was_connected.lock().await;
-            self.persist_state(active_id.clone(), was_connected).await?;
-        }
+        self.adopt_profile(&profile.id).await?;
         Ok(profile)
     }
 
@@ -599,16 +820,51 @@ impl LuminaRuntime {
         Ok(updated)
     }
 
+    /// Gives a subscription to the default setup when it does not have one.
+    async fn adopt_profile(&self, profile_id: &str) -> Result<(), String> {
+        let mut setups = self.setups.lock().await;
+        if setups.iter().any(|s| s.profile_id.as_deref() == Some(profile_id)) {
+            return Ok(());
+        }
+        let mut changed = false;
+        for setup in setups.iter_mut() {
+            if setup.default && setup.profile_id.is_none() {
+                setup.profile_id = Some(profile_id.to_string());
+                changed = true;
+                break;
+            }
+        }
+        if changed {
+            let snapshot = setups.clone();
+            drop(setups);
+            self.storage.save_setups(&snapshot)?;
+            let _ = self.persist_state().await;
+        }
+        Ok(())
+    }
+
     pub async fn delete_profile(&self, profile_id: String) -> Result<(), String> {
         let mut profiles = self.profiles.lock().await;
         profiles.retain(|p| p.id != profile_id);
         self.storage.save_profiles(&profiles)?;
+        let replacement = profiles.first().map(|p| p.id.clone());
+        drop(profiles);
 
-        let mut active_id = self.active_profile_id.lock().await;
-        if active_id.as_deref() == Some(&profile_id) {
-            *active_id = profiles.first().map(|p| p.id.clone());
-            let was_connected = *self.was_connected.lock().await;
-            self.persist_state(active_id.clone(), was_connected).await?;
+        // A setup that ran through the deleted subscription falls back to
+        // another one.
+        let mut setups = self.setups.lock().await;
+        let mut changed = false;
+        for setup in setups.iter_mut() {
+            if setup.profile_id.as_deref() == Some(profile_id.as_str()) {
+                setup.profile_id = replacement.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            let snapshot = setups.clone();
+            drop(setups);
+            self.storage.save_setups(&snapshot)?;
+            let _ = self.persist_state().await;
         }
         Ok(())
     }
@@ -620,10 +876,20 @@ impl LuminaRuntime {
         }
         drop(profiles);
 
-        let mut active_id = self.active_profile_id.lock().await;
-        *active_id = Some(profile_id);
-        let was_connected = *self.was_connected.lock().await;
-        self.persist_state(active_id.clone(), was_connected).await?;
+        let mut setups = self.setups.lock().await;
+        let mut changed = false;
+        for setup in setups.iter_mut() {
+            if setup.default {
+                setup.profile_id = Some(profile_id.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            let snapshot = setups.clone();
+            drop(setups);
+            self.storage.save_setups(&snapshot)?;
+            let _ = self.persist_state().await;
+        }
         Ok(())
     }
 
@@ -632,17 +898,27 @@ impl LuminaRuntime {
         profile_id: String,
         node_id: String,
     ) -> Result<(), String> {
-        // A server picked by hand leaves the group the tunnel was running through.
-        let had_group = {
-            let mut guard = self.active_group_id.lock().await;
-            let had = guard.is_some();
-            *guard = None;
-            had
-        };
-        if had_group {
-            let was_connected = *self.was_connected.lock().await;
-            let active_profile = self.active_profile_id.lock().await.clone();
-            let _ = self.persist_state(active_profile, was_connected).await;
+        // A server picked by hand leaves the group the tunnel was running
+        // through. Only the default setup is driven by that choice, so the
+        // other setups keep the group they are bound to.
+        let default_id = self.default_setup().await.map(|s| s.id);
+        {
+            let mut setups = self.setups.lock().await;
+            let mut had = false;
+            for setup in setups.iter_mut() {
+                if setup.group_id.is_some()
+                    && default_id.as_deref() == Some(setup.id.as_str())
+                {
+                    had = true;
+                    setup.group_id = None;
+                }
+            }
+            let snapshot = setups.clone();
+            drop(setups);
+            if had {
+                let _ = self.storage.save_setups(&snapshot);
+                let _ = self.persist_state().await;
+            }
         }
 
         let is_auto = node_id == "auto";
@@ -674,8 +950,9 @@ impl LuminaRuntime {
             (tag, name)
         };
 
+        let core = self.default_core().await;
         let (is_connected, clash_port, active_core) = {
-            let mut guard = self.core.lock().await;
+            let mut guard = core.lock().await;
             let connected = guard.connection.status == ConnectionStatus::Connected;
             if connected && guard.connection.active_profile_id.as_deref() == Some(&profile_id) {
                 guard.connection.active_node_id = if is_auto { None } else { Some(node_id) };
@@ -691,7 +968,9 @@ impl LuminaRuntime {
                     let _ = switch_active_proxy(clash_port, &selected_tag).await;
                 }
                 CoreType::Xray | CoreType::PattCore => {
-                    let _ = self.connect().await;
+                    if let Some(id) = default_id {
+                        let _ = self.connect_setup(&id).await;
+                    }
                 }
             }
         }
@@ -715,7 +994,8 @@ impl LuminaRuntime {
                 .find(|n| n.id == node_id)
                 .cloned()
                 .ok_or_else(|| "Node not found".to_string())?;
-            let guard = self.core.lock().await;
+            let core = self.default_core().await;
+            let guard = core.lock().await;
             let port = if guard.connection.status == ConnectionStatus::Connected
                 && guard.active_core == CoreType::SingBox
             {
@@ -762,7 +1042,8 @@ impl LuminaRuntime {
         }
 
         if let Some(ref err) = res.error {
-            let mut guard = self.core.lock().await;
+            let core = self.default_core().await;
+            let mut guard = core.lock().await;
             push_log(
                 &mut guard,
                 Some(&self.events),
@@ -785,7 +1066,8 @@ impl LuminaRuntime {
                 .iter()
                 .find(|p| p.id == profile_id)
                 .ok_or_else(|| "Profile not found".to_string())?;
-            let guard = self.core.lock().await;
+            let core = self.default_core().await;
+            let guard = core.lock().await;
             let port = if guard.connection.status == ConnectionStatus::Connected
                 && guard.active_core == CoreType::SingBox
             {
@@ -837,7 +1119,8 @@ impl LuminaRuntime {
         }
 
         if fail_count > 0 {
-            let mut guard = self.core.lock().await;
+            let core = self.default_core().await;
+            let mut guard = core.lock().await;
             let sample = first_error.unwrap_or_default();
             push_log(
                 &mut guard,
@@ -868,7 +1151,8 @@ impl LuminaRuntime {
             up_url,
             settings_snapshot,
         ) = {
-            let guard = self.core.lock().await;
+            let core = self.default_core().await;
+            let guard = core.lock().await;
             let settings = self.settings.lock().await;
             let existing = guard.connection.status == ConnectionStatus::Connected
                 && guard.active_core == CoreType::SingBox;
@@ -913,7 +1197,8 @@ impl LuminaRuntime {
                         let _ = self.storage.save_profiles(&profiles);
                     }
                 }
-                let mut guard = self.core.lock().await;
+                let core = self.default_core().await;
+                let mut guard = core.lock().await;
                 push_log(
                     &mut guard,
                     Some(&self.events),
@@ -1047,7 +1332,8 @@ impl LuminaRuntime {
         }
 
         if let Some(ref err) = combined_error {
-            let mut guard = self.core.lock().await;
+            let core = self.default_core().await;
+            let mut guard = core.lock().await;
             push_log(
                 &mut guard,
                 Some(&self.events),
@@ -1086,7 +1372,8 @@ impl LuminaRuntime {
             up_url,
             settings_snapshot,
         ) = {
-            let guard = self.core.lock().await;
+            let core = self.default_core().await;
+            let guard = core.lock().await;
             let mut settings = self.settings.lock().await;
             settings.speed_test_direction = direction.clone();
             settings.speed_test_size_mb = size_mb.clamp(1, 50);
@@ -1131,7 +1418,7 @@ impl LuminaRuntime {
         let running_flag = Arc::clone(&self.speed_test_running);
         let profiles_arc = Arc::clone(&self.profiles);
         let storage_arc = Arc::clone(&self.storage);
-        let core_arc = Arc::clone(&self.core);
+        let core_arc = self.default_core().await;
         let events_tx = self.events.clone();
         let app_data_dir = self.app_data_dir();
         let size_bytes = (size_mb.clamp(1, 50) as usize) * 1_000_000;
@@ -1427,7 +1714,8 @@ impl LuminaRuntime {
             up_url,
             settings_snapshot,
         ) = {
-            let guard = self.core.lock().await;
+            let core = self.default_core().await;
+            let guard = core.lock().await;
             let mut settings = self.settings.lock().await;
             settings.speed_test_direction = direction.clone();
             settings.speed_test_size_mb = size_mb.clamp(1, 50);
@@ -1461,7 +1749,7 @@ impl LuminaRuntime {
         let running_flag = Arc::clone(&self.speed_test_running);
         let profiles_arc = Arc::clone(&self.profiles);
         let storage_arc = Arc::clone(&self.storage);
-        let core_arc = Arc::clone(&self.core);
+        let core_arc = self.default_core().await;
         let events_tx = self.events.clone();
         let app_data_dir = self.app_data_dir();
         let size_bytes = (size_mb.clamp(1, 50) as usize) * 1_000_000;
@@ -1670,7 +1958,8 @@ impl LuminaRuntime {
 
     pub async fn get_active_auto_node(&self) -> Result<Option<String>, String> {
         let (is_connected, clash_port, active_profile_id, active_core) = {
-            let guard = self.core.lock().await;
+            let core = self.default_core().await;
+            let guard = core.lock().await;
             (
                 guard.connection.status == ConnectionStatus::Connected,
                 guard.clash_api_port,
@@ -1693,30 +1982,75 @@ impl LuminaRuntime {
         Ok(name)
     }
 
+    /// Brings every setup that is up.
     pub async fn connect(&self) -> Result<(), String> {
-        let active_id = self
-            .active_profile_id
-            .lock()
+        let setups = self.setup_list().await;
+        let default = self.default_setup().await;
+        let mut last_error = None;
+        let mut connected_any = false;
+        for setup in setups {
+            if !setup.enabled {
+                continue;
+            }
+            // The default setup comes first: it is the one the whole
+            // interface is about.
+            let first = default.as_ref().map(|d| d.id == setup.id).unwrap_or(false);
+            if !first && !self.is_setup_connected(&setup.id).await {
+                // A setup the user did not start stays down.
+                continue;
+            }
+            match self.connect_setup(&setup.id).await {
+                Ok(()) => connected_any = true,
+                Err(err) => {
+                    if first && last_error.is_none() {
+                        last_error = Some(err);
+                    }
+                }
+            }
+        }
+        if connected_any {
+            return Ok(());
+        }
+        match last_error {
+            Some(err) => Err(err),
+            None => Err("No setup is enabled.".to_string()),
+        }
+    }
+
+    async fn is_setup_connected(&self, setup_id: &str) -> bool {
+        self.connected_setups.lock().await.contains(setup_id)
+    }
+
+    /// Brings one setup up. It runs its own core, on its own ports, with its
+    /// own rules and its own chain.
+    pub async fn connect_setup(&self, setup_id: &str) -> Result<(), String> {
+        let setup = self
+            .setup_by_id(setup_id)
             .await
-            .clone()
-            .ok_or_else(|| "No active profile selected. Add or select a profile first.".to_string())?;
+            .ok_or_else(|| "Setup not found.".to_string())?;
+
+        let group_id = setup.group_id.clone();
+        let profile_id = setup.profile_id.clone();
 
         let (profile, all_profiles) = {
             let profiles = self.profiles.lock().await;
-            let p = profiles
-                .iter()
-                .find(|p| p.id == active_id)
-                .cloned()
-                .ok_or_else(|| "Active profile not found.".to_string())?;
+            let p = match profile_id.as_ref() {
+                Some(id) => profiles
+                    .iter()
+                    .find(|p| &p.id == id)
+                    .cloned()
+                    .ok_or_else(|| "The subscription of this setup was not found.".to_string())?,
+                None => profiles
+                    .first()
+                    .cloned()
+                    .ok_or_else(|| "No subscription selected. Add or select a profile first.".to_string())?,
+            };
             (p, profiles.clone())
         };
 
         let groups = self.groups.lock().await.clone();
-        let active_group_id = self.active_group_id.lock().await.clone();
         let plans = build_group_plans(&groups, &all_profiles);
-        let active_group = groups
-            .iter()
-            .find(|g| Some(&g.id) == active_group_id.as_ref());
+        let active_group = groups.iter().find(|g| Some(&g.id) == group_id.as_ref());
         let active_plan = active_group.and_then(|group| {
             plans
                 .iter()
@@ -1725,7 +2059,7 @@ impl LuminaRuntime {
         });
 
         if profile.nodes.is_empty() && active_plan.is_none() {
-            return Err("Active profile has no proxy nodes.".to_string());
+            return Err("The subscription of this setup has no proxy nodes.".to_string());
         }
 
         // The server a group points at: the picked one, the fastest, or the first.
@@ -1755,8 +2089,9 @@ impl LuminaRuntime {
             }
         };
 
-        let settings = self.settings.lock().await.clone();
-        let rules = self.rules.lock().await.clone();
+        let base_settings = self.settings.lock().await.clone();
+        let settings = effective_settings(&base_settings, &setup, setup.default);
+        let rules = setup.rules.clone();
         // Xray has no selector: a group becomes a balancer, and Xray sends
         // the traffic to the fastest server that answers.
         let xray_group = active_group.map(|group| XrayGroupPlan {
@@ -1776,7 +2111,7 @@ impl LuminaRuntime {
                 &settings,
                 &rules,
                 &plans,
-                active_group_id.as_deref(),
+                group_id.as_deref(),
             ),
             CoreType::Xray | CoreType::PattCore => generate_xray_config(
                 &profile,
@@ -1799,8 +2134,9 @@ impl LuminaRuntime {
             configured_nodes.extend(plan.members.iter().map(|node| node.id.clone()));
         }
 
+        let core = self.core_for(setup_id).await;
         start_core(
-            &self.core,
+            &core,
             &self.events,
             &self.app_data_dir(),
             &settings,
@@ -1808,56 +2144,68 @@ impl LuminaRuntime {
             profile.id,
             node_id,
             node_name,
+            Some(setup_id.to_string()),
         )
         .await?;
 
         {
-            let mut guard = self.core.lock().await;
+            let mut guard = core.lock().await;
             guard.configured_nodes = configured_nodes;
-        }
-
-        {
-            let mut guard = self.core.lock().await;
-            guard.connection.active_group_id = active_group_id.clone();
+            guard.connection.active_group_id = group_id.clone();
             guard.connection.active_group_name = active_plan.as_ref().map(|p| p.name.clone());
             emit_status(&guard, &self.events);
         }
 
-        if settings.proxy_mode == ProxyMode::SystemProxy {
-            if let Err(err) =
-                apply_system_proxy("127.0.0.1", settings.http_port, settings.mixed_port)
-            {
-                let mut guard = self.core.lock().await;
-                push_log(
-                    &mut guard,
-                    Some(&self.events),
-                    LogLevel::Warn,
-                    "system-proxy",
-                    format!("Could not set OS system proxy automatically: {err}"),
-                );
+        // Only the setup the operating system points at takes over the
+        // system proxy.
+        if setup.default {
+            if settings.proxy_mode == ProxyMode::SystemProxy {
+                if let Err(err) =
+                    apply_system_proxy("127.0.0.1", setup.http_port, setup.mixed_port)
+                {
+                    let mut guard = core.lock().await;
+                    push_log(
+                        &mut guard,
+                        Some(&self.events),
+                        LogLevel::Warn,
+                        "system-proxy",
+                        format!("Could not set OS system proxy automatically: {err}"),
+                    );
+                }
+            } else {
+                let _ = clear_system_proxy();
             }
-        } else {
-            let _ = clear_system_proxy();
         }
 
-        {
-            let mut wc = self.was_connected.lock().await;
-            *wc = true;
-            let active = self.active_profile_id.lock().await.clone();
-            let _ = self.persist_state(active, true).await;
-        }
-
+        self.set_setup_connected(setup_id, true).await;
         Ok(())
     }
 
+    /// Takes every setup down.
     pub async fn disconnect(&self) -> Result<(), String> {
-        let res = stop_core(&self.core, &self.events, true).await;
-        {
-            let mut wc = self.was_connected.lock().await;
-            *wc = false;
-            let active = self.active_profile_id.lock().await.clone();
-            let _ = self.persist_state(active, false).await;
+        let setups = self.setup_list().await;
+        let mut last_error = None;
+        for setup in setups {
+            if let Err(err) = self.disconnect_setup(&setup.id).await {
+                last_error = Some(err);
+            }
         }
+        match last_error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    /// Takes one setup down.
+    pub async fn disconnect_setup(&self, setup_id: &str) -> Result<(), String> {
+        let core = self.core_for(setup_id).await;
+        let is_default = self
+            .default_setup()
+            .await
+            .map(|s| s.id == setup_id)
+            .unwrap_or(false);
+        let res = stop_core(&core, &self.events, is_default).await;
+        self.set_setup_connected(setup_id, false).await;
         res
     }
 
@@ -1868,16 +2216,30 @@ impl LuminaRuntime {
         Ok(settings)
     }
 
-    pub async fn save_route_rules(&self, rules: Vec<RouteRule>) -> Result<Vec<RouteRule>, String> {
-        self.storage.save_rules(&rules)?;
-        let mut guard = self.rules.lock().await;
-        *guard = rules.clone();
+    /// The routing rules of a setup.
+    pub async fn save_setup_rules(
+        &self,
+        setup_id: String,
+        rules: Vec<RouteRule>,
+    ) -> Result<Vec<RouteRule>, String> {
+        let mut setups = self.setups.lock().await;
+        let setup = setups
+            .iter_mut()
+            .find(|s| s.id == setup_id)
+            .ok_or_else(|| "Setup not found.".to_string())?;
+        setup.rules = rules.clone();
+        let snapshot = setups.clone();
+        drop(setups);
+        self.storage.save_setups(&snapshot)?;
         Ok(rules)
     }
 
     pub async fn clear_logs(&self) -> Result<(), String> {
-        let mut guard = self.core.lock().await;
-        guard.logs.clear();
+        let cores: Vec<SharedCore> = self.cores.lock().await.values().cloned().collect();
+        for core in cores {
+            let mut guard = core.lock().await;
+            guard.logs.clear();
+        }
         Ok(())
     }
 
@@ -1893,33 +2255,40 @@ impl LuminaRuntime {
     ) -> Result<CoreInfo, String> {
         let settings = self.settings.lock().await.clone();
         let target = core_type.unwrap_or_else(|| settings.core_type.clone());
+        let core = self.default_core().await;
         download_core_binary(
             &self.app_data_dir(),
             &settings,
             target,
             tag,
-            &self.core,
+            &core,
             &self.events,
         )
         .await
     }
-
-    pub async fn export_active_singbox_config(&self) -> Result<String, String> {
-        let active_id = self
-            .active_profile_id
-            .lock()
+    /// The configuration a setup would run, as text.
+    pub async fn export_setup_config(&self, setup_id: &str) -> Result<String, String> {
+        let setup = self
+            .setup_by_id(setup_id)
             .await
-            .clone()
-            .ok_or_else(|| "No active profile selected.".to_string())?;
-        let profiles = self.profiles.lock().await;
-        let profile = profiles
-            .iter()
-            .find(|p| p.id == active_id)
-            .ok_or_else(|| "Active profile not found.".to_string())?;
-        let settings = self.settings.lock().await.clone();
-        let rules = self.rules.lock().await.clone();
+            .ok_or_else(|| "Setup not found.".to_string())?;
+        let profiles = self.profiles.lock().await.clone();
+        let profile = match setup.profile_id.as_ref() {
+            Some(id) => profiles
+                .iter()
+                .find(|p| &p.id == id)
+                .cloned()
+                .ok_or_else(|| "The subscription of this setup was not found.".to_string())?,
+            None => profiles
+                .first()
+                .cloned()
+                .ok_or_else(|| "No subscription selected.".to_string())?,
+        };
+        let base_settings = self.settings.lock().await.clone();
+        let settings = effective_settings(&base_settings, &setup, setup.default);
+        let rules = setup.rules.clone();
         let groups = self.groups.lock().await.clone();
-        let active_group_id = self.active_group_id.lock().await.clone();
+        let active_group_id = setup.group_id.clone();
         let plans = build_group_plans(&groups, &profiles);
         let group_node = active_group_id
             .as_ref()
@@ -1945,7 +2314,7 @@ impl LuminaRuntime {
             });
         let cfg = match settings.core_type {
             CoreType::SingBox => generate_singbox_config(
-                profile,
+                &profile,
                 &profiles,
                 &settings,
                 &rules,
@@ -1953,7 +2322,7 @@ impl LuminaRuntime {
                 active_group_id.as_deref(),
             ),
             CoreType::Xray | CoreType::PattCore => generate_xray_config(
-                profile,
+                &profile,
                 &profiles,
                 &settings,
                 &rules,
@@ -1991,6 +2360,234 @@ impl LuminaRuntime {
         Ok(warp_cfg)
     }
 
+    /// The setups that run through a group.
+    async fn setups_using_group(&self, group_id: &str) -> Vec<String> {
+        self.setups
+            .lock()
+            .await
+            .iter()
+            .filter(|s| s.group_id.as_deref() == Some(group_id))
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// The running cores that carry a group. Every setup that uses the group
+    /// shares the same server, so all of them are switched together.
+    async fn cores_using_group(&self, group_id: &str) -> Vec<(SharedCore, u16)> {
+        let mut out = Vec::new();
+        for setup_id in self.setups_using_group(group_id).await {
+            let core = self.core_for(&setup_id).await;
+            let (connected, port) = {
+                let guard = core.lock().await;
+                (
+                    guard.connection.status == ConnectionStatus::Connected,
+                    guard.clash_api_port,
+                )
+            };
+            if connected {
+                out.push((core, port));
+            }
+        }
+        out
+    }
+
+    /// The group the default setup runs through.
+    async fn default_group_id(&self) -> Option<String> {
+        self.default_setup().await.and_then(|s| s.group_id)
+    }
+
+    // ---------------------------------------------------------------- setups
+
+    /// Creates a setup. It gets its own ports, so it can run next to the
+    /// other ones.
+    pub async fn create_setup(
+        &self,
+        name: String,
+        mixed_port: Option<u16>,
+        http_port: Option<u16>,
+    ) -> Result<SetupView, String> {
+        let base = self.settings.lock().await.clone();
+        let setups = self.setup_list().await;
+        let mut used: Vec<u16> = setups.iter().map(|s| s.mixed_port).collect();
+        used.extend(setups.iter().map(|s| s.http_port));
+        used.extend(setups.iter().map(|s| s.clash_api_port));
+
+        let mixed = match mixed_port {
+            Some(port) if port > 0 => port,
+            _ => free_port(&used)?,
+        };
+        used.push(mixed);
+        let http = match http_port {
+            Some(port) if port > 0 => port,
+            _ => free_port(&used)?,
+        };
+        used.push(http);
+        let clash = free_port(&used)?;
+
+        let setup = Setup {
+            id: Uuid::new_v4().to_string(),
+            name: if name.trim().is_empty() {
+                format!("Setup {}", setups.len() + 1)
+            } else {
+                name.trim().to_string()
+            },
+            mixed_port: mixed,
+            http_port: http,
+            clash_api_port: clash,
+            listen_host: base.proxy_listen_host.clone(),
+            profile_id: None,
+            group_id: None,
+            rules: Vec::new(),
+            region_preset: base.region_preset,
+            chain: SetupChain {
+                status: ChainStatus::None,
+                extra_security_mode: base.extra_security_mode,
+                extra_security_profile_id: base.extra_security_profile_id.clone(),
+                unblocker_mode: base.unblocker_mode,
+                unblocker_profile_id: base.unblocker_profile_id.clone(),
+            },
+            enabled: true,
+            autostart: false,
+            default: false,
+        };
+
+        let mut all = self.setups.lock().await;
+        all.push(setup.clone());
+        let snapshot = all.clone();
+        drop(all);
+        self.storage.save_setups(&snapshot)?;
+
+        self.setup_view(&setup.id)
+            .await
+            .ok_or_else(|| "Setup not found.".to_string())
+    }
+
+    /// Saves a setup. The ports of two setups never share a number.
+    pub async fn update_setup(&self, mut setup: Setup) -> Result<SetupView, String> {
+        let mut setups = self.setups.lock().await;
+        let Some(existing) = setups.iter().find(|s| s.id == setup.id).cloned() else {
+            return Err("Setup not found.".to_string());
+        };
+        if setup.name.trim().is_empty() {
+            setup.name = existing.name.clone();
+        }
+        // The chain and the rules are taken as they come: the interface sends
+        // the whole setup, so a chain that was turned off stays off.
+
+        let others: Vec<&Setup> = setups.iter().filter(|s| s.id != setup.id).collect();
+        for other in &others {
+            if other.mixed_port == setup.mixed_port {
+                return Err(format!(
+                    "The port {} is already used by the setup '{}'.",
+                    setup.mixed_port, other.name
+                ));
+            }
+            if other.http_port == setup.http_port {
+                return Err(format!(
+                    "The port {} is already used by the setup '{}'.",
+                    setup.http_port, other.name
+                ));
+            }
+        }
+
+        // Only one setup is the default.
+        if setup.default {
+            for other in setups.iter_mut() {
+                if other.id != setup.id {
+                    other.default = false;
+                }
+            }
+        }
+
+        let index = setups
+            .iter()
+            .position(|s| s.id == setup.id)
+            .ok_or_else(|| "Setup not found.".to_string())?;
+        setups[index] = setup.clone();
+        let snapshot = setups.clone();
+        drop(setups);
+        self.storage.save_setups(&snapshot)?;
+
+        self.setup_view(&setup.id)
+            .await
+            .ok_or_else(|| "Setup not found.".to_string())
+    }
+
+    /// The setup the operating system proxy points at.
+    pub async fn set_default_setup(&self, setup_id: String) -> Result<SetupView, String> {
+        let mut setups = self.setups.lock().await;
+        if !setups.iter().any(|s| s.id == setup_id) {
+            return Err("Setup not found.".to_string());
+        }
+        for setup in setups.iter_mut() {
+            setup.default = setup.id == setup_id;
+        }
+        let snapshot = setups.clone();
+        drop(setups);
+        self.storage.save_setups(&snapshot)?;
+
+        // The system proxy follows the default setup: point it at the new
+        // one, or give it back to the system when the new one is down.
+        let setup = self.setup_by_id(&setup_id).await;
+        if let Some(setup) = setup {
+            let core = self.core_for(&setup.id).await;
+            let connected = {
+                let guard = core.lock().await;
+                guard.connection.status == ConnectionStatus::Connected
+            };
+            let settings = self.settings.lock().await.clone();
+            if connected && settings.proxy_mode == ProxyMode::SystemProxy {
+                let _ = apply_system_proxy(
+                    "127.0.0.1",
+                    setup.http_port,
+                    setup.mixed_port,
+                );
+            } else {
+                let _ = clear_system_proxy();
+            }
+        }
+
+        self.setup_view(&setup_id)
+            .await
+            .ok_or_else(|| "Setup not found.".to_string())
+    }
+
+    /// Removes a setup and takes its core down.
+    pub async fn delete_setup(&self, setup_id: String) -> Result<(), String> {
+        let mut setups = self.setups.lock().await;
+        if setups.len() <= 1 {
+            return Err("A machine needs at least one setup.".to_string());
+        }
+        let Some(index) = setups.iter().position(|s| s.id == setup_id) else {
+            return Err("Setup not found.".to_string());
+        };
+        let was_default = setups[index].default;
+        setups.remove(index);
+        if was_default {
+            if let Some(first) = setups.first_mut() {
+                first.default = true;
+            }
+        }
+        let snapshot = setups.clone();
+        drop(setups);
+        self.storage.save_setups(&snapshot)?;
+
+        // The setup that held the system proxy is gone: give the port back
+        // to the system before the new default takes over.
+        let core = self.core_for(&setup_id).await;
+        stop_core(&core, &self.events, was_default).await?;
+        self.connected_setups.lock().await.remove(&setup_id);
+        let _ = self.persist_state().await;
+        Ok(())
+    }
+
+    pub async fn setup_view(&self, setup_id: &str) -> Option<SetupView> {
+        self.setup_views()
+            .await
+            .into_iter()
+            .find(|view| view.setup.id == setup_id)
+    }
+
     // ---------------------------------------------------------------- groups
 
     /// The groups as the interface sees them.
@@ -1998,7 +2595,7 @@ impl LuminaRuntime {
         let groups = self.groups.lock().await.clone();
         let profiles = self.profiles.lock().await.clone();
         let running = self.group_running.lock().await.clone();
-        let active_group_id = self.active_group_id.lock().await.clone();
+        let active_group_id = self.default_group_id().await;
         let configured = self.configured_node_ids().await;
         let mut views = build_group_views(&groups, &profiles, &running, active_group_id.as_deref());
         for view in views.iter_mut() {
@@ -2103,8 +2700,21 @@ impl LuminaRuntime {
         let mut groups = self.groups.lock().await.clone();
         groups.retain(|g| g.id != group_id);
         self.store_groups(groups).await?;
-        if self.active_group_id.lock().await.as_deref() == Some(group_id.as_str()) {
-            self.set_active_group(None).await?;
+        // Every setup that ran through the group goes back to its
+        // subscription.
+        let mut setups = self.setups.lock().await;
+        let mut changed = false;
+        for setup in setups.iter_mut() {
+            if setup.group_id.as_deref() == Some(group_id.as_str()) {
+                setup.group_id = None;
+                changed = true;
+            }
+        }
+        if changed {
+            let snapshot = setups.clone();
+            drop(setups);
+            self.storage.save_setups(&snapshot)?;
+            let _ = self.persist_state().await;
         }
         Ok(())
     }
@@ -2167,25 +2777,17 @@ impl LuminaRuntime {
             self.store_groups(groups).await?;
         }
 
-        let (connected, active_group_id) = {
-            let guard = self.core.lock().await;
-            (
-                guard.connection.status == ConnectionStatus::Connected,
-                guard.connection.active_group_id.clone(),
-            )
-        };
-
-        if connected && active_group_id.as_deref() == Some(group_id.as_str()) {
-            if let Err(err) = self.switch_group_server(&group_id, &fingerprint).await {
-                let mut guard = self.core.lock().await;
-                push_log(
-                    &mut guard,
-                    Some(&self.events),
-                    LogLevel::Warn,
-                    "group",
-                    format!("Could not switch the group server: {err}"),
-                );
-            }
+        // Every setup that carries the group is pointed at the same server.
+        if let Err(err) = self.switch_group_server(&group_id, &fingerprint).await {
+            let core = self.default_core().await;
+            let mut guard = core.lock().await;
+            push_log(
+                &mut guard,
+                Some(&self.events),
+                LogLevel::Warn,
+                "group",
+                format!("Could not switch the group server: {err}"),
+            );
         }
 
         self.group_view(&group_id)
@@ -2208,16 +2810,27 @@ impl LuminaRuntime {
             }
         }
 
+        // The default setup is the one the interface drives.
         {
-            let mut guard = self.active_group_id.lock().await;
-            *guard = group_id.clone();
+            let mut setups = self.setups.lock().await;
+            let mut changed = false;
+            for setup in setups.iter_mut() {
+                if setup.default {
+                    setup.group_id = group_id.clone();
+                    changed = true;
+                }
+            }
+            let snapshot = setups.clone();
+            drop(setups);
+            if changed {
+                self.storage.save_setups(&snapshot)?;
+                let _ = self.persist_state().await;
+            }
         }
-        let was_connected = *self.was_connected.lock().await;
-        let active_profile = self.active_profile_id.lock().await.clone();
-        self.persist_state(active_profile, was_connected).await?;
 
         let connected = {
-            let guard = self.core.lock().await;
+            let core = self.default_core().await;
+            let guard = core.lock().await;
             guard.connection.status == ConnectionStatus::Connected
         };
         if connected {
@@ -2430,10 +3043,10 @@ impl LuminaRuntime {
 
         // Point the tunnel at the server the group picked. The core keeps
         // running: the traffic is never interrupted.
-        let active_group_id = self.active_group_id.lock().await.clone();
-        if active_group_id.as_deref() == Some(group_id) {
+        if !self.setups_using_group(group_id).await.is_empty() {
             if let Err(err) = self.apply_group_choice(group_id).await {
-                let mut guard = self.core.lock().await;
+                let core = self.default_core().await;
+                let mut guard = core.lock().await;
                 push_log(
                     &mut guard,
                     Some(&self.events),
@@ -2451,7 +3064,8 @@ impl LuminaRuntime {
         }
 
         {
-            let mut guard = self.core.lock().await;
+            let core = self.default_core().await;
+            let mut guard = core.lock().await;
             push_log(
                 &mut guard,
                 Some(&self.events),
@@ -2490,46 +3104,49 @@ impl LuminaRuntime {
             }
         }
 
-        let (connected, clash_port, active_core) = {
-            let guard = self.core.lock().await;
-            (
-                guard.connection.status == ConnectionStatus::Connected,
-                guard.clash_api_port,
-                guard.active_core.clone(),
-            )
-        };
-        if !connected {
-            return Ok(Some(chosen.name));
-        }
-
-        match active_core {
-            CoreType::SingBox => {
-                switch_group_proxy(clash_port, &group_tag(group_id), &node_tag(&chosen))
-                    .await
-                    .map_err(|err| format!("Could not switch the group server: {err}"))?;
-            }
-            CoreType::Xray | CoreType::PattCore => {
-                // A group that Xray balances picks its own server: it probes
-                // the servers and sends the traffic to the best one, without
-                // a restart. Only a group the user picks by hand is part of
-                // the configuration.
-                let groups = self.groups.lock().await.clone();
-                let manual = groups
-                    .iter()
-                    .find(|g| g.id == group_id)
-                    .map(|g| g.kind == GroupKind::Select)
-                    .unwrap_or(false);
-                if manual {
-                    self.connect().await?;
+        // Every setup that carries the group is pointed at the same server.
+        let mut last_error = None;
+        for (core, clash_port) in self.cores_using_group(group_id).await {
+            let active_core = {
+                let guard = core.lock().await;
+                guard.active_core.clone()
+            };
+            match active_core {
+                CoreType::SingBox => {
+                    if let Err(err) =
+                        switch_group_proxy(clash_port, &group_tag(group_id), &node_tag(&chosen)).await
+                    {
+                        last_error = Some(format!("Could not switch the group server: {err}"));
+                    }
+                }
+                CoreType::Xray | CoreType::PattCore => {
+                    // A group that Xray balances picks its own server: it
+                    // probes the servers and sends the traffic to the best
+                    // one, without a restart. Only a group the user picks by
+                    // hand is part of the configuration.
+                    let groups = self.groups.lock().await.clone();
+                    let manual = groups
+                        .iter()
+                        .find(|g| g.id == group_id)
+                        .map(|g| g.kind == GroupKind::Select)
+                        .unwrap_or(false);
+                    if manual {
+                        let setup_id = core.lock().await.setup_id.clone();
+                        if let Some(id) = setup_id {
+                            let _ = self.connect_setup(&id).await;
+                        }
+                    }
                 }
             }
+            {
+                let mut guard = core.lock().await;
+                guard.connection.active_node_id = Some(chosen.id.clone());
+                guard.connection.active_node_name = Some(chosen.name.clone());
+                emit_status(&guard, &self.events);
+            }
         }
-
-        {
-            let mut guard = self.core.lock().await;
-            guard.connection.active_node_id = Some(chosen.id.clone());
-            guard.connection.active_node_name = Some(chosen.name.clone());
-            emit_status(&guard, &self.events);
+        if let Some(err) = last_error {
+            return Err(err);
         }
 
         Ok(Some(chosen.name))
@@ -2556,26 +3173,31 @@ impl LuminaRuntime {
             .map(|(_, node)| node.clone())
             .ok_or_else(|| "This server is not in the group.".to_string())?;
 
-        let (connected, clash_port, active_core) = {
-            let guard = self.core.lock().await;
-            (
-                guard.connection.status == ConnectionStatus::Connected,
-                guard.clash_api_port,
-                guard.active_core.clone(),
-            )
-        };
-        if !connected {
-            return Err("The tunnel is down.".to_string());
+        let mut last_error = None;
+        for (core, clash_port) in self.cores_using_group(group_id).await {
+            let active_core = {
+                let guard = core.lock().await;
+                guard.active_core.clone()
+            };
+            match active_core {
+                CoreType::SingBox => {
+                    if let Err(err) =
+                        switch_group_proxy(clash_port, &group_tag(group_id), &node_tag(&node)).await
+                    {
+                        last_error = Some(err);
+                    }
+                }
+                CoreType::Xray | CoreType::PattCore => {
+                    let setup_id = core.lock().await.setup_id.clone();
+                    if let Some(id) = setup_id {
+                        let _ = self.connect_setup(&id).await;
+                    }
+                }
+            }
         }
-
-        match active_core {
-            CoreType::SingBox => {
-                switch_group_proxy(clash_port, &group_tag(group_id), &node_tag(&node)).await
-            }
-            CoreType::Xray | CoreType::PattCore => {
-                self.connect().await?;
-                Ok(())
-            }
+        match last_error {
+            Some(err) => Err(err),
+            None => Ok(()),
         }
     }
 
@@ -2609,7 +3231,8 @@ impl LuminaRuntime {
         };
 
         let (connected, clash_port, active_core) = {
-            let guard = self.core.lock().await;
+            let core = self.default_core().await;
+            let guard = core.lock().await;
             (
                 guard.connection.status == ConnectionStatus::Connected,
                 guard.clash_api_port,
@@ -2633,10 +3256,15 @@ impl LuminaRuntime {
         test_all_nodes(&nodes, clash_port, timeout_ms, &test_url, concurrency, retries).await
     }
 
-    /// The servers the running configuration knows.
+    /// The servers the running configurations know.
     async fn configured_node_ids(&self) -> HashSet<String> {
-        let guard = self.core.lock().await;
-        guard.configured_nodes.clone()
+        let cores: Vec<SharedCore> = self.cores.lock().await.values().cloned().collect();
+        let mut ids = HashSet::new();
+        for core in cores {
+            let guard = core.lock().await;
+            ids.extend(guard.configured_nodes.iter().cloned());
+        }
+        ids
     }
 
     /// Keeps the automatic groups healthy, minute by minute.
@@ -2649,7 +3277,8 @@ impl LuminaRuntime {
                 let runtime = Arc::clone(&self);
                 tokio::spawn(async move {
                     if let Err(err) = runtime.run_group_policy(&group_id, refresh).await {
-                        let mut guard = runtime.core.lock().await;
+                        let core = runtime.default_core().await;
+                        let mut guard = core.lock().await;
                         push_log(
                             &mut guard,
                             Some(&runtime.events),
@@ -2664,7 +3293,8 @@ impl LuminaRuntime {
                 let runtime = Arc::clone(&self);
                 tokio::spawn(async move {
                     if let Err(err) = runtime.run_group_speed_test(&group_id).await {
-                        let mut guard = runtime.core.lock().await;
+                        let core = runtime.default_core().await;
+                        let mut guard = core.lock().await;
                         push_log(
                             &mut guard,
                             Some(&runtime.events),
@@ -2813,6 +3443,18 @@ fn pick_free_port() -> Result<u16, String> {
     Ok(port)
 }
 
+/// A port nobody uses yet: not one of the setups, and not one the machine
+/// has taken.
+fn free_port(used: &[u16]) -> Result<u16, String> {
+    for _ in 0..50 {
+        let port = pick_free_port()?;
+        if !used.contains(&port) {
+            return Ok(port);
+        }
+    }
+    Err("Could not find a free port for the setup.".to_string())
+}
+
 async fn spawn_ephemeral_core(
     app_data_dir: &std::path::Path,
     settings: &AppSettings,
@@ -2854,7 +3496,10 @@ async fn spawn_ephemeral_core(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ProxyNode, ProxyProtocol, TlsSettings, TransportSettings};
+    use crate::models::{
+        ChainMode, ProxyNode, ProxyProtocol, RegionPreset, RuleAction, RuleMatchType,
+        TlsSettings, TransportSettings,
+    };
 
     fn node(id: &str, name: &str) -> ProxyNode {
         ProxyNode {
@@ -2917,5 +3562,78 @@ mod tests {
         assert!(!repair_profiles(&mut profiles));
         assert_eq!(profiles[0].nodes[0].id, "a");
         assert_eq!(profiles[0].nodes[1].id, "b");
+    }
+
+    #[test]
+    fn a_setup_takes_the_ports_and_the_rules_of_the_old_tunnel() {
+        let settings = AppSettings::default();
+        let state = PersistedState {
+            active_profile_id: Some("p1".into()),
+            active_group_id: Some("g1".into()),
+            ..Default::default()
+        };
+        let rules = vec![RouteRule {
+            id: "r1".into(),
+            enabled: true,
+            match_type: RuleMatchType::DomainSuffix,
+            value: ".example.com".into(),
+            action: RuleAction::Direct,
+            note: None,
+        }];
+
+        let setup = migrate_to_setup(&settings, &rules, &state);
+
+        assert_eq!(setup.mixed_port, settings.mixed_port);
+        assert_eq!(setup.http_port, settings.http_port);
+        assert_eq!(setup.profile_id.as_deref(), Some("p1"));
+        assert_eq!(setup.group_id.as_deref(), Some("g1"));
+        assert_eq!(setup.rules.len(), 1);
+        assert!(setup.default);
+    }
+
+    #[test]
+    fn a_setup_runs_with_its_own_ports_and_chain() {
+        let base = AppSettings::default();
+        let setup = Setup {
+            id: "s2".into(),
+            name: "Games".into(),
+            mixed_port: 20000,
+            http_port: 20001,
+            clash_api_port: 20002,
+            region_preset: RegionPreset::China,
+            chain: SetupChain {
+                status: ChainStatus::Unblocker,
+                extra_security_mode: ChainMode::Warp,
+                extra_security_profile_id: None,
+                unblocker_mode: ChainMode::Profile,
+                unblocker_profile_id: Some("p2".into()),
+            },
+            ..Setup::default()
+        };
+
+        let settings = effective_settings(&base, &setup, false);
+
+        assert_eq!(settings.mixed_port, 20000);
+        assert_eq!(settings.http_port, 20001);
+        assert_eq!(settings.clash_api_port, 20002);
+        assert_eq!(settings.region_preset, RegionPreset::China);
+        assert_eq!(settings.chain_status, ChainStatus::Unblocker);
+        assert_eq!(settings.unblocker_mode, ChainMode::Profile);
+        assert_eq!(settings.unblocker_profile_id.as_deref(), Some("p2"));
+    }
+
+    #[test]
+    fn only_the_default_setup_may_take_the_tunnel_device() {
+        let base = AppSettings {
+            proxy_mode: ProxyMode::Tun,
+            ..AppSettings::default()
+        };
+        let setup = Setup::default();
+
+        let other = effective_settings(&base, &setup, false);
+        let main = effective_settings(&base, &setup, true);
+
+        assert_eq!(other.proxy_mode, ProxyMode::ProxyOnly);
+        assert_eq!(main.proxy_mode, ProxyMode::Tun);
     }
 }

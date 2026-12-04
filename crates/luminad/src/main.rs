@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use lumina_core::auth::AuthManager;
-use lumina_core::core_manager::stop_core;
 use lumina_core::server::{default_bind_addr, serve_http};
 use lumina_core::service::{
     default_data_dir, disable_on_boot, enable_on_boot, install_unit, restart_service,
@@ -179,7 +178,7 @@ async fn serve(args: &[String]) -> Result<(), String> {
         res = serve_http(rt, bind, port, web_dir) => res,
         _ = shutdown_signal => {
             eprintln!("luminad: shutting down...");
-            let _ = stop_core(&rt_shutdown.core, &rt_shutdown.events, true).await;
+            let _ = rt_shutdown.disconnect().await;
             Ok(())
         }
     }

@@ -14,6 +14,8 @@ import type {
   Profile,
   RouteRule,
   ServiceStatus,
+  Setup,
+  SetupView,
   SpeedTestDirection,
   SpeedTestNodeResult,
   SpeedTestProgress,
@@ -285,8 +287,29 @@ export const api = {
   disconnect: () => callCommand<void>("disconnect"),
   saveSettings: (settings: AppSettings) =>
     callCommand<AppSettings>("save_settings", { settings }),
-  saveRouteRules: (rules: RouteRule[]) =>
-    callCommand<RouteRule[]>("save_route_rules", { rules }),
+  saveRouteRules: (rules: RouteRule[], setupId?: string) =>
+    callCommand<RouteRule[]>("save_route_rules", {
+      rules,
+      ...(setupId ? { setupId } : {}),
+    }),
+  getSetups: () => callCommand<SetupView[]>("get_setups"),
+  createSetup: (name: string, mixedPort?: number, httpPort?: number) =>
+    callCommand<SetupView>("create_setup", {
+      name,
+      ...(mixedPort ? { mixedPort } : {}),
+      ...(httpPort ? { httpPort } : {}),
+    }),
+  updateSetup: (setup: Setup) => callCommand<SetupView>("update_setup", { setup }),
+  setDefaultSetup: (setupId: string) =>
+    callCommand<SetupView>("set_default_setup", { setupId }),
+  deleteSetup: (setupId: string) =>
+    callCommand<void>("delete_setup", { setupId }),
+  connectSetup: (setupId: string) =>
+    callCommand<void>("connect_setup", { setupId }),
+  disconnectSetup: (setupId: string) =>
+    callCommand<void>("disconnect_setup", { setupId }),
+  exportSetupConfig: (setupId: string) =>
+    callCommand<string>("export_setup_config", { setupId }),
   clearLogs: () => callCommand<void>("clear_logs"),
   getCoreInfo: () => callCommand<CoreInfo>("get_core_info"),
   downloadCore: (coreType?: CoreType, tag?: string) =>

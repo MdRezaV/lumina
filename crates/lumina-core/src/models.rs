@@ -346,7 +346,7 @@ impl Default for ProxyMode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum RegionPreset {
     Global,
@@ -362,7 +362,7 @@ impl Default for RegionPreset {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum RuleMatchType {
     Domain,
@@ -372,7 +372,7 @@ pub enum RuleMatchType {
     Port,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum RuleAction {
     Proxy,
@@ -406,7 +406,7 @@ impl Default for ThemeMode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ChainStatus {
     None,
@@ -420,7 +420,7 @@ impl Default for ChainStatus {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ChainMode {
     Warp,
@@ -840,7 +840,7 @@ impl Default for AppSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ConnectionStatus {
     Disconnected,
@@ -856,6 +856,103 @@ impl Default for ConnectionStatus {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SetupChain {
+    pub status: ChainStatus,
+    pub extra_security_mode: ChainMode,
+    pub extra_security_profile_id: Option<String>,
+    pub unblocker_mode: ChainMode,
+    pub unblocker_profile_id: Option<String>,
+}
+
+impl Default for SetupChain {
+    fn default() -> Self {
+        Self {
+            status: ChainStatus::None,
+            extra_security_mode: ChainMode::Warp,
+            extra_security_profile_id: None,
+            unblocker_mode: ChainMode::Warp,
+            unblocker_profile_id: None,
+        }
+    }
+}
+
+/// One independent proxy endpoint: its own port, its own subscription or
+/// group, its own routing rules and its own chain.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Setup {
+    pub id: String,
+    pub name: String,
+    /// SOCKS5 and HTTP on one port.
+    pub mixed_port: u16,
+    /// Plain HTTP, for the applications that ask for it.
+    pub http_port: u16,
+    /// The port of the core's own control API. It is not a proxy port.
+    pub clash_api_port: u16,
+    pub listen_host: String,
+    /// The subscription this setup runs, when it does not run through a group.
+    pub profile_id: Option<String>,
+    /// The group this setup runs through. A group wins over a subscription.
+    pub group_id: Option<String>,
+    /// The routing rules of this setup.
+    pub rules: Vec<RouteRule>,
+    pub region_preset: RegionPreset,
+    pub chain: SetupChain,
+    pub enabled: bool,
+    /// Bring this setup up when the service starts.
+    pub autostart: bool,
+    /// The setup the operating system proxy points at.
+    pub default: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: "Default".to_string(),
+            mixed_port: 12334,
+            http_port: 12335,
+            clash_api_port: 16756,
+            listen_host: "127.0.0.1".to_string(),
+            profile_id: None,
+            group_id: None,
+            rules: Vec::new(),
+            region_preset: RegionPreset::BypassLan,
+            chain: SetupChain::default(),
+            enabled: true,
+            autostart: true,
+            default: true,
+        }
+    }
+}
+
+/// A setup as the interface sees it: the settings plus what the core is
+/// doing right now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupView {
+    #[serde(flatten)]
+    pub setup: Setup,
+    pub status: ConnectionStatus,
+    pub active_node_name: Option<String>,
+    pub active_group_name: Option<String>,
+    pub core_type: CoreType,
+}
+
+impl SetupView {
+    pub fn new(setup: Setup, status: ConnectionStatus, core_type: CoreType) -> Self {
+        Self {
+            setup,
+            status,
+            active_node_name: None,
+            active_group_name: None,
+            core_type,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionSnapshot {
@@ -868,6 +965,9 @@ pub struct ConnectionSnapshot {
     /// The group the tunnel runs through, when one is active.
     pub active_group_id: Option<String>,
     pub active_group_name: Option<String>,
+    /// The setup this connection belongs to.
+    #[serde(default)]
+    pub setup_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -878,6 +978,9 @@ pub struct TrafficStats {
     pub total_up: u64,
     pub total_down: u64,
     pub uptime_secs: u64,
+    /// The setup this traffic belongs to.
+    #[serde(default)]
+    pub setup_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -896,6 +999,9 @@ pub struct LogEntry {
     pub level: LogLevel,
     pub source: String,
     pub message: String,
+    /// The setup the line came from.
+    #[serde(default)]
+    pub setup_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -933,6 +1039,9 @@ pub struct BootstrapState {
     pub groups: Vec<GroupView>,
     #[serde(default)]
     pub active_group_id: Option<String>,
+    /// Every setup of the machine, with what its core is doing.
+    #[serde(default)]
+    pub setups: Vec<SetupView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -942,6 +1051,9 @@ pub struct PersistedState {
     pub was_connected: bool,
     /// The group the tunnel should come back up with.
     pub active_group_id: Option<String>,
+    /// The setups that were up when the session ended.
+    #[serde(default)]
+    pub connected_setups: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

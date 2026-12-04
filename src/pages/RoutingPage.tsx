@@ -1,6 +1,7 @@
-import React, { useState } from "react"
+import React, { useEffect, useState } from "react"
 import { Check, Plus, Trash2 } from "lucide-react"
 import { PageBody, PageHeader } from "../components/PageHeader"
+import { SetupPicker } from "../components/SetupPicker"
 import { Button } from "../components/ui/button"
 import { Card, CardContent } from "../components/ui/card"
 import { Field, FieldGroup, FieldLabel } from "../components/ui/field"
@@ -39,18 +40,28 @@ const ACTIONS: { value: RuleAction; label: string }[] = [
 ];
 
 export function RoutingPage() {
-  const { settings, rules, saveSettings, saveRouteRules, showToast } =
+  const { setups, defaultSetup, saveRouteRules, updateSetup, showToast } =
     useLumina();
 
+  const [setupId, setSetupId] = useState<string | null>(null);
   const [matchType, setMatchType] = useState<RuleMatchType>("domainSuffix");
   const [value, setValue] = useState("");
   const [action, setAction] = useState<RuleAction>("direct");
   const [note, setNote] = useState("");
 
+  // The rules belong to a setup. The default one is the one shown first.
+  useEffect(() => {
+    if (setupId && setups.some((s) => s.id === setupId)) return;
+    setSetupId(defaultSetup?.id ?? setups[0]?.id ?? null);
+  }, [setups, defaultSetup, setupId]);
+
+  const setup = setups.find((s) => s.id === setupId) ?? null;
+  const rules = setup?.rules ?? [];
+
   const handleRegionChange = async (preset: string) => {
-    if (!preset || preset === settings.regionPreset) return;
+    if (!setup || !preset || preset === setup.regionPreset) return;
     try {
-      await saveSettings({ ...settings, regionPreset: preset as RegionPreset });
+      await updateSetup({ ...setup, regionPreset: preset as RegionPreset });
       showToast(`Region preset set to ${preset}`, "success");
     } catch (err) {
       showToast(String(err), "error");
@@ -59,7 +70,7 @@ export function RoutingPage() {
 
   const handleAddRule = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!value.trim()) return;
+    if (!setup || !value.trim()) return;
     const nextRule: RouteRule = {
       id: crypto.randomUUID(),
       enabled: true,
@@ -68,20 +79,23 @@ export function RoutingPage() {
       action,
       note: note.trim() || null,
     };
-    await saveRouteRules([...rules, nextRule]);
+    await saveRouteRules([...rules, nextRule], setup.id);
     setValue("");
     setNote("");
     showToast("Route rule added", "success");
   };
 
   const toggleRule = async (id: string) => {
+    if (!setup) return;
     await saveRouteRules(
       rules.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r)),
+      setup.id,
     );
   };
 
   const deleteRule = async (id: string) => {
-    await saveRouteRules(rules.filter((r) => r.id !== id));
+    if (!setup) return;
+    await saveRouteRules(rules.filter((r) => r.id !== id), setup.id);
   };
 
   return (
@@ -89,6 +103,18 @@ export function RoutingPage() {
       <PageHeader
         title="Routing"
         description="Decide which traffic travels through the proxy and which goes out directly."
+        actions={
+          setups.length > 1 ? (
+            <SetupPicker
+              setups={setups}
+              value={setupId}
+              onValueChange={setSetupId}
+              fallbackId={defaultSetup?.id}
+              className="w-56"
+              ariaLabel="Setup"
+            />
+          ) : undefined
+        }
       />
 
       <PageBody>
@@ -106,12 +132,12 @@ export function RoutingPage() {
             <ToggleGroup
               type="single"
               variant="outline"
-              value={settings.regionPreset}
+              value={setup?.regionPreset ?? "bypassLan"}
               onValueChange={handleRegionChange}
               className="grid h-auto w-full grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5"
             >
               {REGION_PRESETS.map((preset) => {
-                const active = settings.regionPreset === preset.id;
+                const active = setup?.regionPreset === preset.id;
                 return (
                   <ToggleGroupItem
                     key={preset.id}
@@ -188,7 +214,7 @@ export function RoutingPage() {
                     />
                   </Field>
 
-                  <Field className="w-full sm:min-w-[150px] sm:flex-1">
+                  <Field className="w-full sm:w-[150px] sm:flex-1">
                     <FieldLabel htmlFor="rule-note">Note</FieldLabel>
                     <Input
                       id="rule-note"

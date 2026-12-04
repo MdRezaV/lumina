@@ -185,7 +185,7 @@ export function SettingsPage() {
     <div className="flex h-full flex-col">
       <PageHeader
         title="Settings"
-        description="Appearance, inbound ports, DNS, TLS tricks and the proxy core."
+        description="Appearance, DNS, TLS tricks and the proxy core."
         actions={
           <Button
             type="button"
@@ -346,7 +346,8 @@ export function SettingsPage() {
                     Inbound &amp; listener
                   </h2>
                   <p className="mt-0.5 text-[13px] text-muted-foreground">
-                    The local ports other applications connect to.
+                    The local ports other applications connect to. Every setup
+                    has its own ports, so they are edited on the Setups page.
                   </p>
                 </div>
 
@@ -386,41 +387,6 @@ export function SettingsPage() {
                       />
                     </Field>
                   )}
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <Field>
-                    <FieldLabel htmlFor="mixed-port">Mixed port</FieldLabel>
-                    <Input
-                      id="mixed-port"
-                      type="number"
-                      value={draft.mixedPort}
-                      onChange={(e) => update("mixedPort", Number(e.target.value))}
-                      className="tabular-nums"
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="http-port">HTTP port</FieldLabel>
-                    <Input
-                      id="http-port"
-                      type="number"
-                      value={draft.httpPort}
-                      onChange={(e) => update("httpPort", Number(e.target.value))}
-                      className="tabular-nums"
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="clash-port">Clash / Xray API port</FieldLabel>
-                    <Input
-                      id="clash-port"
-                      type="number"
-                      value={draft.clashApiPort}
-                      onChange={(e) =>
-                        update("clashApiPort", Number(e.target.value))
-                      }
-                      className="tabular-nums"
-                    />
-                  </Field>
                 </div>
 
                 <div className="flex flex-col gap-4 border-t border-hairline pt-5">

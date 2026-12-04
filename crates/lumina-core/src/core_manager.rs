@@ -63,6 +63,8 @@ pub struct CoreState {
     pub clash_api_port: u16,
     /// The servers the running configuration knows, by node id.
     pub configured_nodes: HashSet<String>,
+    /// The setup this core belongs to.
+    pub setup_id: Option<String>,
 }
 
 impl Default for CoreState {
@@ -75,6 +77,7 @@ impl Default for CoreState {
             stats_task: None,
             clash_api_port: 16756,
             configured_nodes: HashSet::new(),
+            setup_id: None,
         }
     }
 }
@@ -95,6 +98,7 @@ pub fn push_log(
         level,
         source: source.to_string(),
         message: message.into(),
+        setup_id: state.setup_id.clone(),
     };
     if state.logs.len() >= MAX_LOGS {
         state.logs.pop_front();
@@ -466,7 +470,14 @@ pub async fn start_core(
     profile_id: String,
     node_id: Option<String>,
     node_name: Option<String>,
+    setup_id: Option<String>,
 ) -> Result<(), String> {
+    // The setup is stamped on the core before anything is stopped, so the
+    // events of the old run still carry the setup they belong to.
+    {
+        let mut guard = core.lock().await;
+        guard.setup_id = setup_id.clone();
+    }
     stop_core(core, events, false).await?;
 
     let core_type = settings.core_type.clone();
@@ -476,14 +487,19 @@ pub async fn start_core(
         format!("{label} core is not installed. Download it from Home or Settings.")
     })?;
 
-    let config_path = app_data_dir.join("runtime-config.json");
+    let config_name = match setup_id.as_deref() {
+        Some(id) => format!("runtime-config-{id}.json"),
+        None => "runtime-config.json".to_string(),
+    };
+    let config_path = app_data_dir.join(&config_name);
     let config_str = serde_json::to_string_pretty(&config_json)
         .map_err(|e| format!("Failed to serialize {label} config: {e}"))?;
     fs::write(&config_path, config_str)
-        .map_err(|e| format!("Failed to write runtime-config.json: {e}"))?;
+        .map_err(|e| format!("Failed to write {config_name}: {e}"))?;
 
     {
         let mut guard = core.lock().await;
+        guard.setup_id = setup_id.clone();
         guard.active_core = core_type.clone();
         guard.connection = ConnectionSnapshot {
             status: ConnectionStatus::Connecting,
@@ -494,6 +510,7 @@ pub async fn start_core(
             connected_since: None,
             active_group_id: None,
             active_group_name: None,
+            setup_id: setup_id.clone(),
         };
         guard.clash_api_port = settings.clash_api_port;
         emit_status(&guard, events);
@@ -582,6 +599,7 @@ pub async fn start_core(
             connected_since: None,
             active_group_id: None,
             active_group_name: None,
+            setup_id: setup_id.clone(),
         };
         emit_status(&guard, events);
         push_log(&mut guard, Some(events), LogLevel::Error, "core", msg.clone());
@@ -594,6 +612,7 @@ pub async fn start_core(
     let events_for_stats = events.clone();
     let bin_for_stats = bin.clone();
     let stats_core_type = core_type.clone();
+    let stats_setup_id = setup_id.clone();
 
     let stats_task = tokio::spawn(async move {
         match stats_core_type {
@@ -625,6 +644,7 @@ pub async fn start_core(
                                             total_up,
                                             total_down,
                                             uptime_secs: uptime,
+                                            setup_id: stats_setup_id.clone(),
                                         };
                                         let _ = events_for_stats.send(LuminaEvent::Stats(stats));
                                     }
@@ -725,6 +745,7 @@ pub async fn start_core(
                         total_up,
                         total_down,
                         uptime_secs: uptime,
+                        setup_id: stats_setup_id.clone(),
                     }));
                 }
             }
@@ -744,6 +765,7 @@ pub async fn start_core(
             connected_since: Some(now_ts),
             active_group_id: None,
             active_group_name: None,
+            setup_id: setup_id.clone(),
         };
         emit_status(&guard, events);
         push_log(
@@ -796,9 +818,13 @@ pub async fn stop_core(
             connected_since: None,
             active_group_id: None,
             active_group_name: None,
+            setup_id: guard.setup_id.clone(),
         };
         emit_status(&guard, events);
-        let _ = events.send(LuminaEvent::Stats(TrafficStats::default()));
+        let _ = events.send(LuminaEvent::Stats(TrafficStats {
+            setup_id: guard.setup_id.clone(),
+            ..TrafficStats::default()
+        }));
         if child_opt.is_some() {
             push_log(&mut guard, Some(events), LogLevel::Info, "core", "Disconnected");
         }

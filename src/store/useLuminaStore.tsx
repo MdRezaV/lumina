@@ -36,6 +36,8 @@ import type {
   ProxyNode,
   RouteRule,
   ServiceStatus,
+  Setup,
+  SetupView,
   SpeedTestDirection,
   SpeedTestNodeResult,
   SpeedTestProgress,
@@ -181,6 +183,8 @@ interface LuminaContextValue {
   activeNode: ProxyNode | null;
   settings: AppSettings;
   rules: RouteRule[];
+  setups: SetupView[];
+  defaultSetup: SetupView | null;
   groups: GroupView[];
   activeGroupId: string | null;
   activeGroup: GroupView | null;
@@ -223,7 +227,18 @@ interface LuminaContextValue {
   ) => Promise<void>;
   cancelSpeedTest: () => Promise<void>;
   saveSettings: (next: AppSettings) => Promise<void>;
-  saveRouteRules: (next: RouteRule[]) => Promise<void>;
+  saveRouteRules: (next: RouteRule[], setupId?: string) => Promise<void>;
+  refreshSetups: () => Promise<void>;
+  createSetup: (
+    name: string,
+    mixedPort?: number,
+    httpPort?: number
+  ) => Promise<void>;
+  updateSetup: (setup: Setup) => Promise<void>;
+  deleteSetup: (setupId: string) => Promise<void>;
+  setDefaultSetup: (setupId: string) => Promise<void>;
+  connectSetup: (setupId: string) => Promise<void>;
+  disconnectSetup: (setupId: string) => Promise<void>;
   createGroup: (
     name: string,
     kind: GroupKind,
@@ -305,6 +320,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [rules, setRules] = useState<RouteRule[]>([]);
+  const [setups, setSetups] = useState<SetupView[]>([]);
+  // Read inside the event handlers, which are set up once.
+  const defaultSetupIdRef = useRef<string | null>(null);
   const [groups, setGroups] = useState<GroupView[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [connection, setConnection] = useState<ConnectionSnapshot>({
@@ -384,6 +402,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       };
       setSettings(mergedSettings);
       setRules(data.rules);
+      setSetups(data.setups ?? []);
       setGroups(data.groups ?? []);
       setActiveGroupId(data.activeGroupId ?? null);
       setConnection(data.connection);
@@ -397,6 +416,13 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       setLoading(false);
     }
   }, [showToast]);
+
+  // --- setups ---------------------------------------------------------------
+
+  const refreshSetups = useCallback(async () => {
+    const views = await api.getSetups();
+    setSetups(views);
+  }, []);
 
   const checkConnectionAndAuth = useCallback(async () => {
     setLoading(true);
@@ -572,9 +598,30 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     if (!isAuthorized) return;
     const unlisteners: Promise<() => void>[] = [
       onStatusEvent((snap) => {
-        setConnection(snap);
+        const setupId = snap.setupId ?? null;
+        if (setupId) {
+          // Every setup has its own state. The one that is not the default
+          // only shows up in its own card.
+          setSetups((prev) =>
+            prev.map((s) =>
+              s.id === setupId
+                ? {
+                    ...s,
+                    status: snap.status,
+                    activeNodeName: snap.activeNodeName ?? s.activeNodeName,
+                    activeGroupName: snap.activeGroupName ?? s.activeGroupName,
+                  }
+                : s
+            )
+          );
+        }
+        if (!setupId || setupId === defaultSetupIdRef.current) {
+          setConnection(snap);
+        }
       }),
       onStatsEvent((s) => {
+        const setupId = s.setupId ?? null;
+        if (setupId && setupId !== defaultSetupIdRef.current) return;
         speedWindow.current = [
           ...speedWindow.current,
           { up: s.upSpeed, down: s.downSpeed },
@@ -590,9 +637,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         );
         setStats({ ...s, upSpeed, downSpeed });
       }),
-      onLogEvent((entry) =>
-        setLogs((prev) => [...prev.slice(-599), entry])
-      ),
+      onLogEvent((entry) => {
+        setLogs((prev) => [...prev.slice(-599), entry]);
+      }),
       onSpeedProgressEvent((prog) => {
         setSpeedTestProgress(prog.running ? prog : null);
         if (prog.lastNodeId) {
@@ -702,13 +749,32 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     [groups, activeGroupId]
   );
 
+  // The setup that holds the system proxy. Everything the interface shows
+  // as "the tunnel" follows it.
+  const defaultSetup = useMemo(
+    () => setups.find((s) => s.default) ?? setups[0] ?? null,
+    [setups]
+  );
+
+  // Read inside the event handlers, which are set up once.
+  defaultSetupIdRef.current = defaultSetup?.id ?? null;
+
+  // The big switch on the home page belongs to the default setup. The other
+  // setups keep whatever state they are in.
   const toggleConnect = useCallback(async () => {
+    const setupId = defaultSetupIdRef.current;
     try {
       if (
         connection.status === "connected" ||
         connection.status === "connecting"
       ) {
-        await api.disconnect();
+        if (setupId) {
+          await api.disconnectSetup(setupId);
+        } else {
+          await api.disconnect();
+        }
+      } else if (setupId) {
+        await api.connectSetup(setupId);
       } else {
         await api.connect();
       }
@@ -780,10 +846,14 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
-  const setActiveProfile = useCallback(async (profileId: string) => {
-    await api.setActiveProfile(profileId);
-    setActiveProfileId(profileId);
-  }, []);
+  const setActiveProfile = useCallback(
+    async (profileId: string) => {
+      await api.setActiveProfile(profileId);
+      setActiveProfileId(profileId);
+      await refreshSetups();
+    },
+    [refreshSetups]
+  );
 
   const selectProxyNode = useCallback(
     async (profileId: string, nodeId: string) => {
@@ -1062,10 +1132,78 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const saveRouteRules = useCallback(async (next: RouteRule[]) => {
-    const saved = await api.saveRouteRules(next);
-    setRules(saved);
+  const saveRouteRules = useCallback(
+    async (next: RouteRule[], setupId?: string) => {
+      const target = setupId ?? null;
+      const saved = await api.saveRouteRules(next, target ?? undefined);
+      setSetups((prev) => {
+        if (!target) return prev;
+        return prev.map((s) => (s.id === target ? { ...s, rules: saved } : s));
+      });
+      if (!target || target === defaultSetupIdRef.current) {
+        setRules(saved);
+      }
+    },
+    []
+  );
+
+  const createSetup = useCallback(
+    async (name: string, mixedPort?: number, httpPort?: number) => {
+      const view = await api.createSetup(name, mixedPort, httpPort);
+      setSetups((prev) => [...prev, view]);
+      showToast(`Created setup "${view.name}"`, "success");
+    },
+    [showToast]
+  );
+
+  const updateSetup = useCallback(async (setup: Setup) => {
+    const view = await api.updateSetup(setup);
+    setSetups((prev) => prev.map((s) => (s.id === view.id ? view : s)));
   }, []);
+
+  const deleteSetup = useCallback(
+    async (setupId: string) => {
+      await api.deleteSetup(setupId);
+      setSetups((prev) => prev.filter((s) => s.id !== setupId));
+      showToast("Setup deleted", "info");
+    },
+    [showToast]
+  );
+
+  const setDefaultSetup = useCallback(
+    async (setupId: string) => {
+      await api.setDefaultSetup(setupId);
+      await refreshSetups();
+      showToast("The default setup changed", "success");
+    },
+    [refreshSetups, showToast]
+  );
+
+  const connectSetup = useCallback(
+    async (setupId: string) => {
+      try {
+        await api.connectSetup(setupId);
+        await refreshSetups();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+        throw err;
+      }
+    },
+    [refreshSetups, showToast]
+  );
+
+  const disconnectSetup = useCallback(
+    async (setupId: string) => {
+      try {
+        await api.disconnectSetup(setupId);
+        await refreshSetups();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+        throw err;
+      }
+    },
+    [refreshSetups, showToast]
+  );
 
   const replaceGroup = useCallback((view: GroupView) => {
     setGroups((prev) =>
@@ -1133,7 +1271,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     async (groupId: string | null) => {
       await api.setActiveGroup(groupId);
       setActiveGroupId(groupId);
-      await refreshGroups();
+      await Promise.all([refreshGroups(), refreshSetups()]);
       showToast(
         groupId
           ? "The tunnel now runs through this group"
@@ -1141,7 +1279,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         "success"
       );
     },
-    [refreshGroups, showToast]
+    [refreshGroups, refreshSetups, showToast]
   );
 
   const saveGroupPolicy = useCallback(
@@ -1232,6 +1370,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     activeNode,
     settings,
     rules,
+    setups,
+    defaultSetup,
     groups,
     activeGroupId,
     activeGroup,
@@ -1262,6 +1402,13 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     cancelSpeedTest,
     saveSettings,
     saveRouteRules,
+    refreshSetups,
+    createSetup,
+    updateSetup,
+    deleteSetup,
+    setDefaultSetup,
+    connectSetup,
+    disconnectSetup,
     createGroup,
     updateGroup,
     deleteGroup,

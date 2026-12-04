@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{de::DeserializeOwned, Serialize};
 
-use crate::models::{AppSettings, PersistedState, Profile, ProxyGroup, RouteRule};
+use crate::models::{AppSettings, PersistedState, Profile, ProxyGroup, RouteRule, Setup};
 
 pub struct Storage {
     base_dir: PathBuf,
@@ -67,6 +67,20 @@ impl Storage {
 
     pub fn save_rules(&self, rules: &[RouteRule]) -> Result<(), String> {
         self.write_json_atomic("rules.json", &rules)
+    }
+
+    /// The setups of the machine. A machine without any setup gets one, so
+    /// there is always something to connect.
+    pub fn load_setups(&self) -> Vec<Setup> {
+        let setups = self.read_json_or_default::<Vec<Setup>>("setups.json");
+        if setups.is_empty() {
+            return Vec::new();
+        }
+        setups
+    }
+
+    pub fn save_setups(&self, setups: &[Setup]) -> Result<(), String> {
+        self.write_json_atomic("setups.json", &setups)
     }
 
     pub fn load_state(&self) -> PersistedState {

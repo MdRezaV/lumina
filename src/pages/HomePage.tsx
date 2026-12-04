@@ -7,7 +7,9 @@ import {
   Download,
   Globe,
   Plug,
+  Play,
   Plus,
+  Power,
   RefreshCw,
   ShieldCheck,
   Unlock,
@@ -16,6 +18,7 @@ import {
 import type { LucideIcon } from "lucide-react"
 import { PageBody, PageHeader } from "../components/PageHeader"
 import { SignalBars } from "../components/SignalBars"
+import { StatusChip } from "../components/Status"
 import { TunnelGauge } from "../components/TunnelGauge"
 import { ThroughputChart } from "../components/ThroughputChart"
 import { UsageMeter } from "../components/UsageMeter"
@@ -39,7 +42,7 @@ import {
   CONNECTION_COPY,
 } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
-import type { ChainStatus, Profile, ProxyMode } from "../types/lumina";
+import type { ChainStatus, Profile, ProxyMode, SetupChain } from "../types/lumina";
 
 const PROXY_MODES: {
   id: ProxyMode;
@@ -92,15 +95,20 @@ export function HomePage() {
     settings,
     stats,
     coreInfo,
+    setups,
+    defaultSetup,
     toggleConnect,
     setActiveProfile,
     setActiveGroup,
     testNodeLatency,
     updateProfileSubscription,
     saveSettings,
+    updateSetup,
     downloadCore,
     setAddModalOpen,
     setActiveTab,
+    connectSetup,
+    disconnectSetup,
     showToast,
   } = useLumina();
 
@@ -160,23 +168,34 @@ export function HomePage() {
   };
 
   const handleQuickChain = async (target: ChainStatus) => {
-    const next = settings.chainStatus === target ? "none" : target;
+    if (!defaultSetup) return;
+    const current = defaultSetup.chain.status;
+    const next = current === target ? "none" : target;
     const needsWarp =
-      (next === "extraSecurity" && settings.extraSecurityMode === "warp") ||
-      (next === "unblocker" && settings.unblockerMode === "warp");
+      (next === "extraSecurity" &&
+        defaultSetup.chain.extraSecurityMode === "warp") ||
+      (next === "unblocker" && defaultSetup.chain.unblockerMode === "warp");
 
     if (next !== "none" && needsWarp && !settings.warpConfig) {
-      await saveSettings({ ...settings, chainStatus: next });
+      await saveSetupChain({ status: next });
       setActiveTab("chain");
       showToast("Register a free WARP account in Chain to activate this hop", "info");
       return;
     }
 
     try {
-      await saveSettings({ ...settings, chainStatus: next });
+      await saveSetupChain({ status: next });
     } catch (err) {
       showToast(String(err), "error");
     }
+  };
+
+  const saveSetupChain = async (patch: Partial<SetupChain>) => {
+    if (!defaultSetup) return;
+    await updateSetup({
+      ...defaultSetup,
+      chain: { ...defaultSetup.chain, ...patch },
+    });
   };
 
   const copyEndpoint = (label: string, port: number) => {
@@ -209,6 +228,7 @@ export function HomePage() {
       : activeNode?.protocol;
 
   const copy = CONNECTION_COPY[connection.status] ?? CONNECTION_COPY.disconnected;
+  const otherSetups = setups.filter((s) => s.id !== defaultSetup?.id);
   const coreLabel =
     settings.coreType === "xray"
       ? "xray"
@@ -390,7 +410,7 @@ export function HomePage() {
                         label: "Extra security",
                         hint: "Adds an encrypted hop before the tunnel",
                         icon: ShieldCheck,
-                        mode: settings.extraSecurityMode,
+                        mode: defaultSetup?.chain.extraSecurityMode ?? "warp",
                         activeClass:
                           "border-success/40 bg-success-soft text-success",
                       },
@@ -399,13 +419,13 @@ export function HomePage() {
                         label: "Unblocker",
                         hint: "Reaches what the main tunnel cannot",
                         icon: Unlock,
-                        mode: settings.unblockerMode,
+                        mode: defaultSetup?.chain.unblockerMode ?? "warp",
                         activeClass:
                           "border-warning/40 bg-warning-soft text-warning",
                       },
                     ] as const
                   ).map((item) => {
-                    const active = settings.chainStatus === item.id;
+                    const active = defaultSetup?.chain.status === item.id;
                     const Icon = item.icon;
                     return (
                       <button
@@ -452,9 +472,16 @@ export function HomePage() {
               <CardContent className="flex flex-wrap gap-2">
                 {(
                   [
-                    { id: "socks", label: "SOCKS", port: settings.mixedPort },
-                    { id: "http", label: "HTTP", port: settings.httpPort },
-                    { id: "clash", label: "Clash API", port: settings.clashApiPort },
+                    {
+                      id: "socks",
+                      label: "SOCKS",
+                      port: defaultSetup?.mixedPort ?? settings.mixedPort,
+                    },
+                    {
+                      id: "http",
+                      label: "HTTP",
+                      port: defaultSetup?.httpPort ?? settings.httpPort,
+                    },
                   ] as const
                 ).map((endpoint) => (
                   <button
@@ -474,6 +501,64 @@ export function HomePage() {
                 ))}
               </CardContent>
             </Card>
+
+            {/* ------------------------------------------ other setups */}
+            {otherSetups.length > 0 && (
+              <Card className="gap-0 shadow-none">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-sm">Other setups</CardTitle>
+                  <CardDescription className="text-[13px]">
+                    Extra endpoints for the applications that need their own
+                    route.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-2">
+                  {otherSetups.map((setup) => {
+                    const running =
+                      setup.status === "connected" ||
+                      setup.status === "connecting";
+                    return (
+                      <div
+                        key={setup.id}
+                        className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg border border-hairline bg-field px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-[13px] font-medium">
+                            {setup.name}
+                          </div>
+                          <div className="truncate font-mono text-[11px] text-muted-foreground">
+                            :{setup.mixedPort}
+                            {setup.activeNodeName
+                              ? ` · ${setup.activeNodeName}`
+                              : ""}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <StatusChip status={setup.status} />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={running ? "outline" : "default"}
+                            onClick={() =>
+                              running
+                                ? void disconnectSetup(setup.id)
+                                : void connectSetup(setup.id)
+                            }
+                          >
+                            {running ? (
+                              <Power data-icon="inline-start" />
+                            ) : (
+                              <Play data-icon="inline-start" />
+                            )}
+                            {running ? "Stop" : "Start"}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </CardContent>
+              </Card>
+            )}
           </section>
 
           {/* ------------------------------------------------ aside */}

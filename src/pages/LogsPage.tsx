@@ -34,7 +34,8 @@ const LEVEL_CLASS: Record<LogLevel, string> = {
 };
 
 export function LogsPage() {
-  const { logs, settings, saveSettings, clearLogs, showToast } = useLumina();
+  const { logs, settings, saveSettings, clearLogs, setups, showToast } =
+    useLumina();
   const filter: LogLevel | "all" = LEVEL_TABS.some(
     (t) => t.id === settings.logLevelFilter,
   )
@@ -78,6 +79,9 @@ export function LogsPage() {
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
     }
   }, [visibleLogs.length, paused]);
+
+  const setupName = (setupId: string) =>
+    setups.find((s) => s.id === setupId)?.name ?? setupId;
 
   const copyAll = () => {
     const text = visibleLogs
@@ -202,6 +206,11 @@ export function LogsPage() {
                     <span className="shrink-0 text-muted-foreground">
                       [{l.source}]
                     </span>
+                    {setups.length > 1 && l.setupId && (
+                      <span className="shrink-0 text-muted-foreground">
+                        {setupName(l.setupId)}
+                      </span>
+                    )}
                     <span className="break-all text-foreground">{l.message}</span>
                   </div>
                 ))}

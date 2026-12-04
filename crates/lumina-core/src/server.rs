@@ -18,7 +18,7 @@ use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::models::{
-    AppSettings, GroupAutoPolicy, GroupKind, LuminaEvent, RouteRule, SpeedTestDirection,
+    AppSettings, GroupAutoPolicy, GroupKind, LuminaEvent, RouteRule, Setup, SpeedTestDirection,
 };
 use crate::runtime::LuminaRuntime;
 
@@ -403,18 +403,79 @@ async fn handle_command(
             }
         }
         "save_route_rules" => {
+            // The rules belong to a setup. The one that is not given is the
+            // default setup.
             let parsed: Result<Vec<RouteRule>, String> = serde_json::from_value(
                 args.get("rules").cloned().unwrap_or(Value::Array(vec![])),
             )
             .map_err(|e| e.to_string());
             match parsed {
-                Ok(r) => rt
-                    .save_route_rules(r)
+                Ok(r) => {
+                    let setup_id = match args.get("setupId").and_then(|v| v.as_str()) {
+                        Some(id) => Ok(id.to_string()),
+                        None => rt
+                            .default_setup()
+                            .await
+                            .map(|s| s.id)
+                            .ok_or_else(|| "Setup not found.".to_string()),
+                    };
+                    match setup_id {
+                        Ok(id) => rt
+                            .save_setup_rules(id, r)
+                            .await
+                            .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                        Err(e) => Err(e),
+                    }
+                }
+                Err(e) => Err(e),
+            }
+        }
+        "get_setups" => {
+            serde_json::to_value(rt.setup_views().await).map_err(|e| e.to_string())
+        }
+        "create_setup" => {
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let mixed_port = args.get("mixedPort").and_then(|v| v.as_u64()).map(|v| v as u16);
+            let http_port = args.get("httpPort").and_then(|v| v.as_u64()).map(|v| v as u16);
+            rt.create_setup(name, mixed_port, http_port)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+        }
+        "update_setup" => {
+            let parsed: Result<Setup, String> =
+                serde_json::from_value(args.get("setup").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string());
+            match parsed {
+                Ok(s) => rt
+                    .update_setup(s)
                     .await
                     .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
                 Err(e) => Err(e),
             }
         }
+        "set_default_setup" => match str_arg(args, "setupId") {
+            Ok(id) => rt
+                .set_default_setup(id)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+            Err(e) => Err(e),
+        },
+        "delete_setup" => match str_arg(args, "setupId") {
+            Ok(id) => rt.delete_setup(id).await.map(|_| Value::Null),
+            Err(e) => Err(e),
+        },
+        "connect_setup" => match str_arg(args, "setupId") {
+            Ok(id) => rt.connect_setup(&id).await.map(|_| Value::Null),
+            Err(e) => Err(e),
+        },
+        "disconnect_setup" => match str_arg(args, "setupId") {
+            Ok(id) => rt.disconnect_setup(&id).await.map(|_| Value::Null),
+            Err(e) => Err(e),
+        },
+        "export_setup_config" => match str_arg(args, "setupId") {
+            Ok(id) => rt.export_setup_config(&id).await.map(|v| Value::String(v)),
+            Err(e) => Err(e),
+        },
         "clear_logs" => rt.clear_logs().await.map(|_| Value::Null),
         "get_groups" => {
             serde_json::to_value(rt.group_views().await).map_err(|e| e.to_string())
@@ -538,10 +599,21 @@ async fn handle_command(
                 .await
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
         }
-        "export_active_singbox_config" => rt
-            .export_active_singbox_config()
-            .await
-            .map(Value::String),
+        "export_active_singbox_config" => {
+            // The default setup, unless another one is asked for.
+            let setup_id = match args.get("setupId").and_then(|v| v.as_str()) {
+                Some(id) => Ok(id.to_string()),
+                None => rt
+                    .default_setup()
+                    .await
+                    .map(|s| s.id)
+                    .ok_or_else(|| "Setup not found.".to_string()),
+            };
+            match setup_id {
+                Ok(id) => rt.export_setup_config(&id).await.map(Value::String),
+                Err(e) => Err(e),
+            }
+        }
         "register_warp_account" => rt
             .register_warp_account()
             .await

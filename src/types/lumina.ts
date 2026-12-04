@@ -89,6 +89,47 @@ export type ChainMode = "warp" | "profile";
 export type SpeedTestDirection = "download" | "upload" | "both";
 export type ProxySortBy = "default" | "latency" | "speed" | "name";
 
+/** The chain of one setup: the hops its traffic goes through. */
+export interface SetupChain {
+  status: ChainStatus;
+  extraSecurityMode: ChainMode;
+  extraSecurityProfileId?: string | null;
+  unblockerMode: ChainMode;
+  unblockerProfileId?: string | null;
+}
+
+/**
+ * One independent proxy endpoint: its own ports, its own subscription or
+ * group, its own routing rules and its own chain.
+ */
+export interface Setup {
+  id: string;
+  name: string;
+  /** SOCKS5 and HTTP on one port. */
+  mixedPort: number;
+  /** Plain HTTP, for the applications that ask for it. */
+  httpPort: number;
+  /** The port of the core's own control API. */
+  clashApiPort: number;
+  listenHost: string;
+  profileId?: string | null;
+  groupId?: string | null;
+  rules: RouteRule[];
+  regionPreset: RegionPreset;
+  chain: SetupChain;
+  enabled: boolean;
+  autostart: boolean;
+  /** The setup the operating system proxy points at. */
+  default: boolean;
+}
+
+export interface SetupView extends Setup {
+  status: ConnectionStatus;
+  activeNodeName?: string | null;
+  activeGroupName?: string | null;
+  coreType: CoreType;
+}
+
 export interface SpeedTestProgress {
   running: boolean;
   profileId: string;
@@ -220,6 +261,8 @@ export interface ConnectionSnapshot {
   connectedSince?: number | null;
   activeGroupId?: string | null;
   activeGroupName?: string | null;
+  /** The setup this connection belongs to. */
+  setupId?: string | null;
 }
 
 export interface TrafficStats {
@@ -228,6 +271,8 @@ export interface TrafficStats {
   totalUp: number;
   totalDown: number;
   uptimeSecs: number;
+  /** The setup this traffic belongs to. */
+  setupId?: string | null;
 }
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -237,6 +282,8 @@ export interface LogEntry {
   level: LogLevel;
   source: string;
   message: string;
+  /** The setup the line came from. */
+  setupId?: string | null;
 }
 
 export interface CoreBinaryInfo {
@@ -287,12 +334,15 @@ export interface BootstrapState {
   logs: LogEntry[];
   groups?: GroupView[];
   activeGroupId?: string | null;
+  /** Every setup of the machine. */
+  setups?: SetupView[];
 }
 
 export type NavTab =
   | "home"
   | "proxies"
   | "groups"
+  | "setups"
   | "profiles"
   | "chain"
   | "routing"

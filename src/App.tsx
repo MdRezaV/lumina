@@ -18,6 +18,7 @@ import { LogsPage } from "./pages/LogsPage"
 import { ProfilesPage } from "./pages/ProfilesPage"
 import { ProxiesPage } from "./pages/ProxiesPage"
 import { RoutingPage } from "./pages/RoutingPage"
+import { SetupsPage } from "./pages/SetupsPage"
 import { SettingsPage } from "./pages/SettingsPage"
 import { LuminaProvider, useLumina } from "./store/useLuminaStore"
 
@@ -170,6 +171,7 @@ function LuminaShell() {
       {activeTab === "home" && <HomePage />}
       {activeTab === "proxies" && <ProxiesPage />}
       {activeTab === "groups" && <GroupsPage />}
+      {activeTab === "setups" && <SetupsPage />}
       {activeTab === "profiles" && <ProfilesPage />}
       {activeTab === "chain" && <ChainPage />}
       {activeTab === "routing" && <RoutingPage />}
