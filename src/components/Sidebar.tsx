@@ -5,6 +5,7 @@ import {
   Folder,
   GitBranch,
   Home,
+  Layers,
   Route,
   Server,
   Settings,
@@ -16,6 +17,7 @@ import type { NavTab } from "../types/lumina";
 const NAV_ITEMS: { id: NavTab; label: string; icon: typeof Home }[] = [
   { id: "home", label: "Home", icon: Home },
   { id: "proxies", label: "Proxies", icon: Server },
+  { id: "groups", label: "Groups", icon: Layers },
   { id: "profiles", label: "Profiles", icon: Folder },
   { id: "chain", label: "Chain", icon: GitBranch },
   { id: "routing", label: "Routing", icon: Route },

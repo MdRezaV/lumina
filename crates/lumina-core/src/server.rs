@@ -17,7 +17,9 @@ use tokio_stream::StreamExt;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
-use crate::models::{AppSettings, GroupAutoPolicy, GroupKind, GroupMember, LuminaEvent, RouteRule, SpeedTestDirection};
+use crate::models::{
+    AppSettings, GroupAutoPolicy, GroupKind, LuminaEvent, RouteRule, SpeedTestDirection,
+};
 use crate::runtime::LuminaRuntime;
 
 const COOKIE_NAME: &str = "lumina_session";
@@ -250,6 +252,17 @@ async fn auth_disable(
     }
 }
 
+fn string_list(args: &Value, key: &str) -> Vec<String> {
+    args.get(key)
+        .and_then(|v| v.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn str_arg(args: &Value, key: &str) -> Result<String, String> {
     args.get(key)
         .and_then(|v| v.as_str())
@@ -413,7 +426,8 @@ async fn handle_command(
                 .and_then(|v| v.as_str())
                 .map(GroupKind::from_str)
                 .unwrap_or_default();
-            rt.create_group(name, kind)
+            let profile_ids = string_list(args, "profileIds");
+            rt.create_group(name, kind, profile_ids)
                 .await
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
         }
@@ -437,48 +451,15 @@ async fn handle_command(
             Ok(id) => rt.delete_group(id).await.map(|_| Value::Null),
             Err(e) => Err(e),
         },
-        "add_group_members" => {
+        "set_group_profiles" => {
             let group_id = str_arg(args, "groupId");
-            let members: Result<Vec<GroupMember>, String> = serde_json::from_value(
-                args.get("members").cloned().unwrap_or(Value::Array(vec![])),
-            )
-            .map_err(|e| e.to_string());
-            match (group_id, members) {
-                (Ok(id), Ok(members)) => rt
-                    .add_group_members(id, members)
+            let profile_ids = string_list(args, "profileIds");
+            match group_id {
+                Ok(id) => rt
+                    .set_group_profiles(id, profile_ids)
                     .await
                     .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
-                (Err(e), _) | (_, Err(e)) => Err(e),
-            }
-        }
-        "add_profile_to_group" => {
-            match (str_arg(args, "groupId"), str_arg(args, "profileId")) {
-                (Ok(group_id), Ok(profile_id)) => rt
-                    .add_profile_to_group(group_id, profile_id)
-                    .await
-                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
-                (Err(e), _) | (_, Err(e)) => Err(e),
-            }
-        }
-        "remove_group_member" => {
-            match (str_arg(args, "groupId"), str_arg(args, "fingerprint")) {
-                (Ok(group_id), Ok(fingerprint)) => rt
-                    .remove_group_member(group_id, fingerprint)
-                    .await
-                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
-                (Err(e), _) | (_, Err(e)) => Err(e),
-            }
-        }
-        "move_group_member" => {
-            let group_id = str_arg(args, "groupId");
-            let fingerprint = str_arg(args, "fingerprint");
-            let delta = args.get("delta").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-            match (group_id, fingerprint) {
-                (Ok(group_id), Ok(fingerprint)) => rt
-                    .move_group_member(group_id, fingerprint, delta)
-                    .await
-                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
-                (Err(e), _) | (_, Err(e)) => Err(e),
+                Err(e) => Err(e),
             }
         }
         "select_group_member" => {
@@ -514,12 +495,6 @@ async fn handle_command(
                 (Err(e), _) | (_, Err(e)) => Err(e),
             }
         }
-        "list_group_candidates" => {
-            let query = args.get("query").and_then(|v| v.as_str()).map(String::from);
-            let profile_id = args.get("profileId").and_then(|v| v.as_str()).map(String::from);
-            serde_json::to_value(rt.list_group_candidates(query, profile_id).await)
-                .map_err(|e| e.to_string())
-        }
         "run_group_policy" => {
             let group_id = str_arg(args, "groupId");
             let refresh = args.get("refresh").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -529,6 +504,24 @@ async fn handle_command(
                     .await
                     .map(Value::String),
                 Err(e) => Err(e),
+            }
+        }
+        "start_group_speed_test" => {
+            let group_id = str_arg(args, "groupId");
+            let dir: Result<SpeedTestDirection, String> = serde_json::from_value(
+                args.get("direction")
+                    .cloned()
+                    .unwrap_or(json!("download")),
+            )
+            .map_err(|e| e.to_string());
+            let size_mb = args.get("sizeMb").and_then(|v| v.as_u64()).unwrap_or(5) as u32;
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as u32;
+            match (group_id, dir) {
+                (Ok(id), Ok(dir)) => rt
+                    .start_group_speed_test(id, dir, size_mb, limit)
+                    .await
+                    .map(|_| Value::Null),
+                (Err(e), _) | (_, Err(e)) => Err(e),
             }
         }
         "get_core_info" => serde_json::to_value(rt.get_core_info().await).map_err(|e| e.to_string()),

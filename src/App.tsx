@@ -4,6 +4,7 @@ import { AddProfileModal } from "./components/AddProfileModal";
 import { MobileBottomNav, MobileHeader, Sidebar } from "./components/Sidebar";
 import { localService } from "./lib/tauri";
 import { ChainPage } from "./pages/ChainPage";
+import { GroupsPage } from "./pages/GroupsPage";
 import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
 import { LogsPage } from "./pages/LogsPage";
@@ -152,6 +153,7 @@ function LuminaShell() {
       <main className="flex-1 min-w-0 min-h-0 overflow-hidden relative">
         {activeTab === "home" && <HomePage />}
         {activeTab === "proxies" && <ProxiesPage />}
+        {activeTab === "groups" && <GroupsPage />}
         {activeTab === "profiles" && <ProfilesPage />}
         {activeTab === "chain" && <ChainPage />}
         {activeTab === "routing" && <RoutingPage />}

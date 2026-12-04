@@ -128,11 +128,10 @@ impl GroupKind {
     }
 }
 
-/// A server inside a group. Servers are referenced by fingerprint, not by id:
-/// ids change every time a subscription is parsed, the fingerprint does not.
+/// A server of a group, addressed by the subscription it belongs to.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(default, rename_all = "camelCase")]
-pub struct GroupMember {
+pub struct ServerRef {
     pub profile_id: String,
     pub fingerprint: String,
 }
@@ -143,8 +142,6 @@ pub struct GroupMember {
 pub struct GroupAutoPolicy {
     /// Keep this group automatically managed.
     pub enabled: bool,
-    /// Subscriptions the group follows.
-    pub profile_ids: Vec<String>,
     /// How often the followed subscriptions are refreshed (hours, 0 = never).
     pub update_hours: u32,
     /// How often the servers are tested (minutes).
@@ -153,31 +150,29 @@ pub struct GroupAutoPolicy {
     pub max_latency_ms: u32,
     /// Only the fastest N servers stay in the group (0 = keep all).
     pub max_members: u32,
-    /// Drop the servers that fail their test.
-    pub remove_failed: bool,
 }
 
 impl Default for GroupAutoPolicy {
     fn default() -> Self {
         Self {
             enabled: false,
-            profile_ids: Vec::new(),
             update_hours: 6,
             test_minutes: 60,
             max_latency_ms: 800,
             max_members: 0,
-            remove_failed: true,
         }
     }
 }
 
+/// A group takes its servers from the subscriptions it follows.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProxyGroup {
     pub id: String,
     pub name: String,
     pub kind: GroupKind,
-    pub members: Vec<GroupMember>,
+    /// The subscriptions that feed the group.
+    pub profile_ids: Vec<String>,
     /// Fingerprint of the server a Select group points at.
     pub active_fingerprint: Option<String>,
     pub auto: GroupAutoPolicy,
@@ -193,7 +188,7 @@ impl Default for ProxyGroup {
             id: String::new(),
             name: "New group".to_string(),
             kind: GroupKind::UrlTest,
-            members: Vec::new(),
+            profile_ids: Vec::new(),
             active_fingerprint: None,
             auto: GroupAutoPolicy::default(),
             enabled: true,
@@ -204,23 +199,25 @@ impl Default for ProxyGroup {
     }
 }
 
-/// A group with its members resolved against the profiles that own them.
+/// A server of a group, as the interface sees it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GroupMemberView {
+pub struct GroupServerView {
     pub profile_id: String,
     pub profile_name: String,
+    pub node_id: String,
     pub fingerprint: String,
-    pub node_id: Option<String>,
     pub name: String,
     pub server: String,
     pub port: u16,
     pub protocol: ProxyProtocol,
     pub latency_ms: Option<u32>,
+    pub speed_mbps: Option<f64>,
+    pub upload_mbps: Option<f64>,
     pub country_code: Option<String>,
     pub last_error: Option<String>,
-    /// The server is gone from its profile (the subscription replaced it).
-    pub missing: bool,
+    /// The server carries the traffic: healthy and under the latency cap.
+    pub in_group: bool,
     /// The group points at this server right now.
     pub active: bool,
 }
@@ -229,7 +226,7 @@ pub struct GroupMemberView {
 #[serde(rename_all = "camelCase")]
 pub struct GroupView {
     pub group: ProxyGroup,
-    pub members: Vec<GroupMemberView>,
+    pub servers: Vec<GroupServerView>,
     /// A policy run is in progress.
     pub running: bool,
     /// The tunnel uses this group.
@@ -251,7 +248,6 @@ pub struct GroupCandidate {
     pub country_code: Option<String>,
     pub latency_ms: Option<u32>,
 }
-
 /// A group with the servers it points at, ready for the core configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -412,6 +408,9 @@ impl Default for SpeedTestDirection {
 pub struct SpeedTestProgress {
     pub running: bool,
     pub profile_id: String,
+    /// Set when the speed test runs over the servers of a group.
+    #[serde(default)]
+    pub group_id: Option<String>,
     pub completed: usize,
     pub total: usize,
     pub current_node_id: Option<String>,

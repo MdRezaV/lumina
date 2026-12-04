@@ -16,8 +16,8 @@ use crate::core_manager::{
     EventSender, SharedCore,
 };
 use crate::groups::{
-    build_group_plans, build_group_views, group_primary_node, group_tag, list_candidates,
-    node_fingerprint, plan_group, resolve_members, PolicyNode,
+    build_group_plans, build_group_views, group_primary_node, group_servers, group_tag, plan_group,
+    PolicyNode,
 };
 use crate::latency::{
     classify_error, get_clash_group_now, test_all_nodes, test_speed_via_http_proxy,
@@ -25,9 +25,9 @@ use crate::latency::{
 };
 use crate::models::{
     AppSettings, BootstrapState, ConnectionStatus, CoreInfo, CoreType, GroupAutoPolicy,
-    GroupCandidate, GroupKind, GroupMember, GroupView, LatencyTestResult, LogLevel, LuminaEvent,
-    PersistedState, Profile, ProxyGroup, ProxyMode, ProxyNode, RouteRule, ServiceStatus,
-    SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
+    GroupKind, GroupView, LatencyTestResult, LogLevel, LuminaEvent, PersistedState, Profile,
+    ProxyGroup, ProxyMode, ProxyNode, RouteRule, ServerRef, ServiceStatus, SpeedTestDirection,
+    SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
 };
 use crate::parser::{
     decode_profile_title, detect_country_code, parse_content, parse_subscription_userinfo,
@@ -1093,6 +1093,7 @@ impl LuminaRuntime {
             let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
                 running: true,
                 profile_id: profile_id.clone(),
+                group_id: None,
                 completed: 0,
                 total,
                 current_node_id: targets.first().cloned(),
@@ -1290,6 +1291,7 @@ impl LuminaRuntime {
                 let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
                     running: true,
                     profile_id: profile_id.clone(),
+                    group_id: None,
                     completed,
                     total,
                     current_node_id: next_node,
@@ -1312,6 +1314,294 @@ impl LuminaRuntime {
             let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
                 running: false,
                 profile_id,
+                group_id: None,
+                completed,
+                total,
+                current_node_id: None,
+                last_node_id: None,
+                download_mbps: None,
+                upload_mbps: None,
+                last_error: None,
+            }));
+        });
+
+        Ok(())
+    }
+
+    /// Speed test over the servers of a group.
+    pub async fn start_group_speed_test(
+        &self,
+        group_id: String,
+        direction: SpeedTestDirection,
+        size_mb: u32,
+        limit: u32,
+    ) -> Result<(), String> {
+        if self.speed_test_running.load(Ordering::SeqCst) {
+            return Err("A speed test is already running.".to_string());
+        }
+
+        let groups = self.groups.lock().await.clone();
+        let profiles = self.profiles.lock().await.clone();
+        let group = groups
+            .iter()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| "Group not found.".to_string())?;
+        let servers = group_servers(group, &profiles);
+        let mut targets: Vec<(String, ProxyNode)> = servers
+            .kept
+            .into_iter()
+            .map(|(server_ref, node)| (server_ref.profile_id, node))
+            .collect();
+        if targets.is_empty() {
+            return Err("This group has no servers to test.".to_string());
+        }
+        if limit > 0 && targets.len() > limit as usize {
+            targets.truncate(limit as usize);
+        }
+        let total = targets.len();
+
+        // One profile holding every server of the group, for the core.
+        let synthetic = Profile {
+            id: group.id.clone(),
+            name: group.name.clone(),
+            url: None,
+            nodes: targets.iter().map(|(_, node)| node.clone()).collect(),
+            active_node_id: None,
+            subscription_info: None,
+            last_updated: Utc::now().to_rfc3339(),
+            auto_update_hours: 0,
+        };
+
+        let (
+            use_existing_singbox,
+            clash_port,
+            http_port,
+            prev_tag,
+            speed_timeout,
+            down_url,
+            up_url,
+            settings_snapshot,
+        ) = {
+            let guard = self.core.lock().await;
+            let mut settings = self.settings.lock().await;
+            settings.speed_test_direction = direction.clone();
+            settings.speed_test_size_mb = size_mb.clamp(1, 50);
+            settings.speed_test_limit = limit;
+            self.storage.save_settings(&settings)?;
+            let existing = guard.connection.status == ConnectionStatus::Connected
+                && guard.active_core == CoreType::SingBox;
+            let prev = if settings.auto_select {
+                "auto".to_string()
+            } else if let Some(ref aid) = guard.connection.active_node_id {
+                format!("node-{aid}")
+            } else {
+                "auto".to_string()
+            };
+            (
+                existing,
+                guard.clash_api_port,
+                settings.http_port,
+                prev,
+                settings.speed_test_timeout_secs as u64,
+                settings.speed_test_download_url.clone(),
+                settings.speed_test_upload_url.clone(),
+                settings.clone(),
+            )
+        };
+
+        self.speed_test_cancel.store(false, Ordering::SeqCst);
+        self.speed_test_running.store(true, Ordering::SeqCst);
+
+        let cancel_flag = Arc::clone(&self.speed_test_cancel);
+        let running_flag = Arc::clone(&self.speed_test_running);
+        let profiles_arc = Arc::clone(&self.profiles);
+        let storage_arc = Arc::clone(&self.storage);
+        let core_arc = Arc::clone(&self.core);
+        let events_tx = self.events.clone();
+        let app_data_dir = self.app_data_dir();
+        let size_bytes = (size_mb.clamp(1, 50) as usize) * 1_000_000;
+        let progress_group_id = group_id.clone();
+
+        tokio::spawn(async move {
+            let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
+                running: true,
+                profile_id: progress_group_id.clone(),
+                group_id: Some(progress_group_id.clone()),
+                completed: 0,
+                total,
+                current_node_id: targets.first().map(|(_, node)| node.id.clone()),
+                last_node_id: None,
+                download_mbps: None,
+                upload_mbps: None,
+                last_error: None,
+            }));
+
+            // A core of its own with every server of the group.
+            let mut shared_ephemeral: Option<(tokio::process::Child, PathBuf, u16, u16)> = None;
+            if !use_existing_singbox && settings_snapshot.core_type == CoreType::SingBox {
+                if let (Ok(m), Ok(h), Ok(a)) = (pick_free_port(), pick_free_port(), pick_free_port())
+                {
+                    let mut eph_settings = settings_snapshot.clone();
+                    eph_settings.proxy_mode = ProxyMode::ProxyOnly;
+                    eph_settings.allow_lan = false;
+                    eph_settings.mixed_port = m;
+                    eph_settings.http_port = h;
+                    eph_settings.clash_api_port = a;
+                    let cfg =
+                        generate_singbox_config(&synthetic, &[synthetic.clone()], &eph_settings, &[], &[], None);
+                    if let Ok((child, path)) =
+                        spawn_ephemeral_core(&app_data_dir, &eph_settings, cfg, "group").await
+                    {
+                        shared_ephemeral = Some((child, path, a, h));
+                    }
+                }
+            }
+
+            let mut completed = 0usize;
+            for (idx, (profile_id, node)) in targets.iter().enumerate() {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                if use_existing_singbox {
+                    let still_connected = {
+                        let g = core_arc.lock().await;
+                        g.connection.status == ConnectionStatus::Connected
+                    };
+                    if !still_connected {
+                        break;
+                    }
+                }
+
+                let tag = format!("node-{}", node.id);
+                let mut down = None;
+                let mut up = None;
+                let mut node_error: Option<String> = None;
+
+                if use_existing_singbox {
+                    if let Err(raw) = switch_active_proxy(clash_port, &tag).await {
+                        node_error = Some(classify_error(&raw));
+                    } else {
+                        let (d, u, errs) = measure_speed(http_port, size_bytes, speed_timeout, &direction, &down_url, &up_url, &cancel_flag).await;
+                        down = d;
+                        up = u;
+                        if !errs.is_empty() {
+                            node_error = Some(errs.join("; "));
+                        }
+                    }
+                } else if let Some((_, _, eph_clash, eph_http)) = shared_ephemeral {
+                    if let Err(raw) = switch_active_proxy(eph_clash, &tag).await {
+                        node_error = Some(classify_error(&raw));
+                    } else {
+                        let (d, u, errs) = measure_speed(eph_http, size_bytes, speed_timeout, &direction, &down_url, &up_url, &cancel_flag).await;
+                        down = d;
+                        up = u;
+                        if !errs.is_empty() {
+                            node_error = Some(errs.join("; "));
+                        }
+                    }
+                } else {
+                    // Xray: one core per server.
+                    let mut single = synthetic.clone();
+                    single.active_node_id = Some(node.id.clone());
+                    let mut eph_settings = settings_snapshot.clone();
+                    eph_settings.proxy_mode = ProxyMode::ProxyOnly;
+                    eph_settings.allow_lan = false;
+                    eph_settings.auto_select = false;
+                    match (pick_free_port(), pick_free_port(), pick_free_port()) {
+                        (Ok(m), Ok(h), Ok(a)) => {
+                            eph_settings.mixed_port = m;
+                            eph_settings.http_port = h;
+                            eph_settings.clash_api_port = a;
+                            match generate_xray_config(&single, &[single.clone()], &eph_settings, &[], None)
+                            {
+                                Ok(cfg) => match spawn_ephemeral_core(
+                                    &app_data_dir,
+                                    &eph_settings,
+                                    cfg,
+                                    "group-xray",
+                                )
+                                .await
+                                {
+                                    Ok((mut child, path)) => {
+                                        let (d, u, errs) = measure_speed(h, size_bytes, speed_timeout, &direction, &down_url, &up_url, &cancel_flag).await;
+                                        down = d;
+                                        up = u;
+                                        if !errs.is_empty() {
+                                            node_error = Some(errs.join("; "));
+                                        }
+                                        let _ = child.kill().await;
+                                        let _ = child.wait().await;
+                                        let _ = std::fs::remove_file(path);
+                                    }
+                                    Err(e) => node_error = Some(e),
+                                },
+                                Err(e) => node_error = Some(e),
+                            }
+                        }
+                        _ => node_error = Some("Failed to allocate local port".to_string()),
+                    }
+                }
+
+                {
+                    let mut profiles = profiles_arc.lock().await;
+                    if let Some(profile) = profiles.iter_mut().find(|p| p.id == *profile_id) {
+                        if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node.id) {
+                            if down.is_some() {
+                                n.speed_mbps = down;
+                            }
+                            if up.is_some() {
+                                n.upload_mbps = up;
+                            }
+                            if node_error.is_some() {
+                                n.last_error = node_error.clone();
+                            } else if down.is_some() || up.is_some() {
+                                n.last_error = None;
+                            }
+                        }
+                    }
+                    let _ = storage_arc.save_profiles(&profiles);
+                }
+
+                if let Some(ref err) = node_error {
+                    let mut g = core_arc.lock().await;
+                    push_log(
+                        &mut g,
+                        Some(&events_tx),
+                        LogLevel::Warn,
+                        "test",
+                        format!("Speed test failed for {tag}: {err}"),
+                    );
+                }
+
+                completed += 1;
+                let next_node = targets.get(idx + 1).map(|(_, node)| node.id.clone());
+                let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
+                    running: true,
+                    profile_id: progress_group_id.clone(),
+                    group_id: Some(progress_group_id.clone()),
+                    completed,
+                    total,
+                    current_node_id: next_node,
+                    last_node_id: Some(node.id.clone()),
+                    download_mbps: down,
+                    upload_mbps: up,
+                    last_error: node_error,
+                }));
+            }
+
+            if use_existing_singbox {
+                let _ = switch_active_proxy(clash_port, &prev_tag).await;
+            }
+            if let Some((mut child, path, _, _)) = shared_ephemeral {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                let _ = std::fs::remove_file(path);
+            }
+            running_flag.store(false, Ordering::SeqCst);
+            let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
+                running: false,
+                profile_id: progress_group_id.clone(),
+                group_id: Some(progress_group_id.clone()),
                 completed,
                 total,
                 current_node_id: None,
@@ -1391,7 +1681,7 @@ impl LuminaRuntime {
 
         // The server a group points at: the picked one, the fastest, or the first.
         let group_node = match (active_group, &active_plan) {
-            (Some(group), Some(plan)) => group_primary_node(plan, group),
+            (Some(group), Some(plan)) => group_primary_node(&plan.members, group),
             _ => None,
         };
 
@@ -1560,7 +1850,7 @@ impl LuminaRuntime {
                 plans
                     .iter()
                     .find(|plan| plan.id == group.id)
-                    .and_then(|plan| group_primary_node(plan, group))
+                    .and_then(|plan| group_primary_node(&plan.members, group))
             });
         let cfg = match settings.core_type {
             CoreType::SingBox => generate_singbox_config(
@@ -1630,7 +1920,21 @@ impl LuminaRuntime {
         Ok(())
     }
 
-    pub async fn create_group(&self, name: String, kind: GroupKind) -> Result<GroupView, String> {
+    /// The subscriptions a group may follow.
+    async fn known_profile_ids(&self, profile_ids: Vec<String>) -> Vec<String> {
+        let profiles = self.profiles.lock().await.clone();
+        profile_ids
+            .into_iter()
+            .filter(|id| profiles.iter().any(|p| &p.id == id))
+            .collect()
+    }
+
+    pub async fn create_group(
+        &self,
+        name: String,
+        kind: GroupKind,
+        profile_ids: Vec<String>,
+    ) -> Result<GroupView, String> {
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err("The group needs a name.".to_string());
@@ -1646,6 +1950,7 @@ impl LuminaRuntime {
             id: Uuid::new_v4().to_string(),
             name,
             kind,
+            profile_ids: self.known_profile_ids(profile_ids).await,
             ..Default::default()
         };
         groups.push(group.clone());
@@ -1696,94 +2001,28 @@ impl LuminaRuntime {
         Ok(())
     }
 
-    pub async fn add_group_members(
+    /// The subscriptions that feed the group. Their servers are the servers
+    /// of the group.
+    pub async fn set_group_profiles(
         &self,
         group_id: String,
-        members: Vec<GroupMember>,
+        profile_ids: Vec<String>,
     ) -> Result<GroupView, String> {
-        let mut groups = self.groups.lock().await.clone();
-        let group = groups
-            .iter_mut()
-            .find(|g| g.id == group_id)
-            .ok_or_else(|| "Group not found.".to_string())?;
-        for member in members {
-            if member.fingerprint.trim().is_empty() || member.profile_id.trim().is_empty() {
-                continue;
-            }
-            if !group.members.contains(&member) {
-                group.members.push(member);
-            }
-        }
-        self.store_groups(groups).await?;
-        self.group_view(&group_id)
-            .await
-            .ok_or_else(|| "Group not found.".to_string())
-    }
-
-    /// Adds every server of a profile to a group.
-    pub async fn add_profile_to_group(
-        &self,
-        group_id: String,
-        profile_id: String,
-    ) -> Result<GroupView, String> {
+        let valid = self.known_profile_ids(profile_ids).await;
         let profiles = self.profiles.lock().await.clone();
-        let profile = profiles
-            .iter()
-            .find(|p| p.id == profile_id)
-            .ok_or_else(|| "Profile not found.".to_string())?;
-        let members: Vec<GroupMember> = profile
-            .nodes
-            .iter()
-            .map(|node| GroupMember {
-                profile_id: profile.id.clone(),
-                fingerprint: node_fingerprint(node),
-            })
-            .collect();
-        self.add_group_members(group_id, members).await
-    }
-
-    pub async fn remove_group_member(
-        &self,
-        group_id: String,
-        fingerprint: String,
-    ) -> Result<GroupView, String> {
         let mut groups = self.groups.lock().await.clone();
         let group = groups
             .iter_mut()
             .find(|g| g.id == group_id)
             .ok_or_else(|| "Group not found.".to_string())?;
-        group.members.retain(|m| m.fingerprint != fingerprint);
-        if group.active_fingerprint.as_deref() == Some(fingerprint.as_str()) {
-            group.active_fingerprint = group.members.first().map(|m| m.fingerprint.clone());
+        group.profile_ids = valid;
+        // The server the group pointed at may be gone with the subscription.
+        let servers = group_servers(group, &profiles);
+        if let Some(fp) = group.active_fingerprint.clone() {
+            if !servers.all.iter().any(|(r, _)| r.fingerprint == fp) {
+                group.active_fingerprint = None;
+            }
         }
-        self.store_groups(groups).await?;
-        self.group_view(&group_id)
-            .await
-            .ok_or_else(|| "Group not found.".to_string())
-    }
-
-    pub async fn move_group_member(
-        &self,
-        group_id: String,
-        fingerprint: String,
-        delta: i32,
-    ) -> Result<GroupView, String> {
-        let mut groups = self.groups.lock().await.clone();
-        let group = groups
-            .iter_mut()
-            .find(|g| g.id == group_id)
-            .ok_or_else(|| "Group not found.".to_string())?;
-        let index = group
-            .members
-            .iter()
-            .position(|m| m.fingerprint == fingerprint)
-            .ok_or_else(|| "This server is not in the group.".to_string())?;
-        let target = index as i32 + delta;
-        if target < 0 || target as usize >= group.members.len() {
-            return self.group_view(&group_id).await.ok_or_else(|| "Group not found.".to_string());
-        }
-        let member = group.members.remove(index);
-        group.members.insert(target as usize, member);
         self.store_groups(groups).await?;
         self.group_view(&group_id)
             .await
@@ -1796,16 +2035,31 @@ impl LuminaRuntime {
         group_id: String,
         fingerprint: String,
     ) -> Result<GroupView, String> {
+        let profiles = self.profiles.lock().await.clone();
+        let (node, groups) = {
+            let groups = self.groups.lock().await.clone();
+            let group = groups
+                .iter()
+                .find(|g| g.id == group_id)
+                .ok_or_else(|| "Group not found.".to_string())?;
+            let servers = group_servers(group, &profiles);
+            let found = servers
+                .kept
+                .iter()
+                .chain(servers.all.iter())
+                .find(|(r, _)| r.fingerprint == fingerprint)
+                .map(|(_, node)| node.clone())
+                .ok_or_else(|| "This server is not in the group.".to_string())?;
+            (found, groups)
+        };
+
         {
-            let mut groups = self.groups.lock().await.clone();
+            let mut groups = groups;
             let group = groups
                 .iter_mut()
                 .find(|g| g.id == group_id)
                 .ok_or_else(|| "Group not found.".to_string())?;
-            if !group.members.iter().any(|m| m.fingerprint == fingerprint) {
-                return Err("This server is not in the group.".to_string());
-            }
-            group.active_fingerprint = Some(fingerprint.clone());
+            group.active_fingerprint = Some(fingerprint);
             self.store_groups(groups).await?;
         }
 
@@ -1822,19 +2076,21 @@ impl LuminaRuntime {
         if connected && active_group_id.as_deref() == Some(group_id.as_str()) {
             match active_core {
                 CoreType::SingBox => {
-                    if let Some(tag) = self.group_member_tag(&group_id, &fingerprint).await {
-                        if let Err(err) =
-                            switch_group_proxy(clash_port, &group_tag(&group_id), &tag).await
-                        {
-                            let mut guard = self.core.lock().await;
-                            push_log(
-                                &mut guard,
-                                Some(&self.events),
-                                LogLevel::Warn,
-                                "group",
-                                format!("Could not switch the group server: {err}"),
-                            );
-                        }
+                    if let Err(err) = switch_group_proxy(
+                        clash_port,
+                        &group_tag(&group_id),
+                        &node_tag(&node),
+                    )
+                    .await
+                    {
+                        let mut guard = self.core.lock().await;
+                        push_log(
+                            &mut guard,
+                            Some(&self.events),
+                            LogLevel::Warn,
+                            "group",
+                            format!("Could not switch the group server: {err}"),
+                        );
                     }
                 }
                 CoreType::Xray | CoreType::PattCore => {
@@ -1848,26 +2104,17 @@ impl LuminaRuntime {
             .ok_or_else(|| "Group not found.".to_string())
     }
 
-    /// The tag of a server inside a group, ready for the core.
-    async fn group_member_tag(&self, group_id: &str, fingerprint: &str) -> Option<String> {
-        let groups = self.groups.lock().await.clone();
-        let profiles = self.profiles.lock().await.clone();
-        let group = groups.iter().find(|g| g.id == group_id)?;
-        let (_, node) = resolve_members(group, &profiles)
-            .into_iter()
-            .find(|(member, _)| member.fingerprint == fingerprint)?;
-        Some(node_tag(&node))
-    }
-
     /// Runs the tunnel through a group, or through the profile again.
     pub async fn set_active_group(&self, group_id: Option<String>) -> Result<(), String> {
         if let Some(id) = &group_id {
             let groups = self.groups.lock().await.clone();
+            let profiles = self.profiles.lock().await.clone();
             let group = groups
                 .iter()
                 .find(|g| &g.id == id)
                 .ok_or_else(|| "Group not found.".to_string())?;
-            if group.members.is_empty() {
+            let servers = group_servers(group, &profiles);
+            if servers.kept.is_empty() {
                 return Err("This group has no servers yet.".to_string());
             }
         }
@@ -1895,24 +2142,13 @@ impl LuminaRuntime {
         group_id: String,
         policy: GroupAutoPolicy,
     ) -> Result<GroupView, String> {
-        let profiles = self.profiles.lock().await.clone();
         let policy = GroupAutoPolicy {
             enabled: policy.enabled,
-            profile_ids: policy
-                .profile_ids
-                .into_iter()
-                .filter(|id| profiles.iter().any(|p| &p.id == id))
-                .collect(),
             update_hours: policy.update_hours.clamp(0, 168),
             test_minutes: policy.test_minutes.clamp(5, 1440),
             max_latency_ms: policy.max_latency_ms.min(10000),
             max_members: policy.max_members.min(500),
-            remove_failed: policy.remove_failed,
         };
-        if policy.enabled && policy.profile_ids.is_empty() {
-            // A group without followed subscriptions still manages the servers
-            // it already holds, so this is allowed.
-        }
 
         let mut groups = self.groups.lock().await.clone();
         let group = groups
@@ -1928,20 +2164,6 @@ impl LuminaRuntime {
         self.group_view(&group_id)
             .await
             .ok_or_else(|| "Group not found.".to_string())
-    }
-
-    pub async fn list_group_candidates(
-        &self,
-        query: Option<String>,
-        profile_id: Option<String>,
-    ) -> Vec<GroupCandidate> {
-        let profiles = self.profiles.lock().await.clone();
-        list_candidates(
-            &profiles,
-            query.as_deref(),
-            profile_id.as_deref(),
-            300,
-        )
     }
 
     /// Tests the servers of a group and keeps only the healthy ones.
@@ -1981,10 +2203,9 @@ impl LuminaRuntime {
         }
 
         let mut note = String::new();
-        if refresh_subscriptions && !group.auto.profile_ids.is_empty() {
+        if refresh_subscriptions && !group.profile_ids.is_empty() {
             let profiles = self.profiles.lock().await.clone();
             let followed: Vec<String> = group
-                .auto
                 .profile_ids
                 .iter()
                 .filter(|id| {
@@ -2001,54 +2222,45 @@ impl LuminaRuntime {
                 }
             }
             note = if failed == 0 {
-                format!("updated {} subscription(s); ", group.auto.profile_ids.len())
+                format!("updated {} subscription(s); ", group.profile_ids.len())
             } else {
                 format!("{failed} subscription(s) failed to update; ")
             };
         }
 
         let profiles = self.profiles.lock().await.clone();
-        let followed: Vec<&Profile> = group
-            .auto
-            .profile_ids
-            .iter()
-            .filter_map(|id| profiles.iter().find(|p| &p.id == id))
-            .collect();
-
-        // The servers the run works on: the ones of the followed subscriptions,
-        // or the ones the group already holds.
-        let mut candidates: Vec<(GroupMember, ProxyNode)> = Vec::new();
-        if !followed.is_empty() {
-            for profile in &followed {
-                for node in &profile.nodes {
-                    candidates.push((
-                        GroupMember {
-                            profile_id: profile.id.clone(),
-                            fingerprint: node_fingerprint(node),
-                        },
-                        node.clone(),
-                    ));
-                }
-            }
-        } else {
-            for (member, node) in resolve_members(&group, &profiles) {
-                candidates.push((member, node));
-            }
-        }
-        if candidates.is_empty() {
-            let summary = format!("{note}there is nothing to test.");
+        let servers = group_servers(&group, &profiles);
+        if servers.all.is_empty() {
+            let summary = format!("{note}this group follows no subscription yet.");
             self.record_group_run(group_id, &summary).await;
             return Ok(summary);
         }
 
-        let results = self.test_group_candidates(&candidates).await;
+        let results = self.test_group_candidates(&servers.all).await;
 
-        let policy_nodes: Vec<PolicyNode> = candidates
+        {
+            let mut profiles = self.profiles.lock().await;
+            for (server_ref, node) in &servers.all {
+                let Some(result) = results.get(&node.id) else {
+                    continue;
+                };
+                if let Some(profile) = profiles.iter_mut().find(|p| p.id == server_ref.profile_id) {
+                    if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node.id) {
+                        n.latency_ms = result.latency_ms;
+                        n.last_error = result.error.clone();
+                    }
+                }
+            }
+            let _ = self.storage.save_profiles(&profiles);
+        }
+
+        let policy_nodes: Vec<PolicyNode> = servers
+            .all
             .iter()
-            .map(|(member, node)| {
+            .map(|(server_ref, node)| {
                 let result = results.get(&node.id);
                 PolicyNode {
-                    member: member.clone(),
+                    server: server_ref.clone(),
                     healthy: result.map(|r| r.latency_ms.is_some()).unwrap_or(false),
                     latency_ms: result.and_then(|r| r.latency_ms),
                 }
@@ -2065,71 +2277,46 @@ impl LuminaRuntime {
             return Ok(summary);
         }
 
-        let mut members: Vec<GroupMember> = plan.keep.clone();
-        for member in &group.members {
-            if members.contains(member) {
-                continue;
-            }
-            let failed = plan.failed.contains(member);
-            if failed && group.auto.remove_failed {
-                continue;
-            }
-            if !failed && !followed.is_empty() {
-                // The group follows subscriptions: its servers come from them.
-                continue;
-            }
-            members.push(member.clone());
-        }
-
         let summary = format!(
             "{note}tested {}, kept {} server(s)",
-            candidates.len(),
-            members.len()
+            servers.all.len(),
+            plan.keep.len()
         );
 
-        let membership_changed = group.members != members;
-        let active_fingerprint = match group.active_fingerprint.clone() {
-            Some(fp) if members.iter().any(|m| m.fingerprint == fp) => Some(fp),
-            _ => members.first().map(|m| m.fingerprint.clone()),
-        };
-
-        let now = Utc::now().to_rfc3339();
         {
             let mut groups = self.groups.lock().await.clone();
             if let Some(group) = groups.iter_mut().find(|g| g.id == group_id) {
-                group.members = members;
-                group.active_fingerprint = active_fingerprint;
+                // The picked server has to be one of the servers that carry
+                // the traffic.
+                let kept: Vec<&str> = plan.keep.iter().map(|r| r.fingerprint.as_str()).collect();
+                let current = group.active_fingerprint.clone();
+                let still_there = current
+                    .as_ref()
+                    .map(|fp| kept.contains(&fp.as_str()))
+                    .unwrap_or(false);
+                if !still_there {
+                    group.active_fingerprint = plan
+                        .keep
+                        .first()
+                        .map(|r| r.fingerprint.clone());
+                }
+                let now = Utc::now().to_rfc3339();
                 group.last_run_at = Some(now.clone());
                 group.last_test_at = Some(now);
                 group.last_summary = Some(summary.clone());
             }
             self.store_groups(groups).await?;
         }
-        {
-            let mut profiles = self.profiles.lock().await;
-            for (member, node) in &candidates {
-                let Some(result) = results.get(&node.id) else {
-                    continue;
-                };
-                if let Some(profile) = profiles.iter_mut().find(|p| p.id == member.profile_id) {
-                    if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node.id) {
-                        n.latency_ms = result.latency_ms;
-                        n.last_error = result.error.clone();
-                    }
-                }
-            }
-            let _ = self.storage.save_profiles(&profiles);
-        }
 
-        if membership_changed {
-            let active_group_id = self.active_group_id.lock().await.clone();
-            let connected = {
-                let guard = self.core.lock().await;
-                guard.connection.status == ConnectionStatus::Connected
-            };
-            if connected && active_group_id.as_deref() == Some(group_id) {
-                let _ = self.connect().await;
-            }
+        // The servers of the group changed: the running core needs the new
+        // set.
+        let active_group_id = self.active_group_id.lock().await.clone();
+        let connected = {
+            let guard = self.core.lock().await;
+            guard.connection.status == ConnectionStatus::Connected
+        };
+        if connected && active_group_id.as_deref() == Some(group_id) {
+            let _ = self.connect().await;
         }
 
         {
@@ -2162,7 +2349,7 @@ impl LuminaRuntime {
     /// through the core when it knows them all, over TCP otherwise.
     async fn test_group_candidates(
         &self,
-        candidates: &[(GroupMember, ProxyNode)],
+        candidates: &[(ServerRef, ProxyNode)],
     ) -> HashMap<String, LatencyTestResult> {
         let (test_url, timeout_ms, concurrency, retries, prefer_tcp) = {
             let s = self.settings.lock().await;
@@ -2213,7 +2400,7 @@ impl LuminaRuntime {
             ids.extend(profile.nodes.iter().map(|n| n.id.clone()));
         }
         for group in &groups {
-            for (_, node) in resolve_members(group, &profiles) {
+            for (_, node) in group_servers(group, &profiles).kept {
                 ids.insert(node.id);
             }
         }
@@ -2290,6 +2477,36 @@ impl LuminaRuntime {
         }
         Ok(service::service_status())
     }
+}
+
+/// Measures the download and the upload of one server through the local proxy.
+async fn measure_speed(
+    http_port: u16,
+    size_bytes: usize,
+    speed_timeout: u64,
+    direction: &SpeedTestDirection,
+    down_url: &str,
+    up_url: &str,
+    cancel: &AtomicBool,
+) -> (Option<f64>, Option<f64>, Vec<String>) {
+    let mut errs: Vec<String> = Vec::new();
+    let mut down = None;
+    let mut up = None;
+    if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
+        match test_speed_via_http_proxy(http_port, size_bytes, speed_timeout, down_url).await {
+            Ok(v) => down = Some(v),
+            Err(e) => errs.push(e),
+        }
+    }
+    if !cancel.load(Ordering::SeqCst)
+        && matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both)
+    {
+        match test_upload_via_http_proxy(http_port, size_bytes, speed_timeout, up_url).await {
+            Ok(v) => up = Some(v),
+            Err(e) => errs.push(e),
+        }
+    }
+    (down, up, errs)
 }
 
 fn pick_free_port() -> Result<u16, String> {

@@ -292,6 +292,7 @@ export interface BootstrapState {
 export type NavTab =
   | "home"
   | "proxies"
+  | "groups"
   | "profiles"
   | "chain"
   | "routing"
@@ -300,26 +301,20 @@ export type NavTab =
 
 export type GroupKind = "select" | "urlTest" | "fallback";
 
-export interface GroupMember {
-  profileId: string;
-  fingerprint: string;
-}
-
 export interface GroupAutoPolicy {
   enabled: boolean;
-  profileIds: string[];
   updateHours: number;
   testMinutes: number;
   maxLatencyMs: number;
   maxMembers: number;
-  removeFailed: boolean;
 }
 
 export interface ProxyGroup {
   id: string;
   name: string;
   kind: GroupKind;
-  members: GroupMember[];
+  /** The subscriptions that feed the group. */
+  profileIds: string[];
   activeFingerprint?: string | null;
   auto: GroupAutoPolicy;
   enabled: boolean;
@@ -328,38 +323,30 @@ export interface ProxyGroup {
   lastSummary?: string | null;
 }
 
-export interface GroupMemberView {
+export interface GroupServer {
   profileId: string;
   profileName: string;
+  nodeId: string;
   fingerprint: string;
-  nodeId?: string | null;
   name: string;
   server: string;
   port: number;
   protocol: ProxyProtocol;
   latencyMs?: number | null;
+  speedMbps?: number | null;
+  uploadMbps?: number | null;
   countryCode?: string | null;
   lastError?: string | null;
-  missing: boolean;
+  /** The server carries the traffic: healthy and under the latency cap. */
+  inGroup: boolean;
+  /** The group points at this server right now. */
   active: boolean;
 }
 
 export interface GroupView {
   group: ProxyGroup;
-  members: GroupMemberView[];
+  servers: GroupServer[];
   running: boolean;
   isActive: boolean;
 }
 
-export interface GroupCandidate {
-  profileId: string;
-  profileName: string;
-  fingerprint: string;
-  nodeId: string;
-  name: string;
-  server: string;
-  port: number;
-  protocol: ProxyProtocol;
-  countryCode?: string | null;
-  latencyMs?: number | null;
-}

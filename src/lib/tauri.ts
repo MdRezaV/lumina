@@ -7,9 +7,7 @@ import type {
   CoreInfo,
   CoreType,
   GroupAutoPolicy,
-  GroupCandidate,
   GroupKind,
-  GroupMember,
   GroupView,
   LatencyTestResult,
   LogEntry,
@@ -303,8 +301,8 @@ export const api = {
   setStartOnBoot: (enabled: boolean) =>
     callCommand<ServiceStatus>("set_start_on_boot", { enabled }),
   getGroups: () => callCommand<GroupView[]>("get_groups"),
-  createGroup: (name: string, kind: GroupKind) =>
-    callCommand<GroupView>("create_group", { name, kind }),
+  createGroup: (name: string, kind: GroupKind, profileIds: string[] = []) =>
+    callCommand<GroupView>("create_group", { name, kind, profileIds }),
   updateGroup: (
     groupId: string,
     patch: { name?: string; kind?: GroupKind; enabled?: boolean }
@@ -313,26 +311,26 @@ export const api = {
       groupId,
       ...patch,
     }),
-  deleteGroup: (groupId: string) =>
-    callCommand<void>("delete_group", { groupId }),
-  addGroupMembers: (groupId: string, members: GroupMember[]) =>
-    callCommand<GroupView>("add_group_members", { groupId, members }),
-  addProfileToGroup: (groupId: string, profileId: string) =>
-    callCommand<GroupView>("add_profile_to_group", { groupId, profileId }),
-  removeGroupMember: (groupId: string, fingerprint: string) =>
-    callCommand<GroupView>("remove_group_member", { groupId, fingerprint }),
-  moveGroupMember: (groupId: string, fingerprint: string, delta: number) =>
-    callCommand<GroupView>("move_group_member", { groupId, fingerprint, delta }),
+  deleteGroup: (groupId: string) => callCommand<void>("delete_group", { groupId }),
+  setGroupProfiles: (groupId: string, profileIds: string[]) =>
+    callCommand<GroupView>("set_group_profiles", { groupId, profileIds }),
   selectGroupMember: (groupId: string, fingerprint: string) =>
     callCommand<GroupView>("select_group_member", { groupId, fingerprint }),
   setActiveGroup: (groupId: string | null) =>
     callCommand<void>("set_active_group", { groupId }),
   saveGroupPolicy: (groupId: string, policy: GroupAutoPolicy) =>
     callCommand<GroupView>("save_group_policy", { groupId, policy }),
-  listGroupCandidates: (query?: string, profileId?: string) =>
-    callCommand<GroupCandidate[]>("list_group_candidates", {
-      ...(query ? { query } : {}),
-      ...(profileId ? { profileId } : {}),
+  startGroupSpeedTest: (
+    groupId: string,
+    direction: SpeedTestDirection,
+    sizeMb: number,
+    limit: number
+  ) =>
+    callCommand<void>("start_group_speed_test", {
+      groupId,
+      direction,
+      sizeMb,
+      limit,
     }),
   runGroupPolicy: (groupId: string, refresh = true) =>
     callCommand<string>("run_group_policy", { groupId, refresh }),

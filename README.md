@@ -59,6 +59,12 @@ machines.
 - **Latency & speed tests** — per-node ping with TLS diagnostics, a
   Hiddify-style speed-test dialog that measures download and upload throughput,
   and a background "ping all" that keeps running while you browse.
+- **Groups** — bundle the servers of the subscriptions you pick into one
+  group. A group can pick the fastest healthy server, fall back to the first
+  healthy one, or let you choose the server by hand. Lumina keeps a group
+  healthy on its own: it updates the subscriptions it follows, tests their
+  servers and leaves only the healthy ones that answer fast enough. The
+  tunnel can run through a group, and a group has its own speed test.
 - **Routing** — region presets (bypass LAN, Iran, China, Russia, Global) plus
   custom rules matching on domain, domain suffix, domain keyword, IP CIDR or
   port, with proxy / direct / block actions.

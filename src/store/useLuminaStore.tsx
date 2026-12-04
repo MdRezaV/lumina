@@ -26,9 +26,7 @@ import type {
   CoreInfo,
   CoreType,
   GroupAutoPolicy,
-  GroupCandidate,
   GroupKind,
-  GroupMember,
   GroupView,
   LatencyTestResult,
   LogEntry,
@@ -118,6 +116,7 @@ const DEFAULT_SETTINGS: AppSettings = {
 const VALID_TABS: NavTab[] = [
   "home",
   "proxies",
+  "groups",
   "profiles",
   "chain",
   "routing",
@@ -221,31 +220,30 @@ interface LuminaContextValue {
   cancelSpeedTest: () => Promise<void>;
   saveSettings: (next: AppSettings) => Promise<void>;
   saveRouteRules: (next: RouteRule[]) => Promise<void>;
-  createGroup: (name: string, kind: GroupKind) => Promise<void>;
+  createGroup: (
+    name: string,
+    kind: GroupKind,
+    profileIds?: string[]
+  ) => Promise<void>;
   updateGroup: (
     groupId: string,
     patch: { name?: string; kind?: GroupKind; enabled?: boolean }
   ) => Promise<void>;
   deleteGroup: (groupId: string) => Promise<void>;
-  addGroupMembers: (
+  setGroupProfiles: (
     groupId: string,
-    members: GroupMember[]
-  ) => Promise<void>;
-  addProfileToGroup: (groupId: string, profileId: string) => Promise<void>;
-  removeGroupMember: (groupId: string, fingerprint: string) => Promise<void>;
-  moveGroupMember: (
-    groupId: string,
-    fingerprint: string,
-    delta: number
+    profileIds: string[]
   ) => Promise<void>;
   selectGroupMember: (groupId: string, fingerprint: string) => Promise<void>;
   setActiveGroup: (groupId: string | null) => Promise<void>;
   saveGroupPolicy: (groupId: string, policy: GroupAutoPolicy) => Promise<void>;
-  listGroupCandidates: (
-    query?: string,
-    profileId?: string
-  ) => Promise<GroupCandidate[]>;
   runGroupPolicy: (groupId: string, refresh?: boolean) => Promise<string>;
+  startGroupSpeedTest: (
+    groupId: string,
+    direction: SpeedTestDirection,
+    sizeMb: number,
+    limit: number
+  ) => Promise<void>;
   clearLogs: () => Promise<void>;
   downloadCore: (coreType?: CoreType, tag?: string) => Promise<void>;
   registerWarpAccount: () => Promise<WarpConfig>;
@@ -1059,8 +1057,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const createGroup = useCallback(
-    async (name: string, kind: GroupKind) => {
-      const view = await api.createGroup(name, kind);
+    async (name: string, kind: GroupKind, profileIds: string[] = []) => {
+      const view = await api.createGroup(name, kind, profileIds);
       setGroups((prev) => [...prev, view]);
       showToast(`Created group "${view.group.name}"`, "success");
     },
@@ -1088,37 +1086,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
-  const addGroupMembers = useCallback(
-    async (groupId: string, members: GroupMember[]) => {
-      const view = await api.addGroupMembers(groupId, members);
-      replaceGroup(view);
-    },
-    [replaceGroup]
-  );
-
-  const addProfileToGroup = useCallback(
-    async (groupId: string, profileId: string) => {
-      const view = await api.addProfileToGroup(groupId, profileId);
-      replaceGroup(view);
-      showToast(
-        `Added ${view.members.length} server(s) to "${view.group.name}"`,
-        "success"
-      );
-    },
-    [replaceGroup, showToast]
-  );
-
-  const removeGroupMember = useCallback(
-    async (groupId: string, fingerprint: string) => {
-      const view = await api.removeGroupMember(groupId, fingerprint);
-      replaceGroup(view);
-    },
-    [replaceGroup]
-  );
-
-  const moveGroupMember = useCallback(
-    async (groupId: string, fingerprint: string, delta: number) => {
-      const view = await api.moveGroupMember(groupId, fingerprint, delta);
+  const setGroupProfiles = useCallback(
+    async (groupId: string, profileIds: string[]) => {
+      const view = await api.setGroupProfiles(groupId, profileIds);
       replaceGroup(view);
     },
     [replaceGroup]
@@ -1128,7 +1098,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     async (groupId: string, fingerprint: string) => {
       const view = await api.selectGroupMember(groupId, fingerprint);
       replaceGroup(view);
-      showToast(`Active server: ${view.group.name}`, "success");
+      const server = view.servers.find((s) => s.fingerprint === fingerprint);
+      showToast(
+        server ? `Active server: ${server.name}` : "Active server changed",
+        "success"
+      );
     },
     [replaceGroup, showToast]
   );
@@ -1157,12 +1131,6 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     [replaceGroup, showToast]
   );
 
-  const listGroupCandidates = useCallback(
-    async (query?: string, profileId?: string) =>
-      api.listGroupCandidates(query, profileId),
-    []
-  );
-
   const runGroupPolicy = useCallback(
     async (groupId: string, refresh = true) => {
       const summary = await api.runGroupPolicy(groupId, refresh);
@@ -1171,6 +1139,23 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       return summary;
     },
     [refreshGroups, showToast]
+  );
+
+  const startGroupSpeedTest = useCallback(
+    async (
+      groupId: string,
+      direction: SpeedTestDirection,
+      sizeMb: number,
+      limit: number
+    ) => {
+      try {
+        await api.startGroupSpeedTest(groupId, direction, sizeMb, limit);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+        throw err;
+      }
+    },
+    [showToast]
   );
 
   const clearLogs = useCallback(async () => {
@@ -1258,15 +1243,12 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     createGroup,
     updateGroup,
     deleteGroup,
-    addGroupMembers,
-    addProfileToGroup,
-    removeGroupMember,
-    moveGroupMember,
+    setGroupProfiles,
     selectGroupMember,
     setActiveGroup,
     saveGroupPolicy,
-    listGroupCandidates,
     runGroupPolicy,
+    startGroupSpeedTest,
     clearLogs,
     downloadCore,
     registerWarpAccount,

@@ -4,13 +4,13 @@ use sha2::{Digest, Sha256};
 
 use crate::config_gen::node_tag;
 use crate::models::{
-    GroupCandidate, GroupKind, GroupMember, GroupMemberView, GroupPlan, GroupView, Profile,
-    ProxyGroup, ProxyNode,
+    GroupCandidate, GroupKind, GroupPlan, GroupServerView, GroupView, Profile, ProxyGroup,
+    ProxyNode, ServerRef,
 };
 
 /// Stable identity of a server. Subscription refreshes hand out new node ids
-/// every time, but the fingerprint of a server stays the same, so groups keep
-/// their members across updates.
+/// every time, but the fingerprint of a server stays the same, so a group
+/// keeps its server across updates.
 pub fn node_fingerprint(node: &ProxyNode) -> String {
     let mut hasher = Sha256::new();
     hasher.update(node.protocol.as_str().as_bytes());
@@ -47,44 +47,82 @@ pub fn fingerprint_index(profiles: &[Profile]) -> HashMap<String, HashMap<String
     index
 }
 
-/// The members of a group that still exist in their profile.
-pub fn resolve_members(
-    group: &ProxyGroup,
-    profiles: &[Profile],
-) -> Vec<(GroupMember, ProxyNode)> {
-    let index = fingerprint_index(profiles);
-    let mut resolved = Vec::new();
-    for member in &group.members {
-        if let Some(node) = index
-            .get(&member.profile_id)
-            .and_then(|by_fingerprint| by_fingerprint.get(&member.fingerprint))
-        {
-            resolved.push((member.clone(), node.clone()));
+/// The servers of a group: the ones of the subscriptions it follows.
+fn followed_servers(group: &ProxyGroup, profiles: &[Profile]) -> Vec<(ServerRef, ProxyNode)> {
+    let mut servers: Vec<(ServerRef, ProxyNode)> = Vec::new();
+    for profile in profiles {
+        if !group.profile_ids.iter().any(|id| id == &profile.id) {
+            continue;
+        }
+        for node in &profile.nodes {
+            let server_ref = ServerRef {
+                profile_id: profile.id.clone(),
+                fingerprint: node_fingerprint(node),
+            };
+            if !servers.iter().any(|(r, _)| r == &server_ref) {
+                servers.push((server_ref, node.clone()));
+            }
         }
     }
-    resolved
+    // Fastest first, the servers that never answered last.
+    servers.sort_by(|(_, a), (_, b)| {
+        a.latency_ms
+            .unwrap_or(u32::MAX)
+            .cmp(&b.latency_ms.unwrap_or(u32::MAX))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    servers
+}
+
+/// The servers that carry the traffic, once the policy has had its say.
+pub fn group_kept_servers(
+    group: &ProxyGroup,
+    servers: &[(ServerRef, ProxyNode)],
+) -> Vec<(ServerRef, ProxyNode)> {
+    if !group.auto.enabled {
+        return servers.to_vec();
+    }
+    // Nothing was measured yet: keep everything until the first test run.
+    if !servers.iter().any(|(_, node)| node.latency_ms.is_some()) {
+        return servers.to_vec();
+    }
+    let cap = group.auto.max_latency_ms;
+    let mut kept: Vec<(ServerRef, ProxyNode)> = servers
+        .iter()
+        .filter(|(_, node)| {
+            node.latency_ms
+                .map(|ms| cap == 0 || ms <= cap)
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    if group.auto.max_members > 0 && kept.len() > group.auto.max_members as usize {
+        kept.truncate(group.auto.max_members as usize);
+    }
+    kept
+}
+
+/// The servers of a group and the ones that carry the traffic.
+pub struct GroupServers {
+    pub all: Vec<(ServerRef, ProxyNode)>,
+    pub kept: Vec<(ServerRef, ProxyNode)>,
+}
+
+pub fn group_servers(group: &ProxyGroup, profiles: &[Profile]) -> GroupServers {
+    let all = followed_servers(group, profiles);
+    let kept = group_kept_servers(group, &all);
+    GroupServers { all, kept }
 }
 
 /// The groups with their servers, ready to be turned into core outbounds.
 pub fn build_group_plans(groups: &[ProxyGroup], profiles: &[Profile]) -> Vec<GroupPlan> {
-    let index = fingerprint_index(profiles);
     let mut plans = Vec::new();
     for group in groups {
         if !group.enabled {
             continue;
         }
-        let mut members: Vec<ProxyNode> = Vec::new();
-        for member in &group.members {
-            let Some(node) = index
-                .get(&member.profile_id)
-                .and_then(|by_fingerprint| by_fingerprint.get(&member.fingerprint))
-            else {
-                continue;
-            };
-            if !members.iter().any(|n| n.id == node.id) {
-                members.push(node.clone());
-            }
-        }
+        let servers = group_servers(group, profiles);
+        let members: Vec<ProxyNode> = servers.kept.into_iter().map(|(_, node)| node).collect();
         if members.is_empty() {
             continue;
         }
@@ -110,29 +148,31 @@ pub fn build_group_plans(groups: &[ProxyGroup], profiles: &[Profile]) -> Vec<Gro
 }
 
 /// The server a group starts on: the picked one, the fastest one, or the first.
-pub fn group_primary_node(plan: &GroupPlan, group: &ProxyGroup) -> Option<ProxyNode> {
+pub fn group_primary_node(
+    members: &[ProxyNode],
+    group: &ProxyGroup,
+) -> Option<ProxyNode> {
     match group.kind {
         GroupKind::Select => group
             .active_fingerprint
             .as_ref()
-            .and_then(|fp| plan.members.iter().find(|n| &node_fingerprint(n) == fp))
-            .or_else(|| plan.members.first())
+            .and_then(|fp| members.iter().find(|n| &node_fingerprint(n) == fp))
+            .or_else(|| members.first())
             .cloned(),
-        GroupKind::UrlTest => plan
-            .members
+        GroupKind::UrlTest => members
             .iter()
             .filter(|n| n.latency_ms.is_some())
             .min_by_key(|n| n.latency_ms.unwrap_or(u32::MAX))
-            .or_else(|| plan.members.first())
+            .or_else(|| members.first())
             .cloned(),
-        GroupKind::Fallback => plan.members.first().cloned(),
+        GroupKind::Fallback => members.first().cloned(),
     }
 }
 
 /// A server of a group, seen right after a test run.
 #[derive(Debug, Clone)]
 pub struct PolicyNode {
-    pub member: GroupMember,
+    pub server: ServerRef,
     pub healthy: bool,
     pub latency_ms: Option<u32>,
 }
@@ -141,9 +181,9 @@ pub struct PolicyNode {
 #[derive(Debug, Clone, Default)]
 pub struct PolicyPlan {
     /// The healthy servers under the latency cap, fastest first.
-    pub keep: Vec<GroupMember>,
+    pub keep: Vec<ServerRef>,
     /// The servers that did not answer.
-    pub failed: Vec<GroupMember>,
+    pub failed: Vec<ServerRef>,
     /// False when nothing answered at all: the network is probably down and
     /// the group must be left alone.
     pub sane: bool,
@@ -160,7 +200,7 @@ pub fn plan_group(
         nodes
             .iter()
             .filter(|n| !n.healthy)
-            .map(|n| n.member.clone())
+            .map(|n| n.server.clone())
             .collect()
     } else {
         Vec::new()
@@ -178,7 +218,7 @@ pub fn plan_group(
             .cmp(&b.latency_ms.unwrap_or(u32::MAX))
     });
 
-    let mut keep: Vec<GroupMember> = healthy.into_iter().map(|n| n.member.clone()).collect();
+    let mut keep: Vec<ServerRef> = healthy.into_iter().map(|n| n.server.clone()).collect();
     if max_members > 0 && keep.len() > max_members as usize {
         keep.truncate(max_members as usize);
     }
@@ -190,14 +230,13 @@ pub fn plan_group(
     }
 }
 
-/// The groups as the UI sees them, with every member resolved.
+/// The groups as the UI sees them, with every server resolved.
 pub fn build_group_views(
     groups: &[ProxyGroup],
     profiles: &[Profile],
     running: &HashSet<String>,
     active_group_id: Option<&str>,
 ) -> Vec<GroupView> {
-    let index = fingerprint_index(profiles);
     let profile_names: HashMap<&str, &str> = profiles
         .iter()
         .map(|p| (p.id.as_str(), p.name.as_str()))
@@ -206,64 +245,42 @@ pub fn build_group_views(
     groups
         .iter()
         .map(|group| {
-            let members = group
-                .members
+            let servers = group_servers(group, profiles);
+            let kept: HashSet<&ServerRef> = servers.kept.iter().map(|(r, _)| r).collect();
+
+            let group_servers: Vec<GroupServerView> = servers
+                .all
                 .iter()
-                .map(|member| {
-                    let node = index
-                        .get(&member.profile_id)
-                        .and_then(|by_fingerprint| by_fingerprint.get(&member.fingerprint));
-                    let active = group
+                .map(|(server_ref, node)| GroupServerView {
+                    profile_id: server_ref.profile_id.clone(),
+                    profile_name: profile_names
+                        .get(server_ref.profile_id.as_str())
+                        .copied()
+                        .unwrap_or("Unknown profile")
+                        .to_string(),
+                    node_id: node.id.clone(),
+                    fingerprint: server_ref.fingerprint.clone(),
+                    name: node.name.clone(),
+                    server: node.server.clone(),
+                    port: node.port,
+                    protocol: node.protocol.clone(),
+                    latency_ms: node.latency_ms,
+                    speed_mbps: node.speed_mbps,
+                    upload_mbps: node.upload_mbps,
+                    country_code: node.country_code.clone(),
+                    last_error: node.last_error.clone(),
+                    in_group: kept.contains(server_ref),
+                    active: group
                         .active_fingerprint
                         .as_ref()
-                        .map(|fp| fp == &member.fingerprint)
-                        .unwrap_or(false);
-                    match node {
-                        Some(node) => GroupMemberView {
-                            profile_id: member.profile_id.clone(),
-                            profile_name: profile_names
-                                .get(member.profile_id.as_str())
-                                .copied()
-                                .unwrap_or("Unknown profile")
-                                .to_string(),
-                            fingerprint: member.fingerprint.clone(),
-                            node_id: Some(node.id.clone()),
-                            name: node.name.clone(),
-                            server: node.server.clone(),
-                            port: node.port,
-                            protocol: node.protocol.clone(),
-                            latency_ms: node.latency_ms,
-                            country_code: node.country_code.clone(),
-                            last_error: node.last_error.clone(),
-                            missing: false,
-                            active,
-                        },
-                        None => GroupMemberView {
-                            profile_id: member.profile_id.clone(),
-                            profile_name: profile_names
-                                .get(member.profile_id.as_str())
-                                .copied()
-                                .unwrap_or("Unknown profile")
-                                .to_string(),
-                            fingerprint: member.fingerprint.clone(),
-                            node_id: None,
-                            name: "Server is gone".to_string(),
-                            server: String::new(),
-                            port: 0,
-                            protocol: node_protocol_placeholder(),
-                            latency_ms: None,
-                            country_code: None,
-                            last_error: Some("The subscription no longer offers this server".into()),
-                            missing: true,
-                            active,
-                        },
-                    }
+                        .map(|fp| fp == &server_ref.fingerprint)
+                        .unwrap_or(false),
                 })
                 .collect();
 
             GroupView {
                 group: group.clone(),
-                members,
+                servers: group_servers,
                 running: running.contains(&group.id),
                 is_active: active_group_id == Some(group.id.as_str()),
             }
@@ -271,11 +288,7 @@ pub fn build_group_views(
         .collect()
 }
 
-fn node_protocol_placeholder() -> crate::models::ProxyProtocol {
-    crate::models::ProxyProtocol::Vless
-}
-
-/// The servers that can be added to a group.
+/// The servers of the subscriptions, ready to be picked.
 pub fn list_candidates(
     profiles: &[Profile],
     query: Option<&str>,
@@ -315,6 +328,11 @@ pub fn list_candidates(
     candidates.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     candidates.truncate(limit);
     candidates
+}
+
+/// The tag of a server inside the core configuration.
+pub fn server_tag(node: &ProxyNode) -> String {
+    node_tag(node)
 }
 
 #[cfg(test)]
@@ -362,6 +380,15 @@ mod tests {
         }
     }
 
+    fn group(profiles: Vec<&str>) -> ProxyGroup {
+        ProxyGroup {
+            id: "g1".into(),
+            name: "Group".into(),
+            profile_ids: profiles.into_iter().map(String::from).collect(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn fingerprint_survives_a_new_node_id() {
         let a = node("id-1", "1.2.3.4", 443);
@@ -371,50 +398,66 @@ mod tests {
     }
 
     #[test]
-    fn members_resolve_after_a_subscription_refresh() {
-        let profiles = vec![profile("p1", vec![node("n1", "1.2.3.4", 443)])];
-        let member = GroupMember {
-            profile_id: "p1".into(),
-            fingerprint: node_fingerprint(&profiles[0].nodes[0]),
-        };
-        let group = ProxyGroup {
-            id: "g1".into(),
-            name: "Group".into(),
-            members: vec![member],
-            ..Default::default()
-        };
+    fn a_group_takes_its_servers_from_the_subscriptions_it_follows() {
+        let profiles = vec![
+            profile("p1", vec![node("n1", "1.2.3.4", 443)]),
+            profile("p2", vec![node("n2", "5.6.7.8", 443)]),
+        ];
+        let servers = group_servers(&group(vec!["p2"]), &profiles);
+        assert_eq!(servers.all.len(), 1);
+        assert_eq!(servers.all[0].1.id, "n2");
+    }
 
-        // The subscription is parsed again: new ids, same server.
-        let mut refreshed_node = node("n9", "1.2.3.4", 443);
-        refreshed_node.uuid_or_password = profiles[0].nodes[0].uuid_or_password.clone();
-        let refreshed = vec![profile("p1", vec![refreshed_node])];
-        let resolved = resolve_members(&group, &refreshed);
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].1.id, "n9");
+    #[test]
+    fn the_policy_drops_the_slow_and_the_dead_servers() {
+        let mut fast = node("n1", "1.2.3.4", 443);
+        fast.latency_ms = Some(80);
+        let mut slow = node("n2", "5.6.7.8", 443);
+        slow.latency_ms = Some(2000);
+        let dead = node("n3", "9.9.9.9", 443);
+        let profiles = vec![profile("p1", vec![fast, slow, dead])];
+
+        let mut g = group(vec!["p1"]);
+        g.auto.enabled = true;
+        g.auto.max_latency_ms = 800;
+
+        let servers = group_servers(&g, &profiles);
+        assert_eq!(servers.all.len(), 3);
+        assert_eq!(servers.kept.len(), 1);
+        assert_eq!(servers.kept[0].1.id, "n1");
+    }
+
+    #[test]
+    fn a_group_without_measurements_keeps_everything() {
+        let profiles = vec![profile("p1", vec![node("n1", "1.2.3.4", 443)])];
+        let mut g = group(vec!["p1"]);
+        g.auto.enabled = true;
+        let servers = group_servers(&g, &profiles);
+        assert_eq!(servers.kept.len(), 1);
     }
 
     #[test]
     fn plan_keeps_the_fastest_healthy_servers() {
-        let members: Vec<GroupMember> = ["a", "b", "c"]
+        let servers: Vec<ServerRef> = ["a", "b", "c"]
             .iter()
-            .map(|id| GroupMember {
+            .map(|id| ServerRef {
                 profile_id: "p1".into(),
                 fingerprint: id.to_string(),
             })
             .collect();
         let nodes = vec![
             PolicyNode {
-                member: members[0].clone(),
+                server: servers[0].clone(),
                 healthy: true,
                 latency_ms: Some(300),
             },
             PolicyNode {
-                member: members[1].clone(),
+                server: servers[1].clone(),
                 healthy: true,
                 latency_ms: Some(120),
             },
             PolicyNode {
-                member: members[2].clone(),
+                server: servers[2].clone(),
                 healthy: false,
                 latency_ms: None,
             },
@@ -423,40 +466,24 @@ mod tests {
         let plan = plan_group(&nodes, 800, 0);
         assert!(plan.sane);
         assert_eq!(plan.keep.len(), 2);
-        assert_eq!(plan.keep[0], members[1]);
-        assert_eq!(plan.failed, vec![members[2].clone()]);
+        assert_eq!(plan.keep[0], servers[1]);
+        assert_eq!(plan.failed, vec![servers[2].clone()]);
     }
 
     #[test]
     fn plan_keeps_everything_when_nothing_answered() {
-        let member = GroupMember {
+        let server = ServerRef {
             profile_id: "p1".into(),
             fingerprint: "a".into(),
         };
         let nodes = vec![PolicyNode {
-            member,
+            server,
             healthy: false,
             latency_ms: None,
         }];
         let plan = plan_group(&nodes, 800, 0);
         assert!(!plan.sane);
         assert!(plan.failed.is_empty());
-        assert!(plan.keep.is_empty());
-    }
-
-    #[test]
-    fn plan_drops_servers_over_the_latency_cap() {
-        let member = GroupMember {
-            profile_id: "p1".into(),
-            fingerprint: "a".into(),
-        };
-        let nodes = vec![PolicyNode {
-            member,
-            healthy: true,
-            latency_ms: Some(1500),
-        }];
-        let plan = plan_group(&nodes, 800, 0);
-        assert!(plan.sane);
         assert!(plan.keep.is_empty());
     }
 }

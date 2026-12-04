@@ -9,7 +9,6 @@ import {
   Square,
   Zap,
 } from "lucide-react";
-import { GroupsPanel } from "../components/GroupsPanel";
 import { Select } from "../components/Select";
 import { SignalBars } from "../components/SignalBars";
 import { SpeedTestModal } from "../components/SpeedTestModal";
@@ -46,39 +45,6 @@ const COUNTRY_NAMES: Record<string, string> = {
   IR: "Iran",
 };
 
-function ViewTabs({
-  view,
-  onChange,
-}: {
-  view: "servers" | "groups";
-  onChange: (view: "servers" | "groups") => void;
-}) {
-  return (
-    <div
-      role="tablist"
-      aria-label="Proxies view"
-      className="inline-flex self-start rounded-lg surface-card p-1 gap-1"
-    >
-      {(["servers", "groups"] as const).map((item) => (
-        <button
-          key={item}
-          role="tab"
-          type="button"
-          aria-selected={view === item}
-          onClick={() => onChange(item)}
-          className={`h-8 px-3.5 rounded-md text-[13px] capitalize transition-colors duration-150 cursor-pointer ${
-            view === item
-              ? "surface-raised font-medium text-[var(--text-primary)]"
-              : "text-[var(--text-muted)] interactive-hover hover:text-[var(--text-primary)]"
-          }`}
-        >
-          {item}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 export function ProxiesPage() {
   const {
     activeProfile,
@@ -99,7 +65,6 @@ export function ProxiesPage() {
   } = useLumina();
 
   const [query, setQuery] = useState("");
-  const [view, setView] = useState<"servers" | "groups">("servers");
   const protocolFilter = settings.proxyProtocolFilter || "all";
   const sortBy: ProxySortBy = settings.proxySortBy || "default";
   const showResting = settings.showRestingProxies ?? false;
@@ -182,14 +147,6 @@ export function ProxiesPage() {
   ]);
 
   if (!activeProfile) {
-    if (view === "groups") {
-      return (
-        <div className="h-full flex flex-col p-4 sm:p-6 gap-4 overflow-hidden">
-          <ViewTabs view={view} onChange={setView} />
-          <GroupsPanel />
-        </div>
-      );
-    }
     return (
       <div className="h-full flex flex-col items-center justify-center gap-3 p-8 text-center">
         <div className="text-sm font-medium text-[var(--text-primary)]">
@@ -356,11 +313,6 @@ export function ProxiesPage() {
 
   return (
     <div className="h-full flex flex-col p-4 sm:p-6 gap-4 overflow-hidden">
-      <ViewTabs view={view} onChange={setView} />
-      {view === "groups" ? (
-        <GroupsPanel />
-      ) : (
-        <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-medium tracking-tight text-[var(--text-primary)]">
@@ -629,8 +581,6 @@ export function ProxiesPage() {
           }
         }}
       />
-        </>
-      )}
     </div>
   );
 }

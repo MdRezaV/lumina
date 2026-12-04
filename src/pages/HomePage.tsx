@@ -109,7 +109,7 @@ export function HomePage() {
   };
 
   const latency = latencyTone(activeNode?.latencyMs);
-  const groupMember = activeGroup?.members.find((m) => m.active) ?? null;
+  const groupMember = activeGroup?.servers.find((s) => s.active) ?? null;
   const activeServerLabel = activeGroup
     ? groupMember
       ? `${activeGroup.group.name} · ${groupMember.name}`
