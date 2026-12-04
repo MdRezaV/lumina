@@ -44,6 +44,18 @@ machines.
 | --- | --- |
 | ![Logs](docs/screenshots/logs.png) | ![Mobile](docs/screenshots/mobile-home.png) |
 
+## Install and update
+
+```bash
+bash scripts/install-lumina.sh --build   # first install
+bash scripts/update-lumina.sh            # update the running client
+```
+
+`update-lumina.sh` rebuilds the frontend, the daemon and the desktop app,
+installs them over the running build in `~/.local/share/lumina-app`, and
+restarts the background service and the desktop app, so the tunnel comes back
+with the same profile.
+
 ## Features
 
 - **Subscriptions & profiles** — import from a subscription URL or paste raw

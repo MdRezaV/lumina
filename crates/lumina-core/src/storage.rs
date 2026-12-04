@@ -78,11 +78,70 @@ impl Storage {
     }
 
     pub fn load_groups(&self) -> Vec<ProxyGroup> {
-        self.read_json_or_default("groups.json")
+        let path = self.base_dir.join("groups.json");
+        let Ok(content) = fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        let Ok(mut raw) = serde_json::from_str::<Vec<serde_json::Value>>(&content) else {
+            return Vec::new();
+        };
+        for group in raw.iter_mut() {
+            migrate_group(group);
+        }
+        serde_json::from_value(serde_json::Value::Array(raw)).unwrap_or_default()
     }
 
     pub fn save_groups(&self, groups: &[ProxyGroup]) -> Result<(), String> {
         self.write_json_atomic("groups.json", groups)
+    }
+}
+
+/// Groups used to hold a list of servers; they now follow subscriptions. The
+/// subscriptions the old servers came from become the subscriptions of the
+/// group, so nothing is lost on the way.
+fn migrate_group(group: &mut serde_json::Value) {
+    let follows_subscriptions = group
+        .get("profileIds")
+        .and_then(|value| value.as_array())
+        .map(|list| !list.is_empty())
+        .unwrap_or(false);
+    if follows_subscriptions {
+        return;
+    }
+
+    let mut profile_ids: Vec<String> = Vec::new();
+    let remember = |id: &str, list: &mut Vec<String>| {
+        if !list.iter().any(|known| known == id) {
+            list.push(id.to_string());
+        }
+    };
+
+    if let Some(members) = group.get("members").and_then(|value| value.as_array()) {
+        for member in members {
+            if let Some(id) = member.get("profileId").and_then(|value| value.as_str()) {
+                remember(id, &mut profile_ids);
+            }
+        }
+    }
+    if profile_ids.is_empty() {
+        if let Some(list) = group
+            .get("auto")
+            .and_then(|auto| auto.get("profileIds"))
+            .and_then(|value| value.as_array())
+        {
+            for id in list.iter().filter_map(|value| value.as_str()) {
+                remember(id, &mut profile_ids);
+            }
+        }
+    }
+
+    if !profile_ids.is_empty() {
+        group["profileIds"] = serde_json::Value::Array(
+            profile_ids
+                .into_iter()
+                .map(serde_json::Value::String)
+                .collect(),
+        );
     }
 }
 
@@ -100,7 +159,6 @@ mod tests {
             .as_nanos();
         std::env::temp_dir().join(format!("lumina-storage-test-{name}-{nanos}"))
     }
-
     #[test]
     fn saves_and_loads_settings_and_partial_json_compat() {
         let dir = temp_dir("settings");
@@ -133,6 +191,57 @@ mod tests {
         assert_eq!(partial.proxy_sort_by, ProxySortBy::Default);
         assert_eq!(partial.proxy_protocol_filter, "all");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_groups_that_stored_their_servers() {
+        let dir = temp_dir("groups");
+        let storage = Storage::new(dir.clone()).unwrap();
+
+        // A group written by the old build: a list of servers, no subscription.
+        fs::write(
+            dir.join("groups.json"),
+            r#"[{
+                "id": "g1",
+                "name": "AUTO",
+                "kind": "fallback",
+                "members": [
+                    {"profileId": "p1", "fingerprint": "a"},
+                    {"profileId": "p1", "fingerprint": "b"},
+                    {"profileId": "p2", "fingerprint": "c"}
+                ],
+                "activeFingerprint": "a",
+                "auto": {"enabled": true, "profileIds": ["p9"], "updateHours": 6,
+                         "testMinutes": 60, "maxLatencyMs": 800, "maxMembers": 0,
+                         "removeFailed": true},
+                "enabled": true
+            }]"#,
+        )
+        .unwrap();
+
+        let groups = storage.load_groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].profile_ids, vec!["p1".to_string(), "p2".to_string()]);
+        assert_eq!(groups[0].active_fingerprint.as_deref(), Some("a"));
+        assert!(groups[0].auto.enabled);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_the_subscriptions_a_group_already_follows() {
+        let dir = temp_dir("groups-keep");
+        let storage = Storage::new(dir.clone()).unwrap();
+        fs::write(
+            dir.join("groups.json"),
+            r#"[{"id":"g1","name":"G","kind":"urlTest","profileIds":["p7"],"members":[],
+                 "auto":{"enabled":false,"updateHours":6,"testMinutes":60,
+                         "maxLatencyMs":800,"maxMembers":0},"enabled":true}]"#,
+        )
+        .unwrap();
+        let groups = storage.load_groups();
+        assert_eq!(groups[0].profile_ids, vec!["p7".to_string()]);
         let _ = fs::remove_dir_all(&dir);
     }
 }
