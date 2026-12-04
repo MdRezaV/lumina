@@ -88,6 +88,63 @@ function formatRunTime(value?: string | null): string {
   return date.toLocaleString();
 }
 
+/**
+ * The whole policy as one sentence, so the settings can be read instead of
+ * decoded. It names what runs, how often, what it drops and what it keeps.
+ */
+function policySummary(policy: GroupAutoPolicy): string {
+  if (!policy.enabled) {
+    return "Auto-management is off. The group keeps the servers it has and never changes them by itself.";
+  }
+
+  const parts: string[] = [];
+
+  if (policy.updateHours > 0) {
+    parts.push(
+      `The subscriptions are refreshed every ${policy.updateHours} hour${
+        policy.updateHours === 1 ? "" : "s"
+      }.`,
+    );
+  }
+
+  const pingScope =
+    policy.testLimit > 0
+      ? `${policy.testLimit} of the servers`
+      : "every server";
+  parts.push(
+    `Every ${policy.testMinutes} minute${
+      policy.testMinutes === 1 ? "" : "s"
+    } the group pings ${pingScope}${
+      policy.testRandom ? " at random" : ""
+    }.`,
+  );
+
+  if (policy.maxLatencyMs > 0) {
+    parts.push(`Servers slower than ${policy.maxLatencyMs} ms are dropped.`);
+  }
+  if (policy.maxMembers > 0) {
+    parts.push(`Only the ${policy.maxMembers} fastest stay in the group.`);
+  }
+
+  if (policy.speedTestEnabled) {
+    parts.push(
+      `Every ${policy.speedTestIntervalHours} hour${
+        policy.speedTestIntervalHours === 1 ? "" : "s"
+      }, ${policy.speedTestLimit} server${
+        policy.speedTestLimit === 1 ? "" : "s"
+      } get a speed test of ${policy.speedTestSizeMb} MB each.`,
+    );
+  }
+
+  parts.push(
+    policy.pick === "speed" && policy.speedTestEnabled
+      ? "The tunnel follows the fastest download."
+      : "The tunnel follows the fastest answer.",
+  );
+
+  return parts.join(" ");
+}
+
 export function GroupsPage() {
   const {
     groups,
@@ -824,6 +881,9 @@ function GroupDetail({
                   id="group-kind"
                   className="w-full"
                 />
+                <p className="text-[11px] leading-snug text-muted-foreground">
+                  {KIND_OPTIONS.find((o) => o.value === group.kind)?.hint}
+                </p>
               </Field>
             </CardContent>
           </Card>
@@ -863,8 +923,9 @@ function GroupDetail({
                     Auto-management
                   </h2>
                   <p className="mt-0.5 max-w-lg text-[13px] text-muted-foreground">
-                    Lumina keeps the subscriptions updated, tests their servers
-                    and leaves only the healthy ones that answer fast enough.
+                    Lumina refreshes the subscriptions, pings the servers and
+                    keeps only the healthy ones. It then points the tunnel at
+                    the best of them.
                   </p>
                 </div>
                 <Button
@@ -875,7 +936,7 @@ function GroupDetail({
                   disabled={running || !policy.enabled}
                   title={
                     policy.enabled
-                      ? "Update the subscriptions, test every server, then rebuild the group"
+                      ? "Refresh the subscriptions, ping every server, then rebuild the group"
                       : "Turn auto-management on first"
                   }
                   className="shrink-0"
@@ -889,9 +950,15 @@ function GroupDetail({
                 </Button>
               </div>
 
-              <div className="flex items-center justify-between gap-4">
-                <div className="text-[13px]">
-                  Keep this group healthy on its own
+              <div className="flex items-center justify-between gap-4 rounded-xl border border-hairline bg-field px-3.5 py-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium">
+                    Keep this group healthy on its own
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                    Lumina runs the checks below on its own schedule and points
+                    the tunnel at the best server.
+                  </p>
                 </div>
                 <Switch
                   checked={policy.enabled}
@@ -902,10 +969,10 @@ function GroupDetail({
                 />
               </div>
 
-              <div className="flex flex-col gap-2">
-                <span className="text-[12px] text-muted-foreground">
-                  The server that carries the traffic is the
-                </span>
+              <PolicySection
+                title="Which server carries the traffic"
+                description="The group points the tunnel at one server. This is how it picks it."
+              >
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <PickButton
                     active={policy.pick === "latency"}
@@ -913,7 +980,7 @@ function GroupDetail({
                       setPolicy((prev) => ({ ...prev, pick: "latency" }))
                     }
                     title="Fastest answer"
-                    description="The server that answers the fastest"
+                    description="The server with the lowest ping"
                     icon={<Zap className="size-3.5" strokeWidth={1.6} aria-hidden="true" />}
                   />
                   <PickButton
@@ -922,92 +989,103 @@ function GroupDetail({
                       setPolicy((prev) => ({ ...prev, pick: "speed" }))
                     }
                     title="Fastest download"
-                    description="The server that downloads the fastest"
+                    description="The server with the highest download speed"
                     icon={<Gauge className="size-3.5" strokeWidth={1.6} aria-hidden="true" />}
                   />
                 </div>
-              </div>
+                {policy.pick === "speed" && !policy.speedTestEnabled && (
+                  <p className="text-[11px] leading-relaxed text-warning">
+                    Ranking by download needs the speed test. Turn it on below,
+                    or the group falls back to the fastest answer.
+                  </p>
+                )}
+              </PolicySection>
 
-              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <NumberField
-                  label="Update every (hours)"
-                  value={policy.updateHours}
-                  min={0}
-                  max={168}
-                  onChange={(v) =>
-                    setPolicy((prev) => ({ ...prev, updateHours: v }))
-                  }
-                />
-                <NumberField
-                  label="Test every (minutes)"
-                  value={policy.testMinutes}
-                  min={5}
-                  max={1440}
-                  onChange={(v) =>
-                    setPolicy((prev) => ({ ...prev, testMinutes: v }))
-                  }
-                />
-                <NumberField
-                  label="Max latency (ms)"
-                  value={policy.maxLatencyMs}
-                  min={0}
-                  max={10000}
-                  onChange={(v) =>
-                    setPolicy((prev) => ({ ...prev, maxLatencyMs: v }))
-                  }
-                />
-                <NumberField
-                  label="Keep the fastest"
-                  value={policy.maxMembers}
-                  min={0}
-                  max={500}
-                  onChange={(v) =>
-                    setPolicy((prev) => ({ ...prev, maxMembers: v }))
-                  }
-                />
-              </div>
-
-              <div className="flex flex-col gap-3 rounded-xl border border-hairline bg-field px-3.5 py-3">
-                <div className="flex flex-wrap items-end gap-3">
-                  <div className="w-full sm:w-44">
-                    <NumberField
-                      label="Servers to test (0 = all)"
-                      value={policy.testLimit}
-                      min={0}
-                      max={1000}
-                      onChange={(v) =>
-                        setPolicy((prev) => ({ ...prev, testLimit: v }))
-                      }
-                    />
+              <PolicySection
+                title="Ping test"
+                description="A ping measures how fast a server answers. It is cheap, so it runs often."
+              >
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  <NumberField
+                    id="policy-test-minutes"
+                    label="Run every (minutes)"
+                    hint="How often the ping test runs"
+                    value={policy.testMinutes}
+                    min={5}
+                    max={1440}
+                    onChange={(v) =>
+                      setPolicy((prev) => ({ ...prev, testMinutes: v }))
+                    }
+                  />
+                  <NumberField
+                    id="policy-max-latency"
+                    label="Drop over (ms)"
+                    hint="Slower servers leave the group"
+                    value={policy.maxLatencyMs}
+                    min={0}
+                    max={10000}
+                    onChange={(v) =>
+                      setPolicy((prev) => ({ ...prev, maxLatencyMs: v }))
+                    }
+                  />
+                  <NumberField
+                    id="policy-test-limit"
+                    label="Servers to ping (0 = all)"
+                    hint="Limit the ping to the top servers"
+                    value={policy.testLimit}
+                    min={0}
+                    max={1000}
+                    onChange={(v) =>
+                      setPolicy((prev) => ({ ...prev, testLimit: v }))
+                    }
+                  />
+                  <NumberField
+                    id="policy-max-members"
+                    label="Keep fastest (0 = all)"
+                    hint="How many servers stay in the group"
+                    value={policy.maxMembers}
+                    min={0}
+                    max={500}
+                    onChange={(v) =>
+                      setPolicy((prev) => ({ ...prev, maxMembers: v }))
+                    }
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-[13px]">Ping them at random</div>
+                    <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                      Spreads the pings over the servers instead of always
+                      measuring the same ones first.
+                    </p>
                   </div>
-                  <div className="min-w-[220px] flex-1">
-                    <div className="flex items-center justify-between gap-4">
-                      <span className="text-[13px]">Pick them at random</span>
-                      <Switch
-                        checked={policy.testRandom}
-                        onCheckedChange={(testRandom) =>
-                          setPolicy((prev) => ({ ...prev, testRandom }))
-                        }
-                        aria-label="Pick the servers at random"
-                      />
-                    </div>
-                  </div>
+                  <Switch
+                    checked={policy.testRandom}
+                    onCheckedChange={(testRandom) =>
+                      setPolicy((prev) => ({ ...prev, testRandom }))
+                    }
+                    aria-label="Ping the servers at random"
+                  />
                 </div>
                 <p className="text-[11px] leading-relaxed text-muted-foreground">
                   {policy.testLimit > 0
-                    ? `Every run measures ${policy.testLimit} of the servers${
-                        policy.testRandom
-                          ? ", drawn at random"
-                          : ", in the order of the subscriptions"
-                      }. The servers that are not measured keep the result of their last test.`
-                    : "Every run measures all the servers of the subscriptions."}
+                    ? `Every run pings ${policy.testLimit} of the servers. The ones that are not pinged keep the result of their last test.`
+                    : "Every run pings all the servers of the subscriptions."}
                 </p>
-              </div>
+              </PolicySection>
 
-              <div className="flex flex-col gap-3 border-t border-hairline pt-5">
+              <PolicySection
+                title="Speed test"
+                description="A speed test downloads data through a server to measure its throughput. It uses bandwidth, so it runs less often."
+              >
                 <div className="flex items-center justify-between gap-4">
-                  <div className="text-[13px]">
-                    Measure the speed of the servers
+                  <div className="min-w-0">
+                    <div className="text-[13px]">Measure the speed</div>
+                    <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                      {policy.speedTestEnabled
+                        ? "The group runs a speed test on its own schedule."
+                        : "Off: only the ping test runs, and the group ranks by ping."}
+                    </p>
                   </div>
                   <Switch
                     checked={policy.speedTestEnabled}
@@ -1022,7 +1100,9 @@ function GroupDetail({
                   <>
                     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                       <NumberField
+                        id="policy-speed-interval"
                         label="Every (hours)"
+                        hint="How often the speed test runs"
                         value={policy.speedTestIntervalHours}
                         min={1}
                         max={168}
@@ -1034,21 +1114,31 @@ function GroupDetail({
                         }
                       />
                       <NumberField
-                        label="Data per server (MB)"
-                        value={policy.speedTestSizeMb}
-                        min={1}
-                        max={50}
-                        onChange={(v) =>
-                          setPolicy((prev) => ({ ...prev, speedTestSizeMb: v }))
-                        }
-                      />
-                      <NumberField
+                        id="policy-speed-limit"
                         label="Servers to measure"
+                        hint="How many servers get the speed test"
                         value={policy.speedTestLimit}
                         min={1}
                         max={100}
                         onChange={(v) =>
-                          setPolicy((prev) => ({ ...prev, speedTestLimit: v }))
+                          setPolicy((prev) => ({
+                            ...prev,
+                            speedTestLimit: v,
+                          }))
+                        }
+                      />
+                      <NumberField
+                        id="policy-speed-size"
+                        label="Data per server (MB)"
+                        hint="How much is downloaded per server"
+                        value={policy.speedTestSizeMb}
+                        min={1}
+                        max={50}
+                        onChange={(v) =>
+                          setPolicy((prev) => ({
+                            ...prev,
+                            speedTestSizeMb: v,
+                          }))
                         }
                       />
                       <Field>
@@ -1080,6 +1170,32 @@ function GroupDetail({
                     )}
                   </>
                 )}
+              </PolicySection>
+
+              <PolicySection
+                title="Subscriptions"
+                description="How often the server lists are fetched again from the providers."
+              >
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  <NumberField
+                    id="policy-update-hours"
+                    label="Update every (hours)"
+                    hint="0 never refreshes on its own"
+                    value={policy.updateHours}
+                    min={0}
+                    max={168}
+                    onChange={(v) =>
+                      setPolicy((prev) => ({ ...prev, updateHours: v }))
+                    }
+                  />
+                </div>
+              </PolicySection>
+
+              <div className="flex flex-col gap-3 rounded-xl border border-hairline bg-field px-3.5 py-3">
+                <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                  In short
+                </div>
+                <p className="text-[13px] leading-relaxed">{policySummary(policy)}</p>
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
@@ -1215,6 +1331,28 @@ function GroupDetail({
   );
 }
 
+function PolicySection({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="flex flex-col gap-3 border-t border-hairline pt-5">
+      <div className="min-w-0">
+        <h3 className="font-heading text-[13px] font-semibold">{title}</h3>
+        <p className="mt-0.5 max-w-lg text-[12px] leading-relaxed text-muted-foreground">
+          {description}
+        </p>
+      </div>
+      {children}
+    </section>
+  );
+}
+
 function PickButton({
   active,
   onClick,
@@ -1257,13 +1395,17 @@ function PickButton({
 }
 
 function NumberField({
+  id,
   label,
+  hint,
   value,
   min,
   max,
   onChange,
 }: {
+  id: string;
   label: string;
+  hint?: string;
   value: number;
   min: number;
   max: number;
@@ -1271,9 +1413,9 @@ function NumberField({
 }) {
   return (
     <Field>
-      <FieldLabel htmlFor={`field-${label}`}>{label}</FieldLabel>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
       <Input
-        id={`field-${label}`}
+        id={id}
         type="number"
         min={min}
         max={max}
@@ -1281,6 +1423,9 @@ function NumberField({
         onChange={(e) => onChange(Number(e.target.value))}
         className="tabular-nums"
       />
+      {hint && (
+        <p className="text-[11px] leading-snug text-muted-foreground">{hint}</p>
+      )}
     </Field>
   );
 }
