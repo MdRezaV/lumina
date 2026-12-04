@@ -24,8 +24,9 @@ use crate::latency::{
     test_upload_via_http_proxy,
 };
 use crate::models::{
-    AppSettings, BootstrapState, ChainStatus, ConnectionSnapshot, ConnectionStatus, CoreInfo,
-    CoreType, GroupAutoPolicy, GroupKind, GroupView, LatencyTestResult, LogEntry, LogLevel,
+    ActiveAutoNode, AppSettings, BootstrapState, ChainStatus, ConnectionSnapshot,
+    ConnectionStatus, CoreInfo, CoreType, GroupAutoPolicy, GroupKind, GroupView,
+    LatencyTestResult, LogEntry, LogLevel,
     LuminaEvent, PersistedState, Profile, ProxyGroup, ProxyMode, ProxyNode, RouteRule,
     ServerRef, ServiceStatus, Setup, SetupChain, SetupView, SpeedTestDirection,
     SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig, XrayGroupPlan,
@@ -111,6 +112,38 @@ fn migrate_to_setup(
         autostart: true,
         default: true,
     }
+}
+
+/// The server the automatic selection landed on, with the subscription it
+/// belongs to. The server comes from the active subscription first, the
+/// others are the fallback.
+fn resolve_auto_node(
+    profiles: &[Profile],
+    active_profile_id: Option<&str>,
+    node_id: &str,
+) -> Option<ActiveAutoNode> {
+    let owner = active_profile_id
+        .and_then(|pid| profiles.iter().find(|p| p.id == pid))
+        .and_then(|p| {
+            p.nodes
+                .iter()
+                .find(|n| n.id == node_id)
+                .map(|n| (p.id.clone(), n.clone()))
+        })
+        .or_else(|| {
+            profiles.iter().find_map(|p| {
+                p.nodes
+                    .iter()
+                    .find(|n| n.id == node_id)
+                    .map(|n| (p.id.clone(), n.clone()))
+            })
+        });
+    owner.map(|(profile_id, node)| ActiveAutoNode {
+        name: node.name,
+        node_id: node.id,
+        profile_id: Some(profile_id),
+        latency_ms: node.latency_ms,
+    })
 }
 
 /// The settings a setup runs with: the global settings with the parts that
@@ -1956,7 +1989,8 @@ impl LuminaRuntime {
         self.speed_test_cancel.store(true, Ordering::SeqCst);
     }
 
-    pub async fn get_active_auto_node(&self) -> Result<Option<String>, String> {
+    /// The server the automatic selection is carrying the traffic with.
+    pub async fn get_active_auto_node(&self) -> Result<Option<ActiveAutoNode>, String> {
         let (is_connected, clash_port, active_profile_id, active_core) = {
             let core = self.default_core().await;
             let guard = core.lock().await;
@@ -1973,16 +2007,12 @@ impl LuminaRuntime {
         let Some(now_tag) = get_clash_group_now(clash_port, "auto").await else {
             return Ok(None);
         };
-        let node_id = now_tag.strip_prefix("node-").unwrap_or(&now_tag);
+        let node_id = now_tag.strip_prefix("node-").unwrap_or(&now_tag).to_string();
         let profiles = self.profiles.lock().await;
-        let name = active_profile_id
-            .and_then(|pid| profiles.iter().find(|p| p.id == pid))
-            .and_then(|p| p.nodes.iter().find(|n| n.id == node_id))
-            .map(|n| n.name.clone());
-        Ok(name)
+        Ok(resolve_auto_node(&profiles, active_profile_id.as_deref(), &node_id))
     }
 
-    /// Brings every setup that is up.
+/// Brings every setup that is up.
     pub async fn connect(&self) -> Result<(), String> {
         let setups = self.setup_list().await;
         let default = self.default_setup().await;
@@ -3582,6 +3612,28 @@ mod tests {
             last_updated: String::new(),
             auto_update_hours: 0,
         }
+    }
+
+    #[test]
+    fn finds_the_server_the_automatic_selection_landed_on() {
+        let mut first = profile(vec![node("a", "Berlin 1"), node("b", "Berlin 2")]);
+        first.id = "p1".into();
+        let mut other = profile(vec![node("c", "Tehran 1")]);
+        other.id = "p2".into();
+
+        // The server of the active subscription wins.
+        let found = resolve_auto_node(&[first.clone(), other.clone()], Some("p1"), "b");
+        let found = found.expect("the server");
+        assert_eq!(found.node_id, "b");
+        assert_eq!(found.profile_id.as_deref(), Some("p1"));
+        assert_eq!(found.name, "Berlin 2");
+
+        // A server of another subscription is still found.
+        let found = resolve_auto_node(&[first.clone(), other.clone()], Some("p1"), "c");
+        assert_eq!(found.map(|n| n.profile_id), Some(Some("p2".to_string())));
+
+        // A server nobody has is nothing.
+        assert!(resolve_auto_node(&[first, other], Some("p1"), "zzz").is_none());
     }
 
     #[test]

@@ -21,6 +21,7 @@ import {
   tray,
 } from "../lib/tauri";
 import type {
+  ActiveAutoNode,
   AppAutostartStatus,
   AppSettings,
   AuthStatus,
@@ -192,6 +193,7 @@ interface LuminaContextValue {
   activeGroup: GroupView | null;
   connection: ConnectionSnapshot;
   stats: TrafficStats;
+  resolvedAutoNode: ActiveAutoNode | null;
   resolvedAutoNodeName: string | null;
   pingingAll: boolean;
   speedTestProgress: SpeedTestProgress | null;
@@ -345,7 +347,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     xray: { installed: false },
     pattcore: { installed: false },
   });
-  const [resolvedAutoNodeName, setResolvedAutoNodeName] = useState<string | null>(null);
+  const [resolvedAutoNode, setResolvedAutoNode] = useState<ActiveAutoNode | null>(null);
   const [pingingAll, setPingingAll] = useState(false);
   const [speedTestProgress, setSpeedTestProgress] =
     useState<SpeedTestProgress | null>(null);
@@ -722,14 +724,14 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (connection.status !== "connected" || !settings.autoSelect) {
-      setResolvedAutoNodeName(null);
+      setResolvedAutoNode(null);
       return;
     }
     let cancelled = false;
     const poll = async () => {
       try {
-        const name = await api.getActiveAutoNode();
-        if (!cancelled) setResolvedAutoNodeName(name);
+        const node = await api.getActiveAutoNode();
+        if (!cancelled) setResolvedAutoNode(node);
       } catch {
         // ignore transient errors
       }
@@ -760,6 +762,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     () => groups.find((g) => g.group.id === activeGroupId) ?? null,
     [groups, activeGroupId]
   );
+
+  // The name of the server the automatic selection picked.
+  const resolvedAutoNodeName = resolvedAutoNode?.name ?? null;
 
   // The setup that holds the system proxy. Everything the interface shows
   // as "the tunnel" follows it.
@@ -959,6 +964,31 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
                 }
               : p
           )
+        );
+        // A group keeps its own copy of the servers it follows: the reading
+        // has to land there too, or the group page shows the old number.
+        setGroups((prev) =>
+          prev.map((view) => {
+            if (!view.servers.some((s) => s.nodeId === nodeId)) return view;
+            return {
+              ...view,
+              servers: view.servers.map((s) =>
+                s.nodeId === nodeId
+                  ? {
+                      ...s,
+                      latencyMs: res.latencyMs ?? null,
+                      lastError: res.error ?? null,
+                    }
+                  : s
+              ),
+            };
+          })
+        );
+        // The automatic selection keeps its own copy of the reading too.
+        setResolvedAutoNode((prev) =>
+          prev && prev.nodeId === nodeId
+            ? { ...prev, latencyMs: res.latencyMs ?? null }
+            : prev
         );
         if (res.error) {
           showToast(
@@ -1389,6 +1419,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     activeGroup,
     connection,
     stats,
+    resolvedAutoNode,
     resolvedAutoNodeName,
     pingingAll,
     speedTestProgress,

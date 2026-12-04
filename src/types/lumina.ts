@@ -388,6 +388,15 @@ export interface ProxyGroup {
   lastSummary?: string | null;
 }
 
+/** The server the automatic selection is carrying the traffic with. */
+export interface ActiveAutoNode {
+  name: string;
+  nodeId: string;
+  /** The subscription the server comes from. */
+  profileId?: string | null;
+  latencyMs?: number | null;
+}
+
 export interface GroupServer {
   profileId: string;
   profileName: string;

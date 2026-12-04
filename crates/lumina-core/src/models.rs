@@ -253,6 +253,17 @@ impl Default for ProxyGroup {
     }
 }
 
+/// The server the automatic selection is using right now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveAutoNode {
+    pub name: String,
+    pub node_id: String,
+    /// The subscription the server comes from.
+    pub profile_id: Option<String>,
+    pub latency_ms: Option<u32>,
+}
+
 /// A server of a group, as the interface sees it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

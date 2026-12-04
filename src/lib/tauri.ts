@@ -1,4 +1,5 @@
 import type {
+  ActiveAutoNode,
   AppAutostartStatus,
   AppSettings,
   AuthStatus,
@@ -295,7 +296,7 @@ export const api = {
       limit,
     }),
   cancelSpeedTest: () => callCommand<void>("cancel_speed_test"),
-  getActiveAutoNode: () => callCommand<string | null>("get_active_auto_node"),
+  getActiveAutoNode: () => callCommand<ActiveAutoNode | null>("get_active_auto_node"),
   connect: () => callCommand<void>("connect"),
   disconnect: () => callCommand<void>("disconnect"),
   saveSettings: (settings: AppSettings) =>

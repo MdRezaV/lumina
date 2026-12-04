@@ -92,6 +92,7 @@ export function HomePage() {
     activeNode,
     activeGroup,
     connection,
+    resolvedAutoNode,
     resolvedAutoNodeName,
     settings,
     stats,
@@ -123,10 +124,10 @@ export function HomePage() {
   const remainingDays = formatRemainingDays(sub?.expire);
 
   const handlePing = async () => {
-    if (!activeProfile || !activeNode || pinging) return;
+    if (!pingTarget || pinging) return;
     setPinging(true);
     try {
-      await testNodeLatency(activeProfile.id, activeNode.id);
+      await testNodeLatency(pingTarget.profileId, pingTarget.nodeId);
     } finally {
       setPinging(false);
     }
@@ -206,8 +207,32 @@ export function HomePage() {
     setTimeout(() => setCopiedPort(null), 1500);
   };
 
-  const latency = latencyTone(activeNode?.latencyMs);
   const groupMember = activeGroup?.servers.find((s) => s.active) ?? null;
+  // The server that carries the traffic right now: the one the group points
+  // at, the one the automatic selection picked, or the node of the active
+  // profile. The ping has to measure that one, and only that one.
+  const pingTarget = activeGroup
+    ? groupMember
+      ? { profileId: groupMember.profileId, nodeId: groupMember.nodeId }
+      : null
+    : settings.autoSelect
+      ? resolvedAutoNode?.profileId
+        ? {
+            profileId: resolvedAutoNode.profileId,
+            nodeId: resolvedAutoNode.nodeId,
+          }
+        : activeProfile && activeNode
+          ? { profileId: activeProfile.id, nodeId: activeNode.id }
+          : null
+      : activeProfile && activeNode
+        ? { profileId: activeProfile.id, nodeId: activeNode.id }
+        : null;
+  const activeLatencyMs = activeGroup
+    ? (groupMember?.latencyMs ?? null)
+    : settings.autoSelect
+      ? (resolvedAutoNode?.latencyMs ?? activeNode?.latencyMs ?? null)
+      : (activeNode?.latencyMs ?? null);
+  const latency = latencyTone(activeLatencyMs);
   const groupProfiles = activeGroup
     ? activeGroup.group.profileIds
         .map((id) => profiles.find((p) => p.id === id))
@@ -320,7 +345,7 @@ export function HomePage() {
                   </button>
 
                   <span className="flex shrink-0 items-center gap-3">
-                    {activeNode && (
+                    {pingTarget && (
                       <button
                         type="button"
                         onClick={() => void handlePing()}
@@ -328,7 +353,7 @@ export function HomePage() {
                         title="Measure the latency of the active server"
                         className="flex items-center gap-2 rounded-md px-1.5 py-1 font-mono text-xs tabular-nums transition-colors hover:bg-muted"
                       >
-                        <SignalBars latencyMs={activeNode.latencyMs} />
+                        <SignalBars latencyMs={activeLatencyMs} />
                         <span className={latency.colorClass}>
                           {pinging ? "···" : latency.label}
                         </span>
