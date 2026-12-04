@@ -283,6 +283,18 @@ pub struct GroupView {
     pub needs_reconnect: bool,
 }
 
+/// A group as the Xray core sees it: its servers, and the server a group of
+/// the Select kind points at.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XrayGroupPlan {
+    pub id: String,
+    pub kind: GroupKind,
+    pub members: Vec<ProxyNode>,
+    /// The server a Select group points at.
+    pub active_node: Option<ProxyNode>,
+}
+
 /// A server that can be added to a group.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

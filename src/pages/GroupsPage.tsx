@@ -478,7 +478,12 @@ interface GroupDetailProps {
   profiles: Profile[];
   connected: boolean;
   speedTestProgress: { groupId?: string | null; running: boolean } | null;
-  settings: { speedTestDirection: string; speedTestSizeMb: number; speedTestLimit: number };
+  settings: {
+    coreType: string;
+    speedTestDirection: string;
+    speedTestSizeMb: number;
+    speedTestLimit: number;
+  };
   onBack: () => void;
   onDelete: () => void;
   onRename: (name: string) => void;
@@ -887,6 +892,13 @@ function GroupDetail({
             <div className="text-[12px] text-[var(--text-muted)]">
               The tunnel is down: the servers are measured over TCP instead of
               through the core.
+            </div>
+          )}
+          {settings.coreType !== "singBox" && group.kind !== "select" && (
+            <div className="text-[12px] text-[var(--text-muted)]">
+              The {settings.coreType === "xray" ? "Xray" : "PattCore"} core
+              balances the servers itself: it sends the traffic to the fastest
+              one that answers, and keeps the tunnel up while it does so.
             </div>
           )}
         </section>

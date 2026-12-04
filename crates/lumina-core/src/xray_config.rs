@@ -2,8 +2,9 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 use crate::models::{
-    AppSettings, ChainMode, ChainStatus, CoreLogLevel, Ipv6Mode, Profile, ProxyMode, ProxyNode,
-    ProxyProtocol, RegionPreset, RouteRule, RuleAction, RuleMatchType, WarpConfig,
+    AppSettings, ChainMode, ChainStatus, CoreLogLevel, GroupKind, Ipv6Mode, Profile, ProxyMode,
+    ProxyNode, ProxyProtocol, RegionPreset, RouteRule, RuleAction, RuleMatchType, WarpConfig,
+    XrayGroupPlan,
 };
 
 fn is_private_host(host: &str) -> bool {
@@ -355,6 +356,7 @@ pub fn generate_xray_config(
     settings: &AppSettings,
     rules: &[RouteRule],
     group_node: Option<&ProxyNode>,
+    group: Option<&XrayGroupPlan>,
 ) -> Result<Value, String> {
     let active_node = match group_node {
         // A group points at one of its servers: that server carries the traffic.
@@ -514,6 +516,28 @@ pub fn generate_xray_config(
         ChainStatus::None => {}
     }
 
+    // A group that Lumina manages becomes a balancer: Xray probes its servers
+    // and sends the traffic to the fastest one that answers, without ever
+    // restarting.
+    let balancer = group.filter(|g| g.kind != GroupKind::Select);
+    let balancer_tag = balancer.map(|g| format!("bal-{}", g.id));
+    if let Some(balancer) = balancer {
+        for node in &balancer.members {
+            if !is_xray_supported(node) {
+                continue;
+            }
+            let tag = format!("g-{}-{}", balancer.id, node.id);
+            let outbound = build_xray_node_outbound(
+                &tag,
+                node,
+                settings,
+                main_dialer.as_deref(),
+                &mut dns_hosts,
+            )?;
+            outbounds.push(outbound);
+        }
+    }
+
     let primary_outbound = build_xray_node_outbound(
         "proxy",
         &active_node,
@@ -613,7 +637,10 @@ pub fn generate_xray_config(
     for rule in rules.iter().filter(|r| r.enabled && !r.value.trim().is_empty()) {
         let val = rule.value.trim();
         let target = match rule.action {
-            RuleAction::Proxy => final_outbound.as_str(),
+            RuleAction::Proxy => match &balancer_tag {
+                Some(tag) => tag.as_str(),
+                None => final_outbound.as_str(),
+            },
             RuleAction::Direct => "direct",
             RuleAction::Block => "block",
         };
@@ -653,11 +680,18 @@ pub fn generate_xray_config(
         route_rules.push(obj);
     }
 
-    route_rules.push(json!({
-        "type": "field",
-        "network": "tcp,udp",
-        "outboundTag": final_outbound
-    }));
+    match &balancer_tag {
+        Some(tag) => route_rules.push(json!({
+            "type": "field",
+            "network": "tcp,udp",
+            "balancerTag": tag
+        })),
+        None => route_rules.push(json!({
+            "type": "field",
+            "network": "tcp,udp",
+            "outboundTag": final_outbound
+        })),
+    }
 
     let domain_strategy = if settings.resolve_destination {
         "IPOnDemand"
@@ -676,7 +710,7 @@ pub fn generate_xray_config(
         dns_obj["hosts"] = json!(dns_hosts);
     }
 
-    Ok(json!({
+    let mut config = json!({
         "log": {
             "loglevel": xray_log_level_str(&settings.core_log_level)
         },
@@ -706,7 +740,29 @@ pub fn generate_xray_config(
             "domainStrategy": domain_strategy,
             "rules": route_rules
         }
-    }))
+    });
+
+    if let Some(balancer) = balancer {
+        let tag = balancer_tag.unwrap_or_default();
+        let prefix = format!("g-{}-", balancer.id);
+        config["observatory"] = json!({
+            "subjectSelector": [prefix],
+            "probeURL": if settings.connection_test_url.trim().is_empty() {
+                "http://www.gstatic.com/generate_204".to_string()
+            } else {
+                settings.connection_test_url.trim().to_string()
+            },
+            "probeInterval": format!("{}s", settings.url_test_interval_secs.max(30)),
+            "enableConcurrency": true
+        });
+        config["routing"]["balancers"] = json!([{
+            "tag": tag,
+            "selector": [prefix],
+            "strategy": { "type": "leastPing" }
+        }]);
+    }
+
+    Ok(config)
 }
 
 #[cfg(test)]
@@ -802,7 +858,7 @@ mod tests {
             note: None,
         }];
 
-        let cfg = generate_xray_config(&profile, std::slice::from_ref(&profile), &settings, &rules, None)
+        let cfg = generate_xray_config(&profile, std::slice::from_ref(&profile), &settings, &rules, None, None)
             .expect("should generate xray config");
         assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 3);
         assert_eq!(cfg["outbounds"][0]["tag"], "proxy");
@@ -830,7 +886,7 @@ mod tests {
             auto_select: false,
             ..Default::default()
         };
-        let err = generate_xray_config(&profile, &[], &settings, &[], None).unwrap_err();
+        let err = generate_xray_config(&profile, &[], &settings, &[], None, None).unwrap_err();
         assert!(err.contains("not supported by Xray core"));
     }
 
@@ -847,7 +903,7 @@ mod tests {
             core_type: CoreType::Xray,
             ..Default::default()
         };
-        let cfg = generate_xray_config(&profile, &[], &settings, &[], None).unwrap();
+        let cfg = generate_xray_config(&profile, &[], &settings, &[], None, None).unwrap();
         let stream = &cfg["outbounds"][0]["streamSettings"];
         assert_eq!(stream["network"], "xhttp");
         assert_eq!(stream["xhttpSettings"]["mode"], "stream-one");

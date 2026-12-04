@@ -27,7 +27,7 @@ use crate::models::{
     AppSettings, BootstrapState, ConnectionStatus, CoreInfo, CoreType, GroupAutoPolicy,
     GroupKind, GroupView, LatencyTestResult, LogLevel, LuminaEvent, PersistedState, Profile,
     ProxyGroup, ProxyMode, ProxyNode, RouteRule, ServerRef, ServiceStatus, SpeedTestDirection,
-    SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
+    SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig, XrayGroupPlan,
 };
 use crate::parser::{
     decode_profile_title, detect_country_code, parse_content, parse_subscription_userinfo,
@@ -935,7 +935,7 @@ impl LuminaRuntime {
                     generate_singbox_config(&profile, &all_profiles, &eph_settings, &[], &[], None)
                 }
                 CoreType::Xray | CoreType::PattCore => {
-                    generate_xray_config(&profile, &all_profiles, &eph_settings, &[], None)?
+                    generate_xray_config(&profile, &all_profiles, &eph_settings, &[], None, None)?
                 }
             };
             let spawned = spawn_ephemeral_core(
@@ -1239,7 +1239,7 @@ impl LuminaRuntime {
                                 eph_settings.mixed_port = m;
                                 eph_settings.http_port = h;
                                 eph_settings.clash_api_port = a;
-                                match generate_xray_config(profile, &all_profiles, &eph_settings, &[], None) {
+                                match generate_xray_config(profile, &all_profiles, &eph_settings, &[], None, None) {
                                     Ok(cfg) => {
                                         match spawn_ephemeral_core(&app_data_dir, &eph_settings, cfg, "batch-xray").await {
                                             Ok((mut child, path)) => {
@@ -1534,7 +1534,7 @@ impl LuminaRuntime {
                             eph_settings.mixed_port = m;
                             eph_settings.http_port = h;
                             eph_settings.clash_api_port = a;
-                            match generate_xray_config(&single, &[single.clone()], &eph_settings, &[], None)
+                            match generate_xray_config(&single, &[single.clone()], &eph_settings, &[], None, None)
                             {
                                 Ok(cfg) => match spawn_ephemeral_core(
                                     &app_data_dir,
@@ -1733,6 +1733,18 @@ impl LuminaRuntime {
 
         let settings = self.settings.lock().await.clone();
         let rules = self.rules.lock().await.clone();
+        // Xray has no selector: a group becomes a balancer, and Xray sends
+        // the traffic to the fastest server that answers.
+        let xray_group = active_group.map(|group| XrayGroupPlan {
+            id: group.id.clone(),
+            kind: group.kind.clone(),
+            members: group_servers(group, &all_profiles)
+                .all
+                .into_iter()
+                .map(|(_, node)| node)
+                .collect(),
+            active_node: group_node.clone(),
+        });
         let config = match settings.core_type {
             CoreType::SingBox => generate_singbox_config(
                 &profile,
@@ -1748,6 +1760,7 @@ impl LuminaRuntime {
                 &settings,
                 &rules,
                 group_node.as_ref(),
+                xray_group.as_ref(),
             )?,
         };
 
@@ -1893,6 +1906,19 @@ impl LuminaRuntime {
                     .find(|plan| plan.id == group.id)
                     .and_then(|plan| group_primary_node(&plan.members, group))
             });
+        let xray_group = active_group_id
+            .as_ref()
+            .and_then(|gid| groups.iter().find(|g| &g.id == gid))
+            .map(|group| XrayGroupPlan {
+                id: group.id.clone(),
+                kind: group.kind.clone(),
+                members: group_servers(group, &profiles)
+                    .all
+                    .into_iter()
+                    .map(|(_, node)| node)
+                    .collect(),
+                active_node: group_node.clone(),
+            });
         let cfg = match settings.core_type {
             CoreType::SingBox => generate_singbox_config(
                 profile,
@@ -1902,9 +1928,14 @@ impl LuminaRuntime {
                 &plans,
                 active_group_id.as_deref(),
             ),
-            CoreType::Xray | CoreType::PattCore => {
-                generate_xray_config(profile, &profiles, &settings, &rules, group_node.as_ref())?
-            }
+            CoreType::Xray | CoreType::PattCore => generate_xray_config(
+                profile,
+                &profiles,
+                &settings,
+                &rules,
+                group_node.as_ref(),
+                xray_group.as_ref(),
+            )?,
         };
         serde_json::to_string_pretty(&cfg).map_err(|e| format!("Serialization failed: {e}"))
     }
@@ -2429,9 +2460,19 @@ impl LuminaRuntime {
                     .map_err(|err| format!("Could not switch the group server: {err}"))?;
             }
             CoreType::Xray | CoreType::PattCore => {
-                // Xray has no selector: the server it uses is part of its
-                // configuration, so it has to be restarted.
-                self.connect().await?;
+                // A group that Xray balances picks its own server: it probes
+                // the servers and sends the traffic to the best one, without
+                // a restart. Only a group the user picks by hand is part of
+                // the configuration.
+                let groups = self.groups.lock().await.clone();
+                let manual = groups
+                    .iter()
+                    .find(|g| g.id == group_id)
+                    .map(|g| g.kind == GroupKind::Select)
+                    .unwrap_or(false);
+                if manual {
+                    self.connect().await?;
+                }
             }
         }
 
