@@ -17,7 +17,7 @@ use tokio_stream::StreamExt;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
-use crate::models::{AppSettings, LuminaEvent, RouteRule, SpeedTestDirection};
+use crate::models::{AppSettings, GroupAutoPolicy, GroupKind, GroupMember, LuminaEvent, RouteRule, SpeedTestDirection};
 use crate::runtime::LuminaRuntime;
 
 const COOKIE_NAME: &str = "lumina_session";
@@ -403,6 +403,134 @@ async fn handle_command(
             }
         }
         "clear_logs" => rt.clear_logs().await.map(|_| Value::Null),
+        "get_groups" => {
+            serde_json::to_value(rt.group_views().await).map_err(|e| e.to_string())
+        }
+        "create_group" => {
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let kind = args
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .map(GroupKind::from_str)
+                .unwrap_or_default();
+            rt.create_group(name, kind)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+        }
+        "update_group" => {
+            let group_id = str_arg(args, "groupId");
+            let name = args.get("name").and_then(|v| v.as_str()).map(String::from);
+            let kind = args
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .map(GroupKind::from_str);
+            let enabled = args.get("enabled").and_then(|v| v.as_bool());
+            match group_id {
+                Ok(id) => rt
+                    .update_group(id, name, kind, enabled)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                Err(e) => Err(e),
+            }
+        }
+        "delete_group" => match str_arg(args, "groupId") {
+            Ok(id) => rt.delete_group(id).await.map(|_| Value::Null),
+            Err(e) => Err(e),
+        },
+        "add_group_members" => {
+            let group_id = str_arg(args, "groupId");
+            let members: Result<Vec<GroupMember>, String> = serde_json::from_value(
+                args.get("members").cloned().unwrap_or(Value::Array(vec![])),
+            )
+            .map_err(|e| e.to_string());
+            match (group_id, members) {
+                (Ok(id), Ok(members)) => rt
+                    .add_group_members(id, members)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            }
+        }
+        "add_profile_to_group" => {
+            match (str_arg(args, "groupId"), str_arg(args, "profileId")) {
+                (Ok(group_id), Ok(profile_id)) => rt
+                    .add_profile_to_group(group_id, profile_id)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            }
+        }
+        "remove_group_member" => {
+            match (str_arg(args, "groupId"), str_arg(args, "fingerprint")) {
+                (Ok(group_id), Ok(fingerprint)) => rt
+                    .remove_group_member(group_id, fingerprint)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            }
+        }
+        "move_group_member" => {
+            let group_id = str_arg(args, "groupId");
+            let fingerprint = str_arg(args, "fingerprint");
+            let delta = args.get("delta").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            match (group_id, fingerprint) {
+                (Ok(group_id), Ok(fingerprint)) => rt
+                    .move_group_member(group_id, fingerprint, delta)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            }
+        }
+        "select_group_member" => {
+            match (str_arg(args, "groupId"), str_arg(args, "fingerprint")) {
+                (Ok(group_id), Ok(fingerprint)) => rt
+                    .select_group_member(group_id, fingerprint)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            }
+        }
+        "set_active_group" => {
+            let group_id = args
+                .get("groupId")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .filter(|id| !id.trim().is_empty());
+            rt.set_active_group(group_id)
+                .await
+                .map(|_| Value::Null)
+        }
+        "save_group_policy" => {
+            let group_id = str_arg(args, "groupId");
+            let policy: Result<GroupAutoPolicy, String> = serde_json::from_value(
+                args.get("policy").cloned().unwrap_or(Value::Null),
+            )
+            .map_err(|e| e.to_string());
+            match (group_id, policy) {
+                (Ok(group_id), Ok(policy)) => rt
+                    .save_group_policy(group_id, policy)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            }
+        }
+        "list_group_candidates" => {
+            let query = args.get("query").and_then(|v| v.as_str()).map(String::from);
+            let profile_id = args.get("profileId").and_then(|v| v.as_str()).map(String::from);
+            serde_json::to_value(rt.list_group_candidates(query, profile_id).await)
+                .map_err(|e| e.to_string())
+        }
+        "run_group_policy" => {
+            let group_id = str_arg(args, "groupId");
+            let refresh = args.get("refresh").and_then(|v| v.as_bool()).unwrap_or(true);
+            match group_id {
+                Ok(id) => rt
+                    .run_group_policy(&id, refresh)
+                    .await
+                    .map(Value::String),
+                Err(e) => Err(e),
+            }
+        }
         "get_core_info" => serde_json::to_value(rt.get_core_info().await).map_err(|e| e.to_string()),
         "download_core" => {
             let core_type: Option<crate::models::CoreType> = args

@@ -24,6 +24,11 @@ import type {
   ConnectionSnapshot,
   CoreInfo,
   CoreType,
+  GroupAutoPolicy,
+  GroupCandidate,
+  GroupKind,
+  GroupMember,
+  GroupView,
   LatencyTestResult,
   LogEntry,
   NavTab,
@@ -172,6 +177,9 @@ interface LuminaContextValue {
   activeNode: ProxyNode | null;
   settings: AppSettings;
   rules: RouteRule[];
+  groups: GroupView[];
+  activeGroupId: string | null;
+  activeGroup: GroupView | null;
   connection: ConnectionSnapshot;
   stats: TrafficStats;
   resolvedAutoNodeName: string | null;
@@ -212,6 +220,31 @@ interface LuminaContextValue {
   cancelSpeedTest: () => Promise<void>;
   saveSettings: (next: AppSettings) => Promise<void>;
   saveRouteRules: (next: RouteRule[]) => Promise<void>;
+  createGroup: (name: string, kind: GroupKind) => Promise<void>;
+  updateGroup: (
+    groupId: string,
+    patch: { name?: string; kind?: GroupKind; enabled?: boolean }
+  ) => Promise<void>;
+  deleteGroup: (groupId: string) => Promise<void>;
+  addGroupMembers: (
+    groupId: string,
+    members: GroupMember[]
+  ) => Promise<void>;
+  addProfileToGroup: (groupId: string, profileId: string) => Promise<void>;
+  removeGroupMember: (groupId: string, fingerprint: string) => Promise<void>;
+  moveGroupMember: (
+    groupId: string,
+    fingerprint: string,
+    delta: number
+  ) => Promise<void>;
+  selectGroupMember: (groupId: string, fingerprint: string) => Promise<void>;
+  setActiveGroup: (groupId: string | null) => Promise<void>;
+  saveGroupPolicy: (groupId: string, policy: GroupAutoPolicy) => Promise<void>;
+  listGroupCandidates: (
+    query?: string,
+    profileId?: string
+  ) => Promise<GroupCandidate[]>;
+  runGroupPolicy: (groupId: string, refresh?: boolean) => Promise<string>;
   clearLogs: () => Promise<void>;
   downloadCore: (coreType?: CoreType, tag?: string) => Promise<void>;
   registerWarpAccount: () => Promise<WarpConfig>;
@@ -267,6 +300,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [rules, setRules] = useState<RouteRule[]>([]);
+  const [groups, setGroups] = useState<GroupView[]>([]);
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [connection, setConnection] = useState<ConnectionSnapshot>({
     status: "disconnected",
   });
@@ -337,6 +372,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       };
       setSettings(mergedSettings);
       setRules(data.rules);
+      setGroups(data.groups ?? []);
+      setActiveGroupId(data.activeGroupId ?? null);
       setConnection(data.connection);
       setCoreInfo(data.coreInfo);
       setLogs(data.logs);
@@ -559,6 +596,21 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     applyThemeClass(settings.theme);
   }, [settings.theme]);
 
+  // The service keeps the automatic groups healthy on its own: pick up what it
+  // did every now and then.
+  useEffect(() => {
+    if (!isAuthorized) return;
+    const id = setInterval(() => {
+      api
+        .getGroups()
+        .then(setGroups)
+        .catch(() => {
+          // ignore transient errors
+        });
+    }, 30000);
+    return () => clearInterval(id);
+  }, [isAuthorized]);
+
   useEffect(() => {
     if (connection.status !== "connected" || !settings.autoSelect) {
       setResolvedAutoNodeName(null);
@@ -594,6 +646,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       null
     );
   }, [activeProfile]);
+
+  const activeGroup = useMemo(
+    () => groups.find((g) => g.group.id === activeGroupId) ?? null,
+    [groups, activeGroupId]
+  );
 
   const toggleConnect = useCallback(async () => {
     try {
@@ -960,6 +1017,132 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     setRules(saved);
   }, []);
 
+  const replaceGroup = useCallback((view: GroupView) => {
+    setGroups((prev) =>
+      prev.map((g) => (g.group.id === view.group.id ? view : g))
+    );
+  }, []);
+
+  const refreshGroups = useCallback(async () => {
+    const views = await api.getGroups();
+    setGroups(views);
+  }, []);
+
+  const createGroup = useCallback(
+    async (name: string, kind: GroupKind) => {
+      const view = await api.createGroup(name, kind);
+      setGroups((prev) => [...prev, view]);
+      showToast(`Created group "${view.group.name}"`, "success");
+    },
+    [showToast]
+  );
+
+  const updateGroup = useCallback(
+    async (
+      groupId: string,
+      patch: { name?: string; kind?: GroupKind; enabled?: boolean }
+    ) => {
+      const view = await api.updateGroup(groupId, patch);
+      replaceGroup(view);
+    },
+    [replaceGroup]
+  );
+
+  const deleteGroup = useCallback(
+    async (groupId: string) => {
+      await api.deleteGroup(groupId);
+      setGroups((prev) => prev.filter((g) => g.group.id !== groupId));
+      setActiveGroupId((cur) => (cur === groupId ? null : cur));
+      showToast("Group deleted", "info");
+    },
+    [showToast]
+  );
+
+  const addGroupMembers = useCallback(
+    async (groupId: string, members: GroupMember[]) => {
+      const view = await api.addGroupMembers(groupId, members);
+      replaceGroup(view);
+    },
+    [replaceGroup]
+  );
+
+  const addProfileToGroup = useCallback(
+    async (groupId: string, profileId: string) => {
+      const view = await api.addProfileToGroup(groupId, profileId);
+      replaceGroup(view);
+      showToast(
+        `Added ${view.members.length} server(s) to "${view.group.name}"`,
+        "success"
+      );
+    },
+    [replaceGroup, showToast]
+  );
+
+  const removeGroupMember = useCallback(
+    async (groupId: string, fingerprint: string) => {
+      const view = await api.removeGroupMember(groupId, fingerprint);
+      replaceGroup(view);
+    },
+    [replaceGroup]
+  );
+
+  const moveGroupMember = useCallback(
+    async (groupId: string, fingerprint: string, delta: number) => {
+      const view = await api.moveGroupMember(groupId, fingerprint, delta);
+      replaceGroup(view);
+    },
+    [replaceGroup]
+  );
+
+  const selectGroupMember = useCallback(
+    async (groupId: string, fingerprint: string) => {
+      const view = await api.selectGroupMember(groupId, fingerprint);
+      replaceGroup(view);
+      showToast(`Active server: ${view.group.name}`, "success");
+    },
+    [replaceGroup, showToast]
+  );
+
+  const setActiveGroup = useCallback(
+    async (groupId: string | null) => {
+      await api.setActiveGroup(groupId);
+      setActiveGroupId(groupId);
+      await refreshGroups();
+      showToast(
+        groupId
+          ? "The tunnel now runs through this group"
+          : "The tunnel runs through the profile again",
+        "success"
+      );
+    },
+    [refreshGroups, showToast]
+  );
+
+  const saveGroupPolicy = useCallback(
+    async (groupId: string, policy: GroupAutoPolicy) => {
+      const view = await api.saveGroupPolicy(groupId, policy);
+      replaceGroup(view);
+      showToast("Auto-management saved", "success");
+    },
+    [replaceGroup, showToast]
+  );
+
+  const listGroupCandidates = useCallback(
+    async (query?: string, profileId?: string) =>
+      api.listGroupCandidates(query, profileId),
+    []
+  );
+
+  const runGroupPolicy = useCallback(
+    async (groupId: string, refresh = true) => {
+      const summary = await api.runGroupPolicy(groupId, refresh);
+      await refreshGroups();
+      showToast(summary, "info");
+      return summary;
+    },
+    [refreshGroups, showToast]
+  );
+
   const clearLogs = useCallback(async () => {
     await api.clearLogs();
     setLogs([]);
@@ -1012,6 +1195,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     activeNode,
     settings,
     rules,
+    groups,
+    activeGroupId,
+    activeGroup,
     connection,
     stats,
     resolvedAutoNodeName,
@@ -1039,6 +1225,18 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     cancelSpeedTest,
     saveSettings,
     saveRouteRules,
+    createGroup,
+    updateGroup,
+    deleteGroup,
+    addGroupMembers,
+    addProfileToGroup,
+    removeGroupMember,
+    moveGroupMember,
+    selectGroupMember,
+    setActiveGroup,
+    saveGroupPolicy,
+    listGroupCandidates,
+    runGroupPolicy,
     clearLogs,
     downloadCore,
     registerWarpAccount,

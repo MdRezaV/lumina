@@ -12,6 +12,20 @@ pub enum ProxyProtocol {
     Wireguard,
 }
 
+impl ProxyProtocol {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ProxyProtocol::Vless => "vless",
+            ProxyProtocol::Vmess => "vmess",
+            ProxyProtocol::Trojan => "trojan",
+            ProxyProtocol::Shadowsocks => "shadowsocks",
+            ProxyProtocol::Hysteria2 => "hysteria2",
+            ProxyProtocol::Tuic => "tuic",
+            ProxyProtocol::Wireguard => "wireguard",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TransportSettings {
@@ -81,6 +95,173 @@ pub struct Profile {
     pub subscription_info: Option<SubscriptionInfo>,
     pub last_updated: String,
     pub auto_update_hours: u32,
+}
+
+/// How a group picks the server that carries the traffic.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum GroupKind {
+    /// The user picks the active server by hand.
+    Select,
+    /// The fastest healthy server wins.
+    #[default]
+    UrlTest,
+    /// The first healthy server in the list wins.
+    Fallback,
+}
+
+impl GroupKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            GroupKind::Select => "select",
+            GroupKind::UrlTest => "urlTest",
+            GroupKind::Fallback => "fallback",
+        }
+    }
+
+    pub fn from_str(value: &str) -> GroupKind {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "select" => GroupKind::Select,
+            "fallback" => GroupKind::Fallback,
+            _ => GroupKind::UrlTest,
+        }
+    }
+}
+
+/// A server inside a group. Servers are referenced by fingerprint, not by id:
+/// ids change every time a subscription is parsed, the fingerprint does not.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GroupMember {
+    pub profile_id: String,
+    pub fingerprint: String,
+}
+
+/// The rules that keep a group healthy on its own.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GroupAutoPolicy {
+    /// Keep this group automatically managed.
+    pub enabled: bool,
+    /// Subscriptions the group follows.
+    pub profile_ids: Vec<String>,
+    /// How often the followed subscriptions are refreshed (hours, 0 = never).
+    pub update_hours: u32,
+    /// How often the servers are tested (minutes).
+    pub test_minutes: u32,
+    /// Servers slower than this never stay in the group (0 = no cap).
+    pub max_latency_ms: u32,
+    /// Only the fastest N servers stay in the group (0 = keep all).
+    pub max_members: u32,
+    /// Drop the servers that fail their test.
+    pub remove_failed: bool,
+}
+
+impl Default for GroupAutoPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            profile_ids: Vec::new(),
+            update_hours: 6,
+            test_minutes: 60,
+            max_latency_ms: 800,
+            max_members: 0,
+            remove_failed: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProxyGroup {
+    pub id: String,
+    pub name: String,
+    pub kind: GroupKind,
+    pub members: Vec<GroupMember>,
+    /// Fingerprint of the server a Select group points at.
+    pub active_fingerprint: Option<String>,
+    pub auto: GroupAutoPolicy,
+    pub enabled: bool,
+    pub last_test_at: Option<String>,
+    pub last_run_at: Option<String>,
+    pub last_summary: Option<String>,
+}
+
+impl Default for ProxyGroup {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: "New group".to_string(),
+            kind: GroupKind::UrlTest,
+            members: Vec::new(),
+            active_fingerprint: None,
+            auto: GroupAutoPolicy::default(),
+            enabled: true,
+            last_test_at: None,
+            last_run_at: None,
+            last_summary: None,
+        }
+    }
+}
+
+/// A group with its members resolved against the profiles that own them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupMemberView {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub fingerprint: String,
+    pub node_id: Option<String>,
+    pub name: String,
+    pub server: String,
+    pub port: u16,
+    pub protocol: ProxyProtocol,
+    pub latency_ms: Option<u32>,
+    pub country_code: Option<String>,
+    pub last_error: Option<String>,
+    /// The server is gone from its profile (the subscription replaced it).
+    pub missing: bool,
+    /// The group points at this server right now.
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupView {
+    pub group: ProxyGroup,
+    pub members: Vec<GroupMemberView>,
+    /// A policy run is in progress.
+    pub running: bool,
+    /// The tunnel uses this group.
+    pub is_active: bool,
+}
+
+/// A server that can be added to a group.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupCandidate {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub fingerprint: String,
+    pub node_id: String,
+    pub name: String,
+    pub server: String,
+    pub port: u16,
+    pub protocol: ProxyProtocol,
+    pub country_code: Option<String>,
+    pub latency_ms: Option<u32>,
+}
+
+/// A group with the servers it points at, ready for the core configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupPlan {
+    pub id: String,
+    pub name: String,
+    pub kind: GroupKind,
+    pub members: Vec<ProxyNode>,
+    /// Tag of the server the group starts on.
+    pub default_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -613,6 +794,9 @@ pub struct ConnectionSnapshot {
     pub active_node_id: Option<String>,
     pub active_node_name: Option<String>,
     pub connected_since: Option<i64>,
+    /// The group the tunnel runs through, when one is active.
+    pub active_group_id: Option<String>,
+    pub active_group_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -674,6 +858,10 @@ pub struct BootstrapState {
     pub connection: ConnectionSnapshot,
     pub core_info: CoreInfo,
     pub logs: Vec<LogEntry>,
+    #[serde(default)]
+    pub groups: Vec<GroupView>,
+    #[serde(default)]
+    pub active_group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -681,6 +869,8 @@ pub struct BootstrapState {
 pub struct PersistedState {
     pub active_profile_id: Option<String>,
     pub was_connected: bool,
+    /// The group the tunnel should come back up with.
+    pub active_group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

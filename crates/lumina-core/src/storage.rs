@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{de::DeserializeOwned, Serialize};
 
-use crate::models::{AppSettings, PersistedState, Profile, RouteRule};
+use crate::models::{AppSettings, PersistedState, Profile, ProxyGroup, RouteRule};
 
 pub struct Storage {
     base_dir: PathBuf,
@@ -31,7 +31,7 @@ impl Storage {
         }
     }
 
-    fn write_json_atomic<T: Serialize>(&self, file_name: &str, value: &T) -> Result<(), String> {
+    fn write_json_atomic<T: Serialize + ?Sized>(&self, file_name: &str, value: &T) -> Result<(), String> {
         fs::create_dir_all(&self.base_dir)
             .map_err(|e| format!("Failed to ensure app data dir: {e}"))?;
         let target = self.base_dir.join(file_name);
@@ -75,6 +75,14 @@ impl Storage {
 
     pub fn save_state(&self, state: &PersistedState) -> Result<(), String> {
         self.write_json_atomic("state.json", state)
+    }
+
+    pub fn load_groups(&self) -> Vec<ProxyGroup> {
+        self.read_json_or_default("groups.json")
+    }
+
+    pub fn save_groups(&self, groups: &[ProxyGroup]) -> Result<(), String> {
+        self.write_json_atomic("groups.json", groups)
     }
 }
 

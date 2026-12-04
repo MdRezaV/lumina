@@ -1,9 +1,10 @@
 use serde_json::{json, Value};
 
+use crate::groups::group_tag;
 use crate::models::{
-    AppSettings, ChainMode, ChainStatus, CoreLogLevel, Ipv6Mode, MuxProtocol, Profile, ProxyMode,
-    ProxyNode, ProxyProtocol, RegionPreset, RouteRule, RuleAction, RuleMatchType, TunStack,
-    WarpConfig,
+    AppSettings, ChainMode, ChainStatus, CoreLogLevel, GroupKind, GroupPlan, Ipv6Mode, MuxProtocol,
+    Profile, ProxyMode, ProxyNode, ProxyProtocol, RegionPreset, RouteRule, RuleAction,
+    RuleMatchType, TunStack, WarpConfig,
 };
 
 fn ipv6_strategy_str(mode: &Ipv6Mode) -> &'static str {
@@ -376,6 +377,8 @@ pub fn generate_singbox_config(
     all_profiles: &[Profile],
     settings: &AppSettings,
     rules: &[RouteRule],
+    groups: &[GroupPlan],
+    active_group_id: Option<&str>,
 ) -> Value {
     let listen_addr = if settings.allow_lan {
         let host = settings.proxy_listen_host.trim();
@@ -417,8 +420,61 @@ pub fn generate_singbox_config(
     }
 
     let all_node_tags: Vec<String> = profile.nodes.iter().map(node_tag).collect();
+
+    // A group brings its own servers, and those may live in other profiles.
+    let test_url = if settings.connection_test_url.trim().is_empty() {
+        "http://www.gstatic.com/generate_204"
+    } else {
+        settings.connection_test_url.trim()
+    };
+    let mut group_outbounds: Vec<Value> = Vec::new();
+    let mut group_tags: Vec<String> = Vec::new();
+    let mut group_nodes: Vec<ProxyNode> = Vec::new();
+    for plan in groups {
+        let tags: Vec<String> = plan.members.iter().map(node_tag).collect();
+        if tags.is_empty() {
+            continue;
+        }
+        let tag = group_tag(&plan.id);
+        match plan.kind {
+            GroupKind::UrlTest => {
+                group_outbounds.push(json!({
+                    "type": "urltest",
+                    "tag": tag,
+                    "outbounds": tags,
+                    "url": test_url,
+                    "interval": format!("{}s", settings.url_test_interval_secs.max(30)),
+                    "tolerance": settings.url_test_tolerance_ms
+                }));
+            }
+            GroupKind::Select | GroupKind::Fallback => {
+                let default = plan
+                    .default_tag
+                    .clone()
+                    .filter(|d| tags.contains(d))
+                    .unwrap_or_else(|| tags[0].clone());
+                group_outbounds.push(json!({
+                    "type": "selector",
+                    "tag": tag,
+                    "outbounds": tags,
+                    "default": default
+                }));
+            }
+        }
+        group_tags.push(tag);
+        for member in &plan.members {
+            let known = profile.nodes.iter().any(|n| n.id == member.id)
+                || group_nodes.iter().any(|n| n.id == member.id);
+            if !known {
+                group_nodes.push(member.clone());
+            }
+        }
+    }
+
     let mut selector_outbounds = vec!["auto".to_string()];
+    selector_outbounds.extend(group_tags.clone());
     selector_outbounds.extend(all_node_tags.clone());
+    selector_outbounds.extend(group_nodes.iter().map(node_tag));
 
     // Filter candidates for the "auto" (urltest) group by country & max_active_servers
     let mut auto_candidates: Vec<&ProxyNode> = if let Some(ref cc) = settings.preferred_country {
@@ -443,16 +499,20 @@ pub fn generate_singbox_config(
 
     let auto_tags: Vec<String> = auto_candidates.into_iter().map(node_tag).collect();
 
-    let default_tag = if settings.auto_select {
-        "auto".to_string()
-    } else {
-        profile
+    let default_tag = match active_group_id
+        .and_then(|gid| groups.iter().find(|plan| plan.id == gid))
+        .map(|plan| group_tag(&plan.id))
+        .filter(|tag| group_tags.contains(tag))
+    {
+        Some(tag) => tag,
+        None if settings.auto_select => "auto".to_string(),
+        None => profile
             .active_node_id
             .as_ref()
             .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
             .map(node_tag)
             .or_else(|| all_node_tags.first().cloned())
-            .unwrap_or_else(|| "direct".to_string())
+            .unwrap_or_else(|| "direct".to_string()),
     };
 
     let mut outbounds = vec![
@@ -466,15 +526,12 @@ pub fn generate_singbox_config(
             "type": "urltest",
             "tag": "auto",
             "outbounds": if auto_tags.is_empty() { vec!["direct".to_string()] } else { auto_tags },
-            "url": if settings.connection_test_url.trim().is_empty() {
-                "http://www.gstatic.com/generate_204"
-            } else {
-                settings.connection_test_url.trim()
-            },
+            "url": test_url,
             "interval": format!("{}s", settings.url_test_interval_secs.max(30)),
             "tolerance": settings.url_test_tolerance_ms
         }),
     ];
+    outbounds.extend(group_outbounds);
 
     let mut endpoints: Vec<Value> = Vec::new();
     let mut route_final = "proxy".to_string();
@@ -529,7 +586,7 @@ pub fn generate_singbox_config(
         ChainStatus::None => {}
     }
 
-    for node in &profile.nodes {
+    for node in profile.nodes.iter().chain(group_nodes.iter()) {
         let mut ob = build_node_outbound(node, settings);
         if let Some(ref d) = main_detour {
             ob["detour"] = json!(d);
@@ -739,7 +796,7 @@ mod tests {
             note: None,
         }];
 
-        let cfg = generate_singbox_config(&profile, std::slice::from_ref(&profile), &settings, &rules);
+        let cfg = generate_singbox_config(&profile, std::slice::from_ref(&profile), &settings, &rules, &[], None);
         assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 2);
         assert_eq!(cfg["dns"]["servers"][0]["type"], "https");
         assert_eq!(cfg["dns"]["servers"][1]["type"], "udp");
@@ -781,7 +838,7 @@ mod tests {
             warp_config: Some(warp.clone()),
             ..Default::default()
         };
-        let extra_cfg = generate_singbox_config(&profile, &[], &extra_settings, &[]);
+        let extra_cfg = generate_singbox_config(&profile, &[], &extra_settings, &[], &[], None);
         assert_eq!(extra_cfg["route"]["final"], "extra-security-out");
         assert_eq!(extra_cfg["endpoints"][0]["tag"], "extra-security-out");
         assert_eq!(extra_cfg["endpoints"][0]["detour"], "proxy");
@@ -792,7 +849,7 @@ mod tests {
             warp_config: Some(warp),
             ..Default::default()
         };
-        let unblocker_cfg = generate_singbox_config(&profile, &[], &unblocker_settings, &[]);
+        let unblocker_cfg = generate_singbox_config(&profile, &[], &unblocker_settings, &[], &[], None);
         assert_eq!(unblocker_cfg["route"]["final"], "proxy");
         assert_eq!(unblocker_cfg["endpoints"][0]["tag"], "unblocker-out");
         assert!(unblocker_cfg["endpoints"][0].get("detour").is_none());
@@ -808,9 +865,58 @@ mod tests {
             max_active_servers: 1,
             ..Default::default()
         };
-        let cfg = generate_singbox_config(&profile, &[], &settings, &[]);
+        let cfg = generate_singbox_config(&profile, &[], &settings, &[], &[], None);
         let outbounds = cfg["outbounds"].as_array().unwrap();
         assert_eq!(outbounds[0]["default"], "auto");
         assert_eq!(outbounds[1]["outbounds"], json!(["node-n2"]));
+    }
+
+    #[test]
+    fn adds_a_group_outbound_and_points_the_proxy_at_it() {
+        let profile = sample_profile();
+        let settings = AppSettings {
+            auto_select: true,
+            ..Default::default()
+        };
+        let plan = GroupPlan {
+            id: "g1".into(),
+            name: "My group".into(),
+            kind: GroupKind::Select,
+            members: vec![profile.nodes[1].clone()],
+            default_tag: Some("node-n2".into()),
+        };
+        let cfg = generate_singbox_config(&profile, &[], &settings, &[], &[plan], Some("g1"));
+        let outbounds = cfg["outbounds"].as_array().unwrap();
+
+        assert_eq!(outbounds[0]["default"], "group-g1");
+        let group = outbounds
+            .iter()
+            .find(|o| o["tag"] == "group-g1")
+            .expect("group outbound");
+        assert_eq!(group["type"], "selector");
+        assert_eq!(group["outbounds"], json!(["node-n2"]));
+        assert_eq!(group["default"], "node-n2");
+        assert!(outbounds.iter().any(|o| o["tag"] == "node-n2"));
+    }
+
+    #[test]
+    fn a_url_test_group_picks_the_fastest_server() {
+        let profile = sample_profile();
+        let settings = AppSettings::default();
+        let plan = GroupPlan {
+            id: "g2".into(),
+            name: "Fastest".into(),
+            kind: GroupKind::UrlTest,
+            members: profile.nodes.clone(),
+            default_tag: None,
+        };
+        let cfg = generate_singbox_config(&profile, &[], &settings, &[], &[plan], None);
+        let outbounds = cfg["outbounds"].as_array().unwrap();
+        let group = outbounds
+            .iter()
+            .find(|o| o["tag"] == "group-g2")
+            .expect("group outbound");
+        assert_eq!(group["type"], "urltest");
+        assert_eq!(group["outbounds"], json!(["node-n1", "node-n2"]));
     }
 }

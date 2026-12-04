@@ -489,6 +489,8 @@ pub async fn start_core(
             active_node_id: node_id.clone(),
             active_node_name: node_name.clone(),
             connected_since: None,
+            active_group_id: None,
+            active_group_name: None,
         };
         guard.clash_api_port = settings.clash_api_port;
         emit_status(&guard, events);
@@ -575,6 +577,8 @@ pub async fn start_core(
             active_node_id: node_id,
             active_node_name: node_name,
             connected_since: None,
+            active_group_id: None,
+            active_group_name: None,
         };
         emit_status(&guard, events);
         push_log(&mut guard, Some(events), LogLevel::Error, "core", msg.clone());
@@ -713,6 +717,8 @@ pub async fn start_core(
             active_node_id: node_id,
             active_node_name: node_name,
             connected_since: Some(now_ts),
+            active_group_id: None,
+            active_group_name: None,
         };
         emit_status(&guard, events);
         push_log(
@@ -763,6 +769,8 @@ pub async fn stop_core(
             active_node_id: guard.connection.active_node_id.clone(),
             active_node_name: guard.connection.active_node_name.clone(),
             connected_since: None,
+            active_group_id: None,
+            active_group_name: None,
         };
         emit_status(&guard, events);
         let _ = events.send(LuminaEvent::Stats(TrafficStats::default()));
@@ -788,5 +796,28 @@ pub async fn switch_active_proxy(clash_port: u16, tag: &str) -> Result<(), Strin
         .map_err(|e| format!("Failed to switch proxy via Clash API: {e}"))?
         .error_for_status()
         .map_err(|e| format!("Clash API rejected proxy switch: {e}"))?;
+    Ok(())
+}
+
+/// Points a group at one of its servers while the tunnel stays up.
+pub async fn switch_group_proxy(
+    clash_port: u16,
+    group: &str,
+    member_tag: &str,
+) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let encoded_group = url::form_urlencoded::byte_serialize(group.as_bytes()).collect::<String>();
+    let url = format!("http://127.0.0.1:{clash_port}/proxies/{encoded_group}");
+    client
+        .put(url)
+        .json(&serde_json::json!({ "name": member_tag }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to switch group server via Clash API: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Clash API rejected the group switch: {e}"))?;
     Ok(())
 }

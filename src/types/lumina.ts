@@ -218,6 +218,8 @@ export interface ConnectionSnapshot {
   activeNodeId?: string | null;
   activeNodeName?: string | null;
   connectedSince?: number | null;
+  activeGroupId?: string | null;
+  activeGroupName?: string | null;
 }
 
 export interface TrafficStats {
@@ -277,6 +279,8 @@ export interface BootstrapState {
   connection: ConnectionSnapshot;
   coreInfo: CoreInfo;
   logs: LogEntry[];
+  groups?: GroupView[];
+  activeGroupId?: string | null;
 }
 
 export type NavTab =
@@ -287,3 +291,69 @@ export type NavTab =
   | "routing"
   | "logs"
   | "settings";
+
+export type GroupKind = "select" | "urlTest" | "fallback";
+
+export interface GroupMember {
+  profileId: string;
+  fingerprint: string;
+}
+
+export interface GroupAutoPolicy {
+  enabled: boolean;
+  profileIds: string[];
+  updateHours: number;
+  testMinutes: number;
+  maxLatencyMs: number;
+  maxMembers: number;
+  removeFailed: boolean;
+}
+
+export interface ProxyGroup {
+  id: string;
+  name: string;
+  kind: GroupKind;
+  members: GroupMember[];
+  activeFingerprint?: string | null;
+  auto: GroupAutoPolicy;
+  enabled: boolean;
+  lastTestAt?: string | null;
+  lastRunAt?: string | null;
+  lastSummary?: string | null;
+}
+
+export interface GroupMemberView {
+  profileId: string;
+  profileName: string;
+  fingerprint: string;
+  nodeId?: string | null;
+  name: string;
+  server: string;
+  port: number;
+  protocol: ProxyProtocol;
+  latencyMs?: number | null;
+  countryCode?: string | null;
+  lastError?: string | null;
+  missing: boolean;
+  active: boolean;
+}
+
+export interface GroupView {
+  group: ProxyGroup;
+  members: GroupMemberView[];
+  running: boolean;
+  isActive: boolean;
+}
+
+export interface GroupCandidate {
+  profileId: string;
+  profileName: string;
+  fingerprint: string;
+  nodeId: string;
+  name: string;
+  server: string;
+  port: number;
+  protocol: ProxyProtocol;
+  countryCode?: string | null;
+  latencyMs?: number | null;
+}

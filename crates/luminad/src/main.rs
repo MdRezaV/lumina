@@ -143,6 +143,14 @@ async fn serve(args: &[String]) -> Result<(), String> {
             rt.system_proxy_watchdog().await;
         }
     });
+    // Keeps the automatic groups healthy: test their servers, drop the dead
+    // ones and keep the fastest under the latency cap.
+    tokio::spawn({
+        let rt = Arc::clone(&rt);
+        async move {
+            rt.group_auto_worker().await;
+        }
+    });
     let rt_shutdown = Arc::clone(&rt);
 
     #[cfg(unix)]

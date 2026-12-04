@@ -354,31 +354,47 @@ pub fn generate_xray_config(
     all_profiles: &[Profile],
     settings: &AppSettings,
     rules: &[RouteRule],
+    group_node: Option<&ProxyNode>,
 ) -> Result<Value, String> {
-    let active_node = profile
-        .active_node_id
-        .as_ref()
-        .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
-        .filter(|n| is_xray_supported(n))
-        .or_else(|| profile.nodes.iter().find(|n| is_xray_supported(n)))
-        .ok_or_else(|| {
-            "No Xray-compatible nodes found in active profile (Hysteria2/TUIC require sing-box)."
-                .to_string()
-        })?;
+    let active_node = match group_node {
+        // A group points at one of its servers: that server carries the traffic.
+        Some(node) => {
+            if !is_xray_supported(node) {
+                return Err(format!(
+                    "Node '{}' uses {:?}, which is not supported by Xray core. Switch to sing-box core or select another node.",
+                    node.name, node.protocol
+                ));
+            }
+            node.clone()
+        }
+        None => {
+            let node = profile
+                .active_node_id
+                .as_ref()
+                .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
+                .filter(|n| is_xray_supported(n))
+                .or_else(|| profile.nodes.iter().find(|n| is_xray_supported(n)))
+                .ok_or_else(|| {
+                    "No Xray-compatible nodes found in active profile (Hysteria2/TUIC require sing-box)."
+                        .to_string()
+                })?;
 
-    // If the user explicitly selected an unsupported node while auto_select is off, tell them clearly
-    if !settings.auto_select {
-        if let Some(selected_id) = &profile.active_node_id {
-            if let Some(selected) = profile.nodes.iter().find(|n| &n.id == selected_id) {
-                if !is_xray_supported(selected) {
-                    return Err(format!(
-                        "Node '{}' uses {:?}, which is not supported by Xray core. Switch to sing-box core or select another node.",
-                        selected.name, selected.protocol
-                    ));
+            // If the user explicitly selected an unsupported node while auto_select is off, tell them clearly
+            if !settings.auto_select {
+                if let Some(selected_id) = &profile.active_node_id {
+                    if let Some(selected) = profile.nodes.iter().find(|n| &n.id == selected_id) {
+                        if !is_xray_supported(selected) {
+                            return Err(format!(
+                                "Node '{}' uses {:?}, which is not supported by Xray core. Switch to sing-box core or select another node.",
+                                selected.name, selected.protocol
+                            ));
+                        }
+                    }
                 }
             }
+            node.clone()
         }
-    }
+    };
 
     let listen_addr = if settings.allow_lan {
         let host = settings.proxy_listen_host.trim();
@@ -500,7 +516,7 @@ pub fn generate_xray_config(
 
     let primary_outbound = build_xray_node_outbound(
         "proxy",
-        active_node,
+        &active_node,
         settings,
         main_dialer.as_deref(),
         &mut dns_hosts,
@@ -786,7 +802,7 @@ mod tests {
             note: None,
         }];
 
-        let cfg = generate_xray_config(&profile, std::slice::from_ref(&profile), &settings, &rules)
+        let cfg = generate_xray_config(&profile, std::slice::from_ref(&profile), &settings, &rules, None)
             .expect("should generate xray config");
         assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 3);
         assert_eq!(cfg["outbounds"][0]["tag"], "proxy");
@@ -814,7 +830,7 @@ mod tests {
             auto_select: false,
             ..Default::default()
         };
-        let err = generate_xray_config(&profile, &[], &settings, &[]).unwrap_err();
+        let err = generate_xray_config(&profile, &[], &settings, &[], None).unwrap_err();
         assert!(err.contains("not supported by Xray core"));
     }
 
@@ -831,7 +847,7 @@ mod tests {
             core_type: CoreType::Xray,
             ..Default::default()
         };
-        let cfg = generate_xray_config(&profile, &[], &settings, &[]).unwrap();
+        let cfg = generate_xray_config(&profile, &[], &settings, &[], None).unwrap();
         let stream = &cfg["outbounds"][0]["streamSettings"];
         assert_eq!(stream["network"], "xhttp");
         assert_eq!(stream["xhttpSettings"]["mode"], "stream-one");

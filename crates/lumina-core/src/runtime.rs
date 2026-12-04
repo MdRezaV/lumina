@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use tokio::sync::{broadcast, Mutex};
 use uuid::Uuid;
 
@@ -12,15 +12,21 @@ use crate::auth::AuthManager;
 use crate::config_gen::{generate_singbox_config, node_tag};
 use crate::core_manager::{
     download_core_binary, emit_status, find_core_binary, get_core_info as query_core_info,
-    push_log, start_core, stop_core, switch_active_proxy, CoreState, EventSender, SharedCore,
+    push_log, start_core, stop_core, switch_active_proxy, switch_group_proxy, CoreState,
+    EventSender, SharedCore,
+};
+use crate::groups::{
+    build_group_plans, build_group_views, group_primary_node, group_tag, list_candidates,
+    node_fingerprint, plan_group, resolve_members, PolicyNode,
 };
 use crate::latency::{
     classify_error, get_clash_group_now, test_all_nodes, test_speed_via_http_proxy,
     test_upload_via_http_proxy,
 };
 use crate::models::{
-    AppSettings, BootstrapState, ConnectionStatus, CoreInfo, CoreType, LatencyTestResult, LogLevel,
-    LuminaEvent, PersistedState, Profile, ProxyMode, ProxyNode, RouteRule, ServiceStatus,
+    AppSettings, BootstrapState, ConnectionStatus, CoreInfo, CoreType, GroupAutoPolicy,
+    GroupCandidate, GroupKind, GroupMember, GroupView, LatencyTestResult, LogLevel, LuminaEvent,
+    PersistedState, Profile, ProxyGroup, ProxyMode, ProxyNode, RouteRule, ServiceStatus,
     SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
 };
 use crate::parser::{
@@ -44,6 +50,9 @@ pub struct LuminaRuntime {
     pub events: EventSender,
     pub speed_test_cancel: Arc<AtomicBool>,
     pub speed_test_running: Arc<AtomicBool>,
+    pub groups: Arc<Mutex<Vec<ProxyGroup>>>,
+    pub active_group_id: Arc<Mutex<Option<String>>>,
+    pub group_running: Arc<Mutex<HashSet<String>>>,
 }
 
 impl LuminaRuntime {
@@ -65,6 +74,7 @@ impl LuminaRuntime {
         }
         let settings = storage.load_settings();
         let rules = storage.load_rules();
+        let groups = storage.load_groups();
         let (events, _) = broadcast::channel(256);
 
         Ok(Self {
@@ -79,17 +89,22 @@ impl LuminaRuntime {
             events,
             speed_test_cancel: Arc::new(AtomicBool::new(false)),
             speed_test_running: Arc::new(AtomicBool::new(false)),
+            groups: Arc::new(Mutex::new(groups)),
+            active_group_id: Arc::new(Mutex::new(persisted_state.active_group_id)),
+            group_running: Arc::new(Mutex::new(HashSet::new())),
         })
     }
 
-    fn persist_state(
+    async fn persist_state(
         &self,
         active_profile_id: Option<String>,
         was_connected: bool,
     ) -> Result<(), String> {
+        let active_group_id = self.active_group_id.lock().await.clone();
         self.storage.save_state(&PersistedState {
             active_profile_id,
             was_connected,
+            active_group_id,
         })
     }
 
@@ -315,6 +330,8 @@ impl LuminaRuntime {
         let active_profile_id = self.active_profile_id.lock().await.clone();
         let settings = self.settings.lock().await.clone();
         let rules = self.rules.lock().await.clone();
+        let active_group_id = self.active_group_id.lock().await.clone();
+        let groups = self.group_views().await;
         let core_guard = self.core.lock().await;
         let connection = core_guard.connection.clone();
         let logs = core_guard.logs.iter().cloned().collect();
@@ -329,6 +346,8 @@ impl LuminaRuntime {
             connection,
             core_info,
             logs,
+            groups,
+            active_group_id,
         })
     }
 
@@ -365,7 +384,7 @@ impl LuminaRuntime {
         if active_id.is_none() {
             *active_id = Some(profile.id.clone());
             let was_connected = *self.was_connected.lock().await;
-            self.persist_state(active_id.clone(), was_connected)?;
+            self.persist_state(active_id.clone(), was_connected).await?;
         }
         Ok(profile)
     }
@@ -466,7 +485,7 @@ impl LuminaRuntime {
         if active_id.is_none() {
             *active_id = Some(profile.id.clone());
             let was_connected = *self.was_connected.lock().await;
-            self.persist_state(active_id.clone(), was_connected)?;
+            self.persist_state(active_id.clone(), was_connected).await?;
         }
         Ok(profile)
     }
@@ -542,7 +561,7 @@ impl LuminaRuntime {
         if active_id.as_deref() == Some(&profile_id) {
             *active_id = profiles.first().map(|p| p.id.clone());
             let was_connected = *self.was_connected.lock().await;
-            self.persist_state(active_id.clone(), was_connected)?;
+            self.persist_state(active_id.clone(), was_connected).await?;
         }
         Ok(())
     }
@@ -557,7 +576,7 @@ impl LuminaRuntime {
         let mut active_id = self.active_profile_id.lock().await;
         *active_id = Some(profile_id);
         let was_connected = *self.was_connected.lock().await;
-        self.persist_state(active_id.clone(), was_connected)?;
+        self.persist_state(active_id.clone(), was_connected).await?;
         Ok(())
     }
 
@@ -566,6 +585,19 @@ impl LuminaRuntime {
         profile_id: String,
         node_id: String,
     ) -> Result<(), String> {
+        // A server picked by hand leaves the group the tunnel was running through.
+        let had_group = {
+            let mut guard = self.active_group_id.lock().await;
+            let had = guard.is_some();
+            *guard = None;
+            had
+        };
+        if had_group {
+            let was_connected = *self.was_connected.lock().await;
+            let active_profile = self.active_profile_id.lock().await.clone();
+            let _ = self.persist_state(active_profile, was_connected).await;
+        }
+
         let is_auto = node_id == "auto";
         let (selected_tag, selected_name) = if is_auto {
             let mut settings = self.settings.lock().await;
@@ -877,10 +909,10 @@ impl LuminaRuntime {
 
             let cfg = match eph_settings.core_type {
                 CoreType::SingBox => {
-                    generate_singbox_config(&profile, &all_profiles, &eph_settings, &[])
+                    generate_singbox_config(&profile, &all_profiles, &eph_settings, &[], &[], None)
                 }
                 CoreType::Xray | CoreType::PattCore => {
-                    generate_xray_config(&profile, &all_profiles, &eph_settings, &[])?
+                    generate_xray_config(&profile, &all_profiles, &eph_settings, &[], None)?
                 }
             };
             let spawned = spawn_ephemeral_core(
@@ -1087,7 +1119,7 @@ impl LuminaRuntime {
                         eph_settings.mixed_port = m;
                         eph_settings.http_port = h;
                         eph_settings.clash_api_port = a;
-                        let cfg = generate_singbox_config(&profile, &all_profiles, &eph_settings, &[]);
+                        let cfg = generate_singbox_config(&profile, &all_profiles, &eph_settings, &[], &[], None);
                         if let Ok((child, path)) =
                             spawn_ephemeral_core(&app_data_dir, &eph_settings, cfg, "batch").await
                         {
@@ -1183,7 +1215,7 @@ impl LuminaRuntime {
                                 eph_settings.mixed_port = m;
                                 eph_settings.http_port = h;
                                 eph_settings.clash_api_port = a;
-                                match generate_xray_config(profile, &all_profiles, &eph_settings, &[]) {
+                                match generate_xray_config(profile, &all_profiles, &eph_settings, &[], None) {
                                     Ok(cfg) => {
                                         match spawn_ephemeral_core(&app_data_dir, &eph_settings, cfg, "batch-xray").await {
                                             Ok((mut child, path)) => {
@@ -1340,28 +1372,68 @@ impl LuminaRuntime {
             (p, profiles.clone())
         };
 
-        if profile.nodes.is_empty() {
+        let groups = self.groups.lock().await.clone();
+        let active_group_id = self.active_group_id.lock().await.clone();
+        let plans = build_group_plans(&groups, &all_profiles);
+        let active_group = groups
+            .iter()
+            .find(|g| Some(&g.id) == active_group_id.as_ref());
+        let active_plan = active_group.and_then(|group| {
+            plans
+                .iter()
+                .find(|plan| plan.id == group.id)
+                .cloned()
+        });
+
+        if profile.nodes.is_empty() && active_plan.is_none() {
             return Err("Active profile has no proxy nodes.".to_string());
         }
 
-        let active_node = profile
-            .active_node_id
-            .as_ref()
-            .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
-            .or_else(|| profile.nodes.first());
+        // The server a group points at: the picked one, the fastest, or the first.
+        let group_node = match (active_group, &active_plan) {
+            (Some(group), Some(plan)) => group_primary_node(plan, group),
+            _ => None,
+        };
 
-        let node_id = active_node.map(|n| n.id.clone());
-        let node_name = active_node.map(|n| n.name.clone());
+        let (node_id, node_name) = match &active_plan {
+            Some(plan) => (
+                group_node.as_ref().map(|n| n.id.clone()),
+                group_node
+                    .as_ref()
+                    .map(|n| n.name.clone())
+                    .or_else(|| Some(plan.name.clone())),
+            ),
+            None => {
+                let active_node = profile
+                    .active_node_id
+                    .as_ref()
+                    .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
+                    .or_else(|| profile.nodes.first());
+                (
+                    active_node.map(|n| n.id.clone()),
+                    active_node.map(|n| n.name.clone()),
+                )
+            }
+        };
 
         let settings = self.settings.lock().await.clone();
         let rules = self.rules.lock().await.clone();
         let config = match settings.core_type {
-            CoreType::SingBox => {
-                generate_singbox_config(&profile, &all_profiles, &settings, &rules)
-            }
-            CoreType::Xray | CoreType::PattCore => {
-                generate_xray_config(&profile, &all_profiles, &settings, &rules)?
-            }
+            CoreType::SingBox => generate_singbox_config(
+                &profile,
+                &all_profiles,
+                &settings,
+                &rules,
+                &plans,
+                active_group_id.as_deref(),
+            ),
+            CoreType::Xray | CoreType::PattCore => generate_xray_config(
+                &profile,
+                &all_profiles,
+                &settings,
+                &rules,
+                group_node.as_ref(),
+            )?,
         };
 
         start_core(
@@ -1375,6 +1447,13 @@ impl LuminaRuntime {
             node_name,
         )
         .await?;
+
+        {
+            let mut guard = self.core.lock().await;
+            guard.connection.active_group_id = active_group_id.clone();
+            guard.connection.active_group_name = active_plan.as_ref().map(|p| p.name.clone());
+            emit_status(&guard, &self.events);
+        }
 
         if settings.proxy_mode == ProxyMode::SystemProxy {
             if let Err(err) =
@@ -1397,7 +1476,7 @@ impl LuminaRuntime {
             let mut wc = self.was_connected.lock().await;
             *wc = true;
             let active = self.active_profile_id.lock().await.clone();
-            let _ = self.persist_state(active, true);
+            let _ = self.persist_state(active, true).await;
         }
 
         Ok(())
@@ -1409,7 +1488,7 @@ impl LuminaRuntime {
             let mut wc = self.was_connected.lock().await;
             *wc = false;
             let active = self.active_profile_id.lock().await.clone();
-            let _ = self.persist_state(active, false);
+            let _ = self.persist_state(active, false).await;
         }
         res
     }
@@ -1471,10 +1550,29 @@ impl LuminaRuntime {
             .ok_or_else(|| "Active profile not found.".to_string())?;
         let settings = self.settings.lock().await.clone();
         let rules = self.rules.lock().await.clone();
+        let groups = self.groups.lock().await.clone();
+        let active_group_id = self.active_group_id.lock().await.clone();
+        let plans = build_group_plans(&groups, &profiles);
+        let group_node = active_group_id
+            .as_ref()
+            .and_then(|gid| groups.iter().find(|g| &g.id == gid))
+            .and_then(|group| {
+                plans
+                    .iter()
+                    .find(|plan| plan.id == group.id)
+                    .and_then(|plan| group_primary_node(plan, group))
+            });
         let cfg = match settings.core_type {
-            CoreType::SingBox => generate_singbox_config(profile, &profiles, &settings, &rules),
+            CoreType::SingBox => generate_singbox_config(
+                profile,
+                &profiles,
+                &settings,
+                &rules,
+                &plans,
+                active_group_id.as_deref(),
+            ),
             CoreType::Xray | CoreType::PattCore => {
-                generate_xray_config(profile, &profiles, &settings, &rules)?
+                generate_xray_config(profile, &profiles, &settings, &rules, group_node.as_ref())?
             }
         };
         serde_json::to_string_pretty(&cfg).map_err(|e| format!("Serialization failed: {e}"))
@@ -1505,6 +1603,679 @@ impl LuminaRuntime {
         guard.warp_config = Some(warp_cfg.clone());
         self.storage.save_settings(&guard)?;
         Ok(warp_cfg)
+    }
+
+    // ---------------------------------------------------------------- groups
+
+    /// The groups as the interface sees them.
+    pub async fn group_views(&self) -> Vec<GroupView> {
+        let groups = self.groups.lock().await.clone();
+        let profiles = self.profiles.lock().await.clone();
+        let running = self.group_running.lock().await.clone();
+        let active_group_id = self.active_group_id.lock().await.clone();
+        build_group_views(&groups, &profiles, &running, active_group_id.as_deref())
+    }
+
+    pub async fn group_view(&self, group_id: &str) -> Option<GroupView> {
+        self.group_views()
+            .await
+            .into_iter()
+            .find(|view| view.group.id == group_id)
+    }
+
+    async fn store_groups(&self, groups: Vec<ProxyGroup>) -> Result<(), String> {
+        self.storage.save_groups(&groups)?;
+        let mut guard = self.groups.lock().await;
+        *guard = groups;
+        Ok(())
+    }
+
+    pub async fn create_group(&self, name: String, kind: GroupKind) -> Result<GroupView, String> {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Err("The group needs a name.".to_string());
+        }
+        if name.chars().count() > 80 {
+            return Err("The group name is too long (80 characters at most).".to_string());
+        }
+        let mut groups = self.groups.lock().await.clone();
+        if groups.iter().any(|g| g.name.eq_ignore_ascii_case(&name)) {
+            return Err("A group with this name already exists.".to_string());
+        }
+        let group = ProxyGroup {
+            id: Uuid::new_v4().to_string(),
+            name,
+            kind,
+            ..Default::default()
+        };
+        groups.push(group.clone());
+        self.store_groups(groups).await?;
+        self.group_view(&group.id)
+            .await
+            .ok_or_else(|| "The group was not created.".to_string())
+    }
+
+    pub async fn update_group(
+        &self,
+        group_id: String,
+        name: Option<String>,
+        kind: Option<GroupKind>,
+        enabled: Option<bool>,
+    ) -> Result<GroupView, String> {
+        let mut groups = self.groups.lock().await.clone();
+        let group = groups
+            .iter_mut()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| "Group not found.".to_string())?;
+        if let Some(name) = name {
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                return Err("The group needs a name.".to_string());
+            }
+            group.name = name;
+        }
+        if let Some(kind) = kind {
+            group.kind = kind;
+        }
+        if let Some(enabled) = enabled {
+            group.enabled = enabled;
+        }
+        self.store_groups(groups).await?;
+        self.group_view(&group_id)
+            .await
+            .ok_or_else(|| "Group not found.".to_string())
+    }
+
+    pub async fn delete_group(&self, group_id: String) -> Result<(), String> {
+        let mut groups = self.groups.lock().await.clone();
+        groups.retain(|g| g.id != group_id);
+        self.store_groups(groups).await?;
+        if self.active_group_id.lock().await.as_deref() == Some(group_id.as_str()) {
+            self.set_active_group(None).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn add_group_members(
+        &self,
+        group_id: String,
+        members: Vec<GroupMember>,
+    ) -> Result<GroupView, String> {
+        let mut groups = self.groups.lock().await.clone();
+        let group = groups
+            .iter_mut()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| "Group not found.".to_string())?;
+        for member in members {
+            if member.fingerprint.trim().is_empty() || member.profile_id.trim().is_empty() {
+                continue;
+            }
+            if !group.members.contains(&member) {
+                group.members.push(member);
+            }
+        }
+        self.store_groups(groups).await?;
+        self.group_view(&group_id)
+            .await
+            .ok_or_else(|| "Group not found.".to_string())
+    }
+
+    /// Adds every server of a profile to a group.
+    pub async fn add_profile_to_group(
+        &self,
+        group_id: String,
+        profile_id: String,
+    ) -> Result<GroupView, String> {
+        let profiles = self.profiles.lock().await.clone();
+        let profile = profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .ok_or_else(|| "Profile not found.".to_string())?;
+        let members: Vec<GroupMember> = profile
+            .nodes
+            .iter()
+            .map(|node| GroupMember {
+                profile_id: profile.id.clone(),
+                fingerprint: node_fingerprint(node),
+            })
+            .collect();
+        self.add_group_members(group_id, members).await
+    }
+
+    pub async fn remove_group_member(
+        &self,
+        group_id: String,
+        fingerprint: String,
+    ) -> Result<GroupView, String> {
+        let mut groups = self.groups.lock().await.clone();
+        let group = groups
+            .iter_mut()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| "Group not found.".to_string())?;
+        group.members.retain(|m| m.fingerprint != fingerprint);
+        if group.active_fingerprint.as_deref() == Some(fingerprint.as_str()) {
+            group.active_fingerprint = group.members.first().map(|m| m.fingerprint.clone());
+        }
+        self.store_groups(groups).await?;
+        self.group_view(&group_id)
+            .await
+            .ok_or_else(|| "Group not found.".to_string())
+    }
+
+    pub async fn move_group_member(
+        &self,
+        group_id: String,
+        fingerprint: String,
+        delta: i32,
+    ) -> Result<GroupView, String> {
+        let mut groups = self.groups.lock().await.clone();
+        let group = groups
+            .iter_mut()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| "Group not found.".to_string())?;
+        let index = group
+            .members
+            .iter()
+            .position(|m| m.fingerprint == fingerprint)
+            .ok_or_else(|| "This server is not in the group.".to_string())?;
+        let target = index as i32 + delta;
+        if target < 0 || target as usize >= group.members.len() {
+            return self.group_view(&group_id).await.ok_or_else(|| "Group not found.".to_string());
+        }
+        let member = group.members.remove(index);
+        group.members.insert(target as usize, member);
+        self.store_groups(groups).await?;
+        self.group_view(&group_id)
+            .await
+            .ok_or_else(|| "Group not found.".to_string())
+    }
+
+    /// Points a group at one of its servers.
+    pub async fn select_group_member(
+        &self,
+        group_id: String,
+        fingerprint: String,
+    ) -> Result<GroupView, String> {
+        {
+            let mut groups = self.groups.lock().await.clone();
+            let group = groups
+                .iter_mut()
+                .find(|g| g.id == group_id)
+                .ok_or_else(|| "Group not found.".to_string())?;
+            if !group.members.iter().any(|m| m.fingerprint == fingerprint) {
+                return Err("This server is not in the group.".to_string());
+            }
+            group.active_fingerprint = Some(fingerprint.clone());
+            self.store_groups(groups).await?;
+        }
+
+        let (connected, clash_port, active_core, active_group_id) = {
+            let guard = self.core.lock().await;
+            (
+                guard.connection.status == ConnectionStatus::Connected,
+                guard.clash_api_port,
+                guard.active_core.clone(),
+                guard.connection.active_group_id.clone(),
+            )
+        };
+
+        if connected && active_group_id.as_deref() == Some(group_id.as_str()) {
+            match active_core {
+                CoreType::SingBox => {
+                    if let Some(tag) = self.group_member_tag(&group_id, &fingerprint).await {
+                        if let Err(err) =
+                            switch_group_proxy(clash_port, &group_tag(&group_id), &tag).await
+                        {
+                            let mut guard = self.core.lock().await;
+                            push_log(
+                                &mut guard,
+                                Some(&self.events),
+                                LogLevel::Warn,
+                                "group",
+                                format!("Could not switch the group server: {err}"),
+                            );
+                        }
+                    }
+                }
+                CoreType::Xray | CoreType::PattCore => {
+                    let _ = self.connect().await;
+                }
+            }
+        }
+
+        self.group_view(&group_id)
+            .await
+            .ok_or_else(|| "Group not found.".to_string())
+    }
+
+    /// The tag of a server inside a group, ready for the core.
+    async fn group_member_tag(&self, group_id: &str, fingerprint: &str) -> Option<String> {
+        let groups = self.groups.lock().await.clone();
+        let profiles = self.profiles.lock().await.clone();
+        let group = groups.iter().find(|g| g.id == group_id)?;
+        let (_, node) = resolve_members(group, &profiles)
+            .into_iter()
+            .find(|(member, _)| member.fingerprint == fingerprint)?;
+        Some(node_tag(&node))
+    }
+
+    /// Runs the tunnel through a group, or through the profile again.
+    pub async fn set_active_group(&self, group_id: Option<String>) -> Result<(), String> {
+        if let Some(id) = &group_id {
+            let groups = self.groups.lock().await.clone();
+            let group = groups
+                .iter()
+                .find(|g| &g.id == id)
+                .ok_or_else(|| "Group not found.".to_string())?;
+            if group.members.is_empty() {
+                return Err("This group has no servers yet.".to_string());
+            }
+        }
+
+        {
+            let mut guard = self.active_group_id.lock().await;
+            *guard = group_id.clone();
+        }
+        let was_connected = *self.was_connected.lock().await;
+        let active_profile = self.active_profile_id.lock().await.clone();
+        self.persist_state(active_profile, was_connected).await?;
+
+        let connected = {
+            let guard = self.core.lock().await;
+            guard.connection.status == ConnectionStatus::Connected
+        };
+        if connected {
+            self.connect().await?;
+        }
+        Ok(())
+    }
+
+    pub async fn save_group_policy(
+        &self,
+        group_id: String,
+        policy: GroupAutoPolicy,
+    ) -> Result<GroupView, String> {
+        let profiles = self.profiles.lock().await.clone();
+        let policy = GroupAutoPolicy {
+            enabled: policy.enabled,
+            profile_ids: policy
+                .profile_ids
+                .into_iter()
+                .filter(|id| profiles.iter().any(|p| &p.id == id))
+                .collect(),
+            update_hours: policy.update_hours.clamp(0, 168),
+            test_minutes: policy.test_minutes.clamp(5, 1440),
+            max_latency_ms: policy.max_latency_ms.min(10000),
+            max_members: policy.max_members.min(500),
+            remove_failed: policy.remove_failed,
+        };
+        if policy.enabled && policy.profile_ids.is_empty() {
+            // A group without followed subscriptions still manages the servers
+            // it already holds, so this is allowed.
+        }
+
+        let mut groups = self.groups.lock().await.clone();
+        let group = groups
+            .iter_mut()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| "Group not found.".to_string())?;
+        let was_enabled = group.auto.enabled;
+        group.auto = policy;
+        if !was_enabled && group.auto.enabled {
+            group.last_run_at = None;
+        }
+        self.store_groups(groups).await?;
+        self.group_view(&group_id)
+            .await
+            .ok_or_else(|| "Group not found.".to_string())
+    }
+
+    pub async fn list_group_candidates(
+        &self,
+        query: Option<String>,
+        profile_id: Option<String>,
+    ) -> Vec<GroupCandidate> {
+        let profiles = self.profiles.lock().await.clone();
+        list_candidates(
+            &profiles,
+            query.as_deref(),
+            profile_id.as_deref(),
+            300,
+        )
+    }
+
+    /// Tests the servers of a group and keeps only the healthy ones.
+    pub async fn run_group_policy(
+        &self,
+        group_id: &str,
+        refresh_subscriptions: bool,
+    ) -> Result<String, String> {
+        {
+            let mut running = self.group_running.lock().await;
+            if !running.insert(group_id.to_string()) {
+                return Err("A run is already in progress for this group.".to_string());
+            }
+        }
+        let outcome = self
+            .run_group_policy_inner(group_id, refresh_subscriptions)
+            .await;
+        self.group_running.lock().await.remove(group_id);
+        outcome
+    }
+
+    async fn run_group_policy_inner(
+        &self,
+        group_id: &str,
+        refresh_subscriptions: bool,
+    ) -> Result<String, String> {
+        let group = {
+            let groups = self.groups.lock().await.clone();
+            groups
+                .iter()
+                .find(|g| g.id == group_id)
+                .cloned()
+                .ok_or_else(|| "Group not found.".to_string())?
+        };
+        if !group.auto.enabled {
+            return Err("Turn auto-management on for this group first.".to_string());
+        }
+
+        let mut note = String::new();
+        if refresh_subscriptions && !group.auto.profile_ids.is_empty() {
+            let profiles = self.profiles.lock().await.clone();
+            let followed: Vec<String> = group
+                .auto
+                .profile_ids
+                .iter()
+                .filter(|id| {
+                    profiles
+                        .iter()
+                        .any(|p| p.id == **id && p.url.is_some())
+                })
+                .cloned()
+                .collect();
+            let mut failed = 0;
+            for profile_id in followed {
+                if self.update_profile_subscription(profile_id).await.is_err() {
+                    failed += 1;
+                }
+            }
+            note = if failed == 0 {
+                format!("updated {} subscription(s); ", group.auto.profile_ids.len())
+            } else {
+                format!("{failed} subscription(s) failed to update; ")
+            };
+        }
+
+        let profiles = self.profiles.lock().await.clone();
+        let followed: Vec<&Profile> = group
+            .auto
+            .profile_ids
+            .iter()
+            .filter_map(|id| profiles.iter().find(|p| &p.id == id))
+            .collect();
+
+        // The servers the run works on: the ones of the followed subscriptions,
+        // or the ones the group already holds.
+        let mut candidates: Vec<(GroupMember, ProxyNode)> = Vec::new();
+        if !followed.is_empty() {
+            for profile in &followed {
+                for node in &profile.nodes {
+                    candidates.push((
+                        GroupMember {
+                            profile_id: profile.id.clone(),
+                            fingerprint: node_fingerprint(node),
+                        },
+                        node.clone(),
+                    ));
+                }
+            }
+        } else {
+            for (member, node) in resolve_members(&group, &profiles) {
+                candidates.push((member, node));
+            }
+        }
+        if candidates.is_empty() {
+            let summary = format!("{note}there is nothing to test.");
+            self.record_group_run(group_id, &summary).await;
+            return Ok(summary);
+        }
+
+        let results = self.test_group_candidates(&candidates).await;
+
+        let policy_nodes: Vec<PolicyNode> = candidates
+            .iter()
+            .map(|(member, node)| {
+                let result = results.get(&node.id);
+                PolicyNode {
+                    member: member.clone(),
+                    healthy: result.map(|r| r.latency_ms.is_some()).unwrap_or(false),
+                    latency_ms: result.and_then(|r| r.latency_ms),
+                }
+            })
+            .collect();
+        let plan = plan_group(
+            &policy_nodes,
+            group.auto.max_latency_ms,
+            group.auto.max_members,
+        );
+        if !plan.sane {
+            let summary = format!("{note}no server answered, the group was left unchanged.");
+            self.record_group_run(group_id, &summary).await;
+            return Ok(summary);
+        }
+
+        let mut members: Vec<GroupMember> = plan.keep.clone();
+        for member in &group.members {
+            if members.contains(member) {
+                continue;
+            }
+            let failed = plan.failed.contains(member);
+            if failed && group.auto.remove_failed {
+                continue;
+            }
+            if !failed && !followed.is_empty() {
+                // The group follows subscriptions: its servers come from them.
+                continue;
+            }
+            members.push(member.clone());
+        }
+
+        let summary = format!(
+            "{note}tested {}, kept {} server(s)",
+            candidates.len(),
+            members.len()
+        );
+
+        let membership_changed = group.members != members;
+        let active_fingerprint = match group.active_fingerprint.clone() {
+            Some(fp) if members.iter().any(|m| m.fingerprint == fp) => Some(fp),
+            _ => members.first().map(|m| m.fingerprint.clone()),
+        };
+
+        let now = Utc::now().to_rfc3339();
+        {
+            let mut groups = self.groups.lock().await.clone();
+            if let Some(group) = groups.iter_mut().find(|g| g.id == group_id) {
+                group.members = members;
+                group.active_fingerprint = active_fingerprint;
+                group.last_run_at = Some(now.clone());
+                group.last_test_at = Some(now);
+                group.last_summary = Some(summary.clone());
+            }
+            self.store_groups(groups).await?;
+        }
+        {
+            let mut profiles = self.profiles.lock().await;
+            for (member, node) in &candidates {
+                let Some(result) = results.get(&node.id) else {
+                    continue;
+                };
+                if let Some(profile) = profiles.iter_mut().find(|p| p.id == member.profile_id) {
+                    if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node.id) {
+                        n.latency_ms = result.latency_ms;
+                        n.last_error = result.error.clone();
+                    }
+                }
+            }
+            let _ = self.storage.save_profiles(&profiles);
+        }
+
+        if membership_changed {
+            let active_group_id = self.active_group_id.lock().await.clone();
+            let connected = {
+                let guard = self.core.lock().await;
+                guard.connection.status == ConnectionStatus::Connected
+            };
+            if connected && active_group_id.as_deref() == Some(group_id) {
+                let _ = self.connect().await;
+            }
+        }
+
+        {
+            let mut guard = self.core.lock().await;
+            push_log(
+                &mut guard,
+                Some(&self.events),
+                LogLevel::Info,
+                "group",
+                format!("Group '{}': {summary}", group.name),
+            );
+        }
+
+        Ok(summary)
+    }
+
+    /// Remembers when a group was last looked after and what came out of it.
+    async fn record_group_run(&self, group_id: &str, summary: &str) {
+        let now = Utc::now().to_rfc3339();
+        let mut groups = self.groups.lock().await.clone();
+        if let Some(group) = groups.iter_mut().find(|g| g.id == group_id) {
+            group.last_run_at = Some(now.clone());
+            group.last_test_at = Some(now);
+            group.last_summary = Some(summary.to_string());
+        }
+        let _ = self.store_groups(groups).await;
+    }
+
+    /// Measures the servers of a group. They are all measured the same way:
+    /// through the core when it knows them all, over TCP otherwise.
+    async fn test_group_candidates(
+        &self,
+        candidates: &[(GroupMember, ProxyNode)],
+    ) -> HashMap<String, LatencyTestResult> {
+        let (test_url, timeout_ms, concurrency, retries, prefer_tcp) = {
+            let s = self.settings.lock().await;
+            (
+                s.connection_test_url.clone(),
+                s.latency_test_timeout_ms.clamp(500, 30000) as u64,
+                s.latency_test_concurrency as usize,
+                s.latency_test_retries as usize,
+                s.prefer_tcp_ping,
+            )
+        };
+
+        let (connected, clash_port, active_core) = {
+            let guard = self.core.lock().await;
+            (
+                guard.connection.status == ConnectionStatus::Connected,
+                guard.clash_api_port,
+                guard.active_core.clone(),
+            )
+        };
+
+        let nodes: Vec<ProxyNode> = candidates.iter().map(|(_, node)| node.clone()).collect();
+        let use_core = connected && active_core == CoreType::SingBox && !prefer_tcp;
+        let clash_port = if use_core {
+            let configured = self.configured_node_ids().await;
+            if nodes.iter().all(|node| configured.contains(&node.id)) {
+                Some(clash_port)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        test_all_nodes(&nodes, clash_port, timeout_ms, &test_url, concurrency, retries).await
+    }
+
+    /// The servers the running configuration knows.
+    async fn configured_node_ids(&self) -> HashSet<String> {
+        let profiles = self.profiles.lock().await.clone();
+        let groups = self.groups.lock().await.clone();
+        let active_profile_id = self.active_profile_id.lock().await.clone();
+        let mut ids: HashSet<String> = HashSet::new();
+        if let Some(profile) = profiles
+            .iter()
+            .find(|p| Some(&p.id) == active_profile_id.as_ref())
+        {
+            ids.extend(profile.nodes.iter().map(|n| n.id.clone()));
+        }
+        for group in &groups {
+            for (_, node) in resolve_members(group, &profiles) {
+                ids.insert(node.id);
+            }
+        }
+        ids
+    }
+
+    /// Keeps the automatic groups healthy, minute by minute.
+    pub async fn group_auto_worker(self: Arc<Self>) {
+        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            for (group_id, refresh) in self.due_group_runs().await {
+                let runtime = Arc::clone(&self);
+                tokio::spawn(async move {
+                    if let Err(err) = runtime.run_group_policy(&group_id, refresh).await {
+                        let mut guard = runtime.core.lock().await;
+                        push_log(
+                            &mut guard,
+                            Some(&runtime.events),
+                            LogLevel::Warn,
+                            "group",
+                            format!("Automatic run failed: {err}"),
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    /// The groups that are due for a run, with the flag that tells the run to
+    /// refresh the followed subscriptions first.
+    async fn due_group_runs(&self) -> Vec<(String, bool)> {
+        let groups = self.groups.lock().await.clone();
+        let now = Utc::now();
+        let mut due = Vec::new();
+        for group in groups {
+            if !group.auto.enabled {
+                continue;
+            }
+            let interval = group.auto.test_minutes.clamp(5, 1440) as i64;
+            let last_run = group
+                .last_run_at
+                .as_ref()
+                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                .map(|value| value.with_timezone(&Utc));
+            let minutes_since_last = last_run.map(|last| (now - last).num_minutes());
+            let is_due = match minutes_since_last {
+                None => true,
+                Some(minutes) => minutes >= interval,
+            };
+            if !is_due {
+                continue;
+            }
+            // The subscriptions are refreshed on their own cadence.
+            let refresh = group.auto.update_hours > 0
+                && minutes_since_last
+                    .map(|minutes| minutes >= group.auto.update_hours as i64 * 60)
+                    .unwrap_or(true);
+            due.push((group.id, refresh));
+        }
+        due
     }
 
     pub fn get_service_status(&self) -> ServiceStatus {

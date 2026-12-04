@@ -5,6 +5,11 @@ import type {
   ConnectionSnapshot,
   CoreInfo,
   CoreType,
+  GroupAutoPolicy,
+  GroupCandidate,
+  GroupKind,
+  GroupMember,
+  GroupView,
   LatencyTestResult,
   LogEntry,
   Profile,
@@ -287,6 +292,40 @@ export const api = {
   getServiceStatus: () => callCommand<ServiceStatus>("get_service_status"),
   setStartOnBoot: (enabled: boolean) =>
     callCommand<ServiceStatus>("set_start_on_boot", { enabled }),
+  getGroups: () => callCommand<GroupView[]>("get_groups"),
+  createGroup: (name: string, kind: GroupKind) =>
+    callCommand<GroupView>("create_group", { name, kind }),
+  updateGroup: (
+    groupId: string,
+    patch: { name?: string; kind?: GroupKind; enabled?: boolean }
+  ) =>
+    callCommand<GroupView>("update_group", {
+      groupId,
+      ...patch,
+    }),
+  deleteGroup: (groupId: string) =>
+    callCommand<void>("delete_group", { groupId }),
+  addGroupMembers: (groupId: string, members: GroupMember[]) =>
+    callCommand<GroupView>("add_group_members", { groupId, members }),
+  addProfileToGroup: (groupId: string, profileId: string) =>
+    callCommand<GroupView>("add_profile_to_group", { groupId, profileId }),
+  removeGroupMember: (groupId: string, fingerprint: string) =>
+    callCommand<GroupView>("remove_group_member", { groupId, fingerprint }),
+  moveGroupMember: (groupId: string, fingerprint: string, delta: number) =>
+    callCommand<GroupView>("move_group_member", { groupId, fingerprint, delta }),
+  selectGroupMember: (groupId: string, fingerprint: string) =>
+    callCommand<GroupView>("select_group_member", { groupId, fingerprint }),
+  setActiveGroup: (groupId: string | null) =>
+    callCommand<void>("set_active_group", { groupId }),
+  saveGroupPolicy: (groupId: string, policy: GroupAutoPolicy) =>
+    callCommand<GroupView>("save_group_policy", { groupId, policy }),
+  listGroupCandidates: (query?: string, profileId?: string) =>
+    callCommand<GroupCandidate[]>("list_group_candidates", {
+      ...(query ? { query } : {}),
+      ...(profileId ? { profileId } : {}),
+    }),
+  runGroupPolicy: (groupId: string, refresh = true) =>
+    callCommand<string>("run_group_policy", { groupId, refresh }),
 };
 
 // Shared SSE client for /api/events

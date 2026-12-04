@@ -24,6 +24,7 @@ export function HomePage() {
     profiles,
     activeProfile,
     activeNode,
+    activeGroup,
     connection,
     resolvedAutoNodeName,
     settings,
@@ -108,6 +109,23 @@ export function HomePage() {
   };
 
   const latency = latencyTone(activeNode?.latencyMs);
+  const groupMember = activeGroup?.members.find((m) => m.active) ?? null;
+  const activeServerLabel = activeGroup
+    ? groupMember
+      ? `${activeGroup.group.name} · ${groupMember.name}`
+      : `${activeGroup.group.name} · Auto`
+    : settings.autoSelect
+      ? resolvedAutoNodeName
+        ? `Auto · ${resolvedAutoNodeName}`
+        : "Auto (Best)"
+      : activeNode?.name;
+  const activeServerTag = activeGroup
+    ? activeGroup.group.kind === "select"
+      ? "group"
+      : "auto"
+    : settings.autoSelect
+      ? settings.preferredCountry ?? "ALL"
+      : activeNode?.protocol;
 
   return (
     <div className="h-full flex flex-col overflow-y-auto bg-[var(--bg-app)]">
@@ -265,7 +283,7 @@ export function HomePage() {
             </div>
           )}
 
-          {(settings.autoSelect || activeNode) && (
+          {(activeGroup || settings.autoSelect || activeNode) && (
             <div className="surface-card rounded-xl flex items-center divide-x divide-[var(--border-hairline)] overflow-hidden">
               <button
                 type="button"
@@ -273,16 +291,10 @@ export function HomePage() {
                 className="h-11 flex items-center gap-2.5 px-4 text-sm leading-none text-[var(--text-primary)] interactive-hover cursor-pointer"
               >
                 <span className="font-medium max-w-[160px] sm:max-w-[220px] truncate leading-none">
-                  {settings.autoSelect
-                    ? resolvedAutoNodeName
-                      ? `Auto · ${resolvedAutoNodeName}`
-                      : "Auto (Best)"
-                    : activeNode?.name}
+                  {activeServerLabel}
                 </span>
                 <span className="text-[11px] leading-none text-[var(--text-muted)] uppercase">
-                  {settings.autoSelect
-                    ? settings.preferredCountry ?? "ALL"
-                    : activeNode?.protocol}
+                  {activeServerTag}
                 </span>
                 <ChevronRight
                   className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0"
