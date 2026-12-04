@@ -77,6 +77,11 @@ with the same profile.
   healthy on its own: it updates the subscriptions it follows, tests their
   servers and leaves only the healthy ones that answer fast enough. The
   tunnel can run through a group, and a group has its own speed test.
+- **Groups that never interrupt** — the servers of a subscription keep their
+  identity when it is refreshed, the tests measure the servers without
+  touching the running core, and the group is pointed at the best server
+  while the tunnel stays up. The speed test of a group runs on a core of its
+  own, so the traffic never notices it.
 - **Routing** — region presets (bypass LAN, Iran, China, Russia, Global) plus
   custom rules matching on domain, domain suffix, domain keyword, IP CIDR or
   port, with proxy / direct / block actions.
