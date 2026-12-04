@@ -178,7 +178,9 @@ async fn serve(args: &[String]) -> Result<(), String> {
         res = serve_http(rt, bind, port, web_dir) => res,
         _ = shutdown_signal => {
             eprintln!("luminad: shutting down...");
-            let _ = rt_shutdown.disconnect().await;
+            // The state is kept: the setups that were up come back up with
+            // the service, with the same groups and the same servers.
+            let _ = rt_shutdown.shutdown().await;
             Ok(())
         }
     }

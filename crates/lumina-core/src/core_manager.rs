@@ -803,7 +803,10 @@ pub async fn stop_core(
         let _ = child.wait().await;
     }
 
-    if clear_proxy {
+    // The proxy of the machine is only given back when the core was really
+    // carrying traffic: a setup that never came up has nothing to take
+    // away, and the settings of the machine stay untouched.
+    if clear_proxy && child_opt.is_some() {
         let _ = clear_system_proxy();
     }
 

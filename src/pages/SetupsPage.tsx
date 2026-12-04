@@ -13,6 +13,7 @@ import {
 import { PageBody, PageHeader } from "../components/PageHeader"
 import { SelectField } from "../components/SelectField"
 import { StatusChip } from "../components/Status"
+import { loadUiState, saveUiState } from "../lib/uiState"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -59,7 +60,9 @@ export function SetupsPage() {
   const [newMixedPort, setNewMixedPort] = useState("");
   const [newHttpPort, setNewHttpPort] = useState("");
   const [busy, setBusy] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(() =>
+    loadUiState("setups.editing")
+  );
   const [pendingDelete, setPendingDelete] = useState<SetupView | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
 
@@ -67,6 +70,11 @@ export function SetupsPage() {
     () => setups.filter((s) => s.id !== defaultSetup?.id),
     [setups, defaultSetup],
   );
+
+  // The setup that is open is remembered: the app comes back to it.
+  useEffect(() => {
+    saveUiState("setups.editing", editingId);
+  }, [editingId]);
 
   useEffect(() => {
     if (editingId && !setups.some((s) => s.id === editingId)) {

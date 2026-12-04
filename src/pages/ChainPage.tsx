@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input"
 import { SelectField } from "@/components/SelectField"
 import { Switch } from "@/components/ui/switch"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { loadUiState, saveUiState } from "../lib/uiState";
 import { useLumina } from "../store/useLuminaStore";
 import type { ChainMode, ChainStatus } from "../types/lumina";
 
@@ -39,7 +40,9 @@ export function ChainPage() {
     showToast,
   } = useLumina();
 
-  const [setupId, setSetupId] = useState<string | null>(null);
+  const [setupId, setSetupId] = useState<string | null>(() =>
+    loadUiState("chain.setup")
+  );
   const [registering, setRegistering] = useState(false);
 
   // The chain belongs to a setup. The default one comes first.
@@ -47,6 +50,11 @@ export function ChainPage() {
     if (setupId && setups.some((s) => s.id === setupId)) return;
     setSetupId(defaultSetup?.id ?? setups[0]?.id ?? null);
   }, [setups, defaultSetup, setupId]);
+
+  // The setup this page is about is remembered.
+  useEffect(() => {
+    saveUiState("chain.setup", setupId);
+  }, [setupId]);
 
   const setup = setups.find((s) => s.id === setupId) ?? null;
   const chain = setup?.chain ?? null;

@@ -9,6 +9,7 @@ import { Input } from "../components/ui/input"
 import { SelectField } from "@/components/SelectField"
 import { Switch } from "@/components/ui/switch"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { loadUiState, saveUiState } from "../lib/uiState";
 import { useLumina } from "../store/useLuminaStore";
 import type {
   RegionPreset,
@@ -43,7 +44,9 @@ export function RoutingPage() {
   const { setups, defaultSetup, saveRouteRules, updateSetup, showToast } =
     useLumina();
 
-  const [setupId, setSetupId] = useState<string | null>(null);
+  const [setupId, setSetupId] = useState<string | null>(() =>
+    loadUiState("routing.setup")
+  );
   const [matchType, setMatchType] = useState<RuleMatchType>("domainSuffix");
   const [value, setValue] = useState("");
   const [action, setAction] = useState<RuleAction>("direct");
@@ -54,6 +57,11 @@ export function RoutingPage() {
     if (setupId && setups.some((s) => s.id === setupId)) return;
     setSetupId(defaultSetup?.id ?? setups[0]?.id ?? null);
   }, [setups, defaultSetup, setupId]);
+
+  // The setup this page is about is remembered.
+  useEffect(() => {
+    saveUiState("routing.setup", setupId);
+  }, [setupId]);
 
   const setup = setups.find((s) => s.id === setupId) ?? null;
   const rules = setup?.rules ?? [];

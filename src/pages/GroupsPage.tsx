@@ -48,6 +48,7 @@ import {
 import { SelectField } from "@/components/SelectField"
 import { Switch } from "@/components/ui/switch";
 import { displayName, formatBytes, latencyTone } from "../lib/format";
+import { loadUiState, saveUiState } from "../lib/uiState";
 import { useLumina } from "../store/useLuminaStore";
 import type {
   GroupAutoPolicy,
@@ -107,7 +108,9 @@ export function GroupsPage() {
     showToast,
   } = useLumina();
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() =>
+    loadUiState("groups.open")
+  );
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
   const [newKind, setNewKind] = useState<GroupKind>("urlTest");
@@ -119,6 +122,12 @@ export function GroupsPage() {
     () => groups.find((g) => g.group.id === selectedId) ?? null,
     [groups, selectedId],
   );
+
+  // The open group is remembered: the app comes back to the group you were
+  // looking at, not to the list.
+  useEffect(() => {
+    saveUiState("groups.open", selectedId);
+  }, [selectedId]);
 
   useEffect(() => {
     if (selectedId && !groups.some((g) => g.group.id === selectedId)) {

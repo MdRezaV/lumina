@@ -177,6 +177,15 @@ If the remembered server is down, the other servers of the profile are tried
 until one answers, and that one is remembered for the next start. A connection
 that was closed on purpose stays closed.
 
+Stopping the service keeps the state: the setups that were up come back up
+with it, the group the tunnel ran through is still bound to its setup, and the
+group still points at the same server. The state is written as it changes, so
+a crash loses nothing either.
+
+The interface keeps its own state in the browser storage: the page you were
+on, the group that was open, the setup that was being edited and the setup a
+page is about are all still there the next time the app starts.
+
 The service and the app start on boot independently: **Settings → Service &
 boot** has a toggle for each. "Start service on boot" controls the systemd
 unit, "Start app on boot" controls the desktop session entry that brings the

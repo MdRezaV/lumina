@@ -2181,7 +2181,8 @@ impl LuminaRuntime {
         Ok(())
     }
 
-    /// Takes every setup down.
+    /// Takes every setup down. This is what the user asked for, so the setups
+    /// are forgotten: they stay down the next time the service starts.
     pub async fn disconnect(&self) -> Result<(), String> {
         let setups = self.setup_list().await;
         let mut last_error = None;
@@ -2207,6 +2208,49 @@ impl LuminaRuntime {
         let res = stop_core(&core, &self.events, is_default).await;
         self.set_setup_connected(setup_id, false).await;
         res
+    }
+
+    /// Writes everything the interface can change to disk. The state is
+    /// written as it changes, so a crash loses nothing; this is the last word
+    /// before the app goes away.
+    pub async fn persist_all(&self) -> Result<(), String> {
+        let profiles = self.profiles.lock().await.clone();
+        self.storage.save_profiles(&profiles)?;
+        let settings = self.settings.lock().await.clone();
+        self.storage.save_settings(&settings)?;
+        let groups = self.groups.lock().await.clone();
+        self.storage.save_groups(&groups)?;
+        let setups = self.setups.lock().await.clone();
+        self.storage.save_setups(&setups)?;
+        self.persist_state().await
+    }
+
+    /// Takes every core down and keeps the state. The setups that were up
+    /// come back up the next time the service starts, with the same groups
+    /// and the same servers: only a connection that was closed on purpose
+    /// stays closed.
+    pub async fn shutdown(&self) -> Result<(), String> {
+        let mut last_error = None;
+        for setup in self.setup_list().await {
+            let core = self.core_for(&setup.id).await;
+            let is_default = self
+                .default_setup()
+                .await
+                .map(|s| s.id == setup.id)
+                .unwrap_or(false);
+            if let Err(err) = stop_core(&core, &self.events, is_default).await {
+                last_error = Some(err);
+            }
+        }
+        // The state is written after the cores are down, and the setups that
+        // were up are still remembered: the service brings them back.
+        if let Err(err) = self.persist_all().await {
+            last_error = Some(err);
+        }
+        match last_error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     pub async fn save_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {
@@ -3637,5 +3681,93 @@ mod tests {
 
         assert_eq!(other.proxy_mode, ProxyMode::ProxyOnly);
         assert_eq!(main.proxy_mode, ProxyMode::Tun);
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("lumina-runtime-test-{name}-{nanos}"))
+    }
+
+    /// A runtime with one subscription and one group that follows it.
+    async fn runtime_with_group(dir: PathBuf) -> (LuminaRuntime, String) {
+        let rt = LuminaRuntime::init(dir).unwrap();
+        {
+            let mut profiles = rt.profiles.lock().await;
+            profiles.push(profile(vec![node("n1", "Berlin 1")]));
+        }
+        let group = rt
+            .create_group("AUTO".into(), GroupKind::UrlTest, vec!["p1".into()])
+            .await
+            .unwrap();
+        (rt, group.group.id)
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_closed_on_purpose_stays_closed() {
+        let dir = temp_dir("disconnect");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        let setup = rt.setup_list().await.first().cloned().unwrap();
+
+        rt.set_setup_connected(&setup.id, true).await;
+        rt.disconnect().await.unwrap();
+
+        assert!(rt.connected_setups.lock().await.is_empty());
+        assert!(rt.storage.load_state().connected_setups.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_state_survives_the_shutdown_of_the_app() {
+        let dir = temp_dir("shutdown");
+        let (rt, group_id) = runtime_with_group(dir.clone()).await;
+        let setup = rt.setup_list().await.first().cloned().unwrap();
+
+        // The tunnel runs through the group.
+        rt.set_active_group(Some(group_id.clone())).await.unwrap();
+        rt.set_setup_connected(&setup.id, true).await;
+
+        // The app goes away.
+        rt.shutdown().await.unwrap();
+
+        // The groups and the setups are on disk.
+        let groups = rt.storage.load_groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "AUTO");
+        let setups = rt.storage.load_setups();
+        assert_eq!(setups[0].group_id.as_deref(), Some(group_id.as_str()));
+
+        // The setup that was up is remembered, so it comes back up.
+        let state = rt.storage.load_state();
+        assert_eq!(state.connected_setups, vec![setup.id.clone()]);
+        assert!(state.was_connected);
+        assert_eq!(state.active_group_id.as_deref(), Some(group_id.as_str()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_setups_that_were_up_come_back_after_a_restart() {
+        let dir = temp_dir("restart");
+        let (rt, group_id) = runtime_with_group(dir.clone()).await;
+        let setup = rt.setup_list().await.first().cloned().unwrap();
+
+        rt.set_active_group(Some(group_id.clone())).await.unwrap();
+        rt.set_setup_connected(&setup.id, true).await;
+        rt.shutdown().await.unwrap();
+        drop(rt);
+
+        // The service starts again.
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        let connected = rt.connected_setups.lock().await.clone();
+        assert!(connected.contains(&setup.id));
+        // The group the tunnel ran through is still bound to the setup.
+        let setups = rt.setup_list().await;
+        assert_eq!(setups[0].group_id.as_deref(), Some(group_id.as_str()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
