@@ -33,7 +33,7 @@ import {
   CONNECTION_COPY,
 } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
-import type { ChainStatus, ProxyMode } from "../types/lumina";
+import type { ChainStatus, Profile, ProxyMode } from "../types/lumina";
 
 const PROXY_MODES: { id: ProxyMode; label: string; hint: string }[] = [
   { id: "systemProxy", label: "System proxy", hint: "Route the system browser and apps" },
@@ -41,9 +41,23 @@ const PROXY_MODES: { id: ProxyMode; label: string; hint: string }[] = [
   { id: "tun", label: "TUN", hint: "Capture every interface, including UDP" },
 ];
 
+/** Radix reserves the empty string for a placeholder, so "no group" needs a key. */
+const NO_GROUP = "__no_group__";
+
+const GROUP_KIND_LABELS: Record<string, string> = {
+  urlTest: "Auto best",
+  select: "Picked by hand",
+  fallback: "Fallback",
+};
+
+function groupKindLabel(kind: string): string {
+  return GROUP_KIND_LABELS[kind] ?? "Group";
+}
+
 export function HomePage() {
   const {
     profiles,
+    groups,
     activeProfile,
     activeNode,
     activeGroup,
@@ -54,6 +68,7 @@ export function HomePage() {
     coreInfo,
     toggleConnect,
     setActiveProfile,
+    setActiveGroup,
     testNodeLatency,
     updateProfileSubscription,
     saveSettings,
@@ -87,6 +102,21 @@ export function HomePage() {
     setUpdatingSub(true);
     try {
       await updateProfileSubscription(activeProfile.id);
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      setUpdatingSub(false);
+    }
+  };
+
+  const handleRefreshSources = async () => {
+    const sources = groupProfiles.filter((p) => p.url);
+    if (sources.length === 0 || updatingSub) return;
+    setUpdatingSub(true);
+    try {
+      for (const profile of sources) {
+        await updateProfileSubscription(profile.id);
+      }
     } catch (err) {
       showToast(String(err), "error");
     } finally {
@@ -132,6 +162,11 @@ export function HomePage() {
 
   const latency = latencyTone(activeNode?.latencyMs);
   const groupMember = activeGroup?.servers.find((s) => s.active) ?? null;
+  const groupProfiles = activeGroup
+    ? activeGroup.group.profileIds
+        .map((id) => profiles.find((p) => p.id === id))
+        .filter((p): p is Profile => Boolean(p))
+    : [];
   const activeServerLabel = activeGroup
     ? groupMember
       ? `${activeGroup.group.name} · ${groupMember.name}`
@@ -395,13 +430,122 @@ export function HomePage() {
           <aside className="flex flex-col gap-4">
             <Card className="gap-0 shadow-none">
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm">Active profile</CardTitle>
+                <CardTitle className="text-sm">
+                  {activeGroup ? "Active group" : "Active profile"}
+                </CardTitle>
                 <CardDescription className="text-[13px]">
-                  The subscription the tunnel draws its servers from.
+                  {activeGroup
+                    ? "The group the tunnel draws its servers from."
+                    : "The subscription the tunnel draws its servers from."}
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-4">
-                {activeProfile ? (
+                {activeGroup ? (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      {groups.length > 0 ? (
+                        <SelectField
+                          value={activeGroup.group.id}
+                          onValueChange={(id) =>
+                            setActiveGroup(id === NO_GROUP ? null : id)
+                          }
+                          options={[
+                            ...groups.map((view) => ({
+                              value: view.group.id,
+                              label: view.group.name,
+                            })),
+                            ...(groups.length > 1
+                              ? [{ value: NO_GROUP, label: "No group (use the profile)" }]
+                              : []),
+                          ]}
+                          className="h-8 min-w-0 flex-1"
+                          ariaLabel="Active group"
+                        />
+                      ) : (
+                        <div className="min-w-0 flex-1 truncate text-sm font-medium">
+                          {activeGroup.group.name}
+                        </div>
+                      )}
+
+                      {groupProfiles.some((p) => p.url) && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label="Update subscriptions"
+                          title="Update the subscriptions of this group"
+                          onClick={handleRefreshSources}
+                          disabled={updatingSub}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          <RefreshCw
+                            className={updatingSub ? "animate-spin" : undefined}
+                            aria-hidden="true"
+                          />
+                        </Button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] tabular-nums text-muted-foreground">
+                      <span>{groupKindLabel(activeGroup.group.kind)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {activeGroup.servers.filter((s) => s.inGroup).length} of{" "}
+                        {activeGroup.servers.length} servers in use
+                      </span>
+                    </div>
+
+                    {groupMember && (
+                      <div className="flex items-center justify-between gap-3 rounded-lg border border-hairline bg-field px-3 py-2">
+                        <span className="truncate text-[13px]">
+                          {groupMember.name}
+                        </span>
+                        <span
+                          className={`shrink-0 font-mono text-[11px] tabular-nums ${latencyTone(groupMember.latencyMs).colorClass}`}
+                        >
+                          {latencyTone(groupMember.latencyMs).label}
+                        </span>
+                      </div>
+                    )}
+
+                    {activeGroup.needsReconnect && (
+                      <p className="text-[12px] leading-relaxed text-warning">
+                        The server this group points at is not in the running
+                        configuration yet. Reconnect to use it.
+                      </p>
+                    )}
+
+                    {groupProfiles.length > 0 && (
+                      <div className="flex flex-col gap-3">
+                        {groupProfiles.map((profile) => {
+                          const info = profile.subscriptionInfo;
+                          const used = (info?.upload ?? 0) + (info?.download ?? 0);
+                          const total = info?.total ?? 0;
+                          if (total <= 0) return null;
+                          return (
+                            <div key={profile.id} className="flex flex-col gap-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="truncate text-muted-foreground">
+                                  {profile.name}
+                                </span>
+                                {formatRemainingDays(profile.subscriptionInfo?.expire) && (
+                                  <span className="shrink-0 tabular-nums text-muted-foreground">
+                                    {formatRemainingDays(profile.subscriptionInfo?.expire)}
+                                  </span>
+                                )}
+                              </div>
+                              <UsageMeter
+                                used={used}
+                                total={total}
+                                formatBytes={formatBytes}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                ) : activeProfile ? (
                   <>
                     <div className="flex items-start justify-between gap-2">
                       {profiles.length > 1 ? (
@@ -413,6 +557,7 @@ export function HomePage() {
                             label: profile.name,
                           }))}
                           className="h-8 min-w-0 flex-1"
+                          ariaLabel="Active profile"
                         />
                       ) : (
                         <div className="min-w-0 flex-1 truncate text-sm font-medium">

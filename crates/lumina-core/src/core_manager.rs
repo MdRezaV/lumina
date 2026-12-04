@@ -671,13 +671,35 @@ pub async fn start_core(
                             if let Ok(parsed) =
                                 serde_json::from_slice::<XrayStatsResponse>(&out.stdout)
                             {
+                                // The traffic of the user is measured where it
+                                // arrives, on the inbounds the applications
+                                // connect to. Reading the outbounds instead
+                                // misses a group, where every server carries a
+                                // share of it under its own tag, and counts a
+                                // chain hop twice. The api inbound is Xray's own
+                                // listener and never carries user traffic.
                                 let mut up = 0u64;
                                 let mut down = 0u64;
                                 for item in parsed.stat {
-                                    if item.name == "outbound>>>proxy>>>traffic>>>uplink" {
-                                        up = parse_xray_stat_value(&item.value);
-                                    } else if item.name == "outbound>>>proxy>>>traffic>>>downlink" {
-                                        down = parse_xray_stat_value(&item.value);
+                                    let Some(rest) =
+                                        item.name.strip_prefix("inbound>>>")
+                                    else {
+                                        continue;
+                                    };
+                                    let Some((tag, direction)) =
+                                        rest.split_once(">>>traffic>>>")
+                                    else {
+                                        continue;
+                                    };
+                                    if tag == "api" {
+                                        continue;
+                                    }
+                                    match direction {
+                                        "uplink" => up += parse_xray_stat_value(&item.value),
+                                        "downlink" => {
+                                            down += parse_xray_stat_value(&item.value)
+                                        }
+                                        _ => {}
                                     }
                                 }
                                 (up, down)

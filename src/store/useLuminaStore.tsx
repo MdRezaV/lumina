@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
@@ -123,6 +124,9 @@ const VALID_TABS: NavTab[] = [
   "logs",
   "settings",
 ];
+
+/** How many one-second samples the displayed speed averages over. */
+const SPEED_SAMPLES = 4;
 
 const UI_PREFS_KEY = "lumina.uiPrefs";
 type UiPrefs = Pick<
@@ -559,6 +563,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const isAuthorized =
     serviceReachable && (!authStatus?.authRequired || authStatus?.authenticated);
 
+  // The service reports the traffic of one second. A single second of a
+  // shared connection jumps around too much to read, so the speed that is
+  // shown is the mean of the last few samples.
+  const speedWindow = useRef<{ up: number; down: number }[]>([]);
+
   useEffect(() => {
     if (!isAuthorized) return;
     const unlisteners: Promise<() => void>[] = [
@@ -566,7 +575,20 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         setConnection(snap);
       }),
       onStatsEvent((s) => {
-        setStats(s);
+        speedWindow.current = [
+          ...speedWindow.current,
+          { up: s.upSpeed, down: s.downSpeed },
+        ].slice(-SPEED_SAMPLES);
+        const count = speedWindow.current.length;
+        const upSpeed = Math.round(
+          speedWindow.current.reduce((sum, sample) => sum + sample.up, 0) /
+            count,
+        );
+        const downSpeed = Math.round(
+          speedWindow.current.reduce((sum, sample) => sum + sample.down, 0) /
+            count,
+        );
+        setStats({ ...s, upSpeed, downSpeed });
       }),
       onLogEvent((entry) =>
         setLogs((prev) => [...prev.slice(-599), entry])
