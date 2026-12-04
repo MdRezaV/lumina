@@ -1,9 +1,58 @@
 use lumina_core::models::{AppAutostartStatus, ServiceStatus};
 use lumina_core::service;
 use lumina_core::storage::Storage;
+use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, WindowEvent};
+use tauri::{AppHandle, Manager, WindowEvent};
+
+/// The tray icon of the running app.
+const TRAY_ID: &str = "lumina-tray";
+
+/// The mark of Lumina, in full colour: the tunnel is up.
+#[cfg(not(target_os = "macos"))]
+static TRAY_ACTIVE: tauri::image::Image<'static> =
+    tauri::include_image!("icons/tray-active-32.png");
+/// The same mark, turned grey: nothing is running.
+#[cfg(not(target_os = "macos"))]
+static TRAY_INACTIVE: tauri::image::Image<'static> =
+    tauri::include_image!("icons/tray-inactive-32.png");
+/// The menu bar of a Mac is drawn twice as big, so the mark is kept larger
+/// there.
+#[cfg(target_os = "macos")]
+static TRAY_ACTIVE: tauri::image::Image<'static> =
+    tauri::include_image!("icons/tray-active-64.png");
+#[cfg(target_os = "macos")]
+static TRAY_INACTIVE: tauri::image::Image<'static> =
+    tauri::include_image!("icons/tray-inactive-64.png");
+
+/// The menu of the tray, kept so the state of the tunnel can be written
+/// into it.
+#[derive(Default)]
+struct TrayMenu {
+    state_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+}
+
+/// Puts the tray icon in the state of the tunnel: the mark in colour while
+/// the proxy is up, the grey one while it is down.
+#[tauri::command]
+fn set_tray_state(app: AppHandle, status: String, reachable: bool) {
+    let connected = status == "connected" && reachable;
+    let (icon, tooltip) = if connected {
+        (TRAY_ACTIVE.clone(), "Lumina — connected")
+    } else {
+        (TRAY_INACTIVE.clone(), "Lumina — disconnected")
+    };
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_icon(Some(icon));
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+    let menu = app.state::<TrayMenu>();
+    if let Some(item) = menu.state_item.lock().ok().and_then(|item| item.clone())
+    {
+        let _ = item.set_text(if connected { "Connected" } else { "Disconnected" });
+    }
+}
 
 fn should_minimize_to_tray() -> bool {
     Storage::new(service::default_data_dir())
@@ -89,10 +138,17 @@ pub fn run() {
             }
 
             let show_item = MenuItem::with_id(app, "show", "Show Lumina", true, None::<&str>)?;
+            // The line that says whether the tunnel is up. It is kept so it
+            // can be written to when the state changes.
+            let state_item =
+                MenuItem::with_id(app, "state", "Disconnected", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Lumina UI", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&state_item, &show_item, &quit_item])?;
+            app.manage(TrayMenu {
+                state_item: Mutex::new(Some(state_item)),
+            });
 
-            let mut tray_builder = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
                 .menu(&menu)
                 .tooltip("Lumina")
                 .on_menu_event(|app_handle, event| match event.id.as_ref() {
@@ -129,6 +185,11 @@ pub fn run() {
             }
             let _ = tray_builder.build(app)?;
 
+            // Until the interface says otherwise, the tunnel counts as down.
+            if let Some(tray) = app.tray_by_id(TRAY_ID) {
+                let _ = tray.set_icon(Some(TRAY_INACTIVE.clone()));
+            }
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -147,6 +208,7 @@ pub fn run() {
             set_local_boot_enabled,
             get_app_autostart_status,
             set_app_autostart_enabled,
+            set_tray_state,
         ])
         .run(tauri::generate_context!())
         .expect("error while building Lumina UI");

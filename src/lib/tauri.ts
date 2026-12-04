@@ -240,6 +240,19 @@ export const localService = {
   },
 };
 
+export const tray = {
+  isAvailable: isTauriRuntime,
+  /** Puts the tray icon in the state of the tunnel. */
+  setStatus: async (
+    status: string,
+    reachable: boolean,
+  ): Promise<void> => {
+    if (!isTauriRuntime()) return;
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("set_tray_state", { status, reachable });
+  },
+};
+
 export const api = {
   getBootstrapState: () => callCommand<BootstrapState>("get_bootstrap_state"),
   addProfileFromContent: (name: string, content: string) =>

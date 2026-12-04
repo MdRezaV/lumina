@@ -18,6 +18,7 @@ import {
   onStatusEvent,
   onUnauthorized,
   setServerUrl as persistServerUrl,
+  tray,
 } from "../lib/tauri";
 import type {
   AppAutostartStatus,
@@ -588,6 +589,16 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
 
   const isAuthorized =
     serviceReachable && (!authStatus?.authRequired || authStatus?.authenticated);
+
+  // The tray icon says whether Lumina is proxying: the mark in colour while
+  // a setup is up, the grey one while nothing is. A service that cannot be
+  // reached has no tunnel either.
+  const tunnelStatus = connection.status;
+  const someSetupUp = setups.some((s) => s.status === "connected");
+  useEffect(() => {
+    const up = serviceReachable && (tunnelStatus === "connected" || someSetupUp);
+    void tray.setStatus(up ? "connected" : "disconnected", serviceReachable);
+  }, [tunnelStatus, someSetupUp, serviceReachable]);
 
   // The service reports the traffic of one second. A single second of a
   // shared connection jumps around too much to read, so the speed that is
