@@ -4,8 +4,8 @@ use sha2::{Digest, Sha256};
 
 use crate::config_gen::node_tag;
 use crate::models::{
-    GroupCandidate, GroupKind, GroupPlan, GroupServerView, GroupView, Profile, ProxyGroup,
-    ProxyNode, ServerRef,
+    GroupCandidate, GroupKind, GroupPick, GroupPlan, GroupServerView, GroupView, Profile,
+    ProxyGroup, ProxyNode, ServerRef,
 };
 
 /// Stable identity of a server. Subscription refreshes hand out new node ids
@@ -114,6 +114,58 @@ pub fn group_servers(group: &ProxyGroup, profiles: &[Profile]) -> GroupServers {
     GroupServers { all, kept }
 }
 
+/// The servers of a group, best first: the rule of the group decides whether
+/// that is the fastest answer or the fastest download.
+pub fn rank_servers(
+    group: &ProxyGroup,
+    servers: &[(ServerRef, ProxyNode)],
+) -> Vec<(ServerRef, ProxyNode)> {
+    let mut ranked = servers.to_vec();
+    match group.auto.pick {
+        GroupPick::Latency => ranked.sort_by(|(_, a), (_, b)| {
+            a.latency_ms
+                .unwrap_or(u32::MAX)
+                .cmp(&b.latency_ms.unwrap_or(u32::MAX))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }),
+        GroupPick::Speed => ranked.sort_by(|(_, a), (_, b)| {
+            b.speed_mbps
+                .unwrap_or(0.0)
+                .partial_cmp(&a.speed_mbps.unwrap_or(0.0))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    a.latency_ms
+                        .unwrap_or(u32::MAX)
+                        .cmp(&b.latency_ms.unwrap_or(u32::MAX))
+                })
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }),
+    }
+    ranked
+}
+
+/// The server a group points at.
+pub fn group_chosen_node(
+    group: &ProxyGroup,
+    servers: &[(ServerRef, ProxyNode)],
+) -> Option<ProxyNode> {
+    let candidates = group_kept_servers(group, servers);
+    let ranked = rank_servers(group, &candidates);
+    let current = group
+        .active_fingerprint
+        .as_ref()
+        .and_then(|fp| candidates.iter().find(|(r, _)| &r.fingerprint == fp))
+        .map(|(_, node)| node.clone());
+    match group.kind {
+        // The user decides.
+        GroupKind::Select => current.or_else(|| ranked.first().map(|(_, n)| n.clone())),
+        // The best server wins, every time.
+        GroupKind::UrlTest => ranked.first().map(|(_, n)| n.clone()),
+        // The current server stays as long as it works, then the next one.
+        GroupKind::Fallback => current.or_else(|| ranked.first().map(|(_, n)| n.clone())),
+    }
+}
+
 /// The groups with their servers, ready to be turned into core outbounds.
 pub fn build_group_plans(groups: &[ProxyGroup], profiles: &[Profile]) -> Vec<GroupPlan> {
     let mut plans = Vec::new();
@@ -122,51 +174,44 @@ pub fn build_group_plans(groups: &[ProxyGroup], profiles: &[Profile]) -> Vec<Gro
             continue;
         }
         let servers = group_servers(group, profiles);
-        let members: Vec<ProxyNode> = servers.kept.into_iter().map(|(_, node)| node).collect();
+        // Every server of the subscriptions stays in the group: a test run
+        // only decides which one carries the traffic, so the running
+        // configuration never has to change.
+        let default_tag = group_chosen_node(group, &servers.all);
+        let members: Vec<ProxyNode> = servers.all.into_iter().map(|(_, node)| node).collect();
         if members.is_empty() {
             continue;
         }
-        let default_tag = match group.kind {
-            GroupKind::Select => group
-                .active_fingerprint
-                .as_ref()
-                .and_then(|fp| members.iter().find(|n| &node_fingerprint(n) == fp))
-                .map(node_tag)
-                .or_else(|| members.first().map(node_tag)),
-            GroupKind::UrlTest => None,
-            GroupKind::Fallback => members.first().map(node_tag),
-        };
+        let default_tag = default_tag
+            .map(|node| node_tag(&node))
+            .or_else(|| members.first().map(node_tag));
         plans.push(GroupPlan {
             id: group.id.clone(),
             name: group.name.clone(),
             kind: group.kind.clone(),
             members,
             default_tag,
+            managed: group.auto.enabled,
         });
     }
     plans
 }
 
-/// The server a group starts on: the picked one, the fastest one, or the first.
-pub fn group_primary_node(
-    members: &[ProxyNode],
-    group: &ProxyGroup,
-) -> Option<ProxyNode> {
-    match group.kind {
-        GroupKind::Select => group
-            .active_fingerprint
-            .as_ref()
-            .and_then(|fp| members.iter().find(|n| &node_fingerprint(n) == fp))
-            .or_else(|| members.first())
-            .cloned(),
-        GroupKind::UrlTest => members
-            .iter()
-            .filter(|n| n.latency_ms.is_some())
-            .min_by_key(|n| n.latency_ms.unwrap_or(u32::MAX))
-            .or_else(|| members.first())
-            .cloned(),
-        GroupKind::Fallback => members.first().cloned(),
-    }
+/// The server a group starts on: the one it points at.
+pub fn group_primary_node(members: &[ProxyNode], group: &ProxyGroup) -> Option<ProxyNode> {
+    let servers: Vec<(ServerRef, ProxyNode)> = members
+        .iter()
+        .map(|node| {
+            (
+                ServerRef {
+                    profile_id: String::new(),
+                    fingerprint: node_fingerprint(node),
+                },
+                node.clone(),
+            )
+        })
+        .collect();
+    group_chosen_node(group, &servers)
 }
 
 /// A server of a group, seen right after a test run.
@@ -283,6 +328,7 @@ pub fn build_group_views(
                 servers: group_servers,
                 running: running.contains(&group.id),
                 is_active: active_group_id == Some(group.id.as_str()),
+                needs_reconnect: false,
             }
         })
         .collect()
@@ -338,7 +384,7 @@ pub fn server_tag(node: &ProxyNode) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ProxyProtocol, TlsSettings, TransportSettings};
+    use crate::models::{GroupAutoPolicy, GroupPick, ProxyProtocol, TlsSettings, TransportSettings};
 
     fn node(id: &str, server: &str, port: u16) -> ProxyNode {
         ProxyNode {
@@ -485,5 +531,147 @@ mod tests {
         assert!(!plan.sane);
         assert!(plan.failed.is_empty());
         assert!(plan.keep.is_empty());
+    }
+
+    fn group_with(kind: GroupKind, pick: GroupPick) -> ProxyGroup {
+        ProxyGroup {
+            id: "g1".into(),
+            name: "Group".into(),
+            kind,
+            profile_ids: vec!["p1".into()],
+            auto: GroupAutoPolicy {
+                enabled: true,
+                pick,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn node_with(id: &str, latency: Option<u32>, speed: Option<f64>) -> ProxyNode {
+        let mut node = node(id, "1.2.3.4", 443);
+        node.latency_ms = latency;
+        node.speed_mbps = speed;
+        node
+    }
+
+    #[test]
+    fn a_group_keeps_every_server_of_its_subscriptions() {
+        let profiles = vec![profile(
+            "p1",
+            vec![node("n1", "1.2.3.4", 443), node("n2", "5.6.7.8", 443)],
+        )];
+        let group = group_with(GroupKind::UrlTest, GroupPick::Latency);
+        let plans = build_group_plans(&[group.clone()], &profiles);
+        assert_eq!(plans[0].members.len(), 2);
+    }
+
+    #[test]
+    fn the_fastest_answer_wins() {
+        let group = group_with(GroupKind::UrlTest, GroupPick::Latency);
+        let servers = vec![
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "a".into(),
+                },
+                node_with("n1", Some(300), None),
+            ),
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "b".into(),
+                },
+                node_with("n2", Some(120), None),
+            ),
+        ];
+        let chosen = group_chosen_node(&group, &servers).unwrap();
+        assert_eq!(chosen.id, "n2");
+    }
+
+    #[test]
+    fn the_fastest_download_wins() {
+        let group = group_with(GroupKind::UrlTest, GroupPick::Speed);
+        let servers = vec![
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "a".into(),
+                },
+                node_with("n1", Some(120), Some(5.0)),
+            ),
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "b".into(),
+                },
+                node_with("n2", Some(300), Some(50.0)),
+            ),
+        ];
+        let chosen = group_chosen_node(&group, &servers).unwrap();
+        assert_eq!(chosen.id, "n2");
+    }
+
+    #[test]
+    fn a_fallback_keeps_the_server_that_works() {
+        let mut group = group_with(GroupKind::Fallback, GroupPick::Speed);
+        group.active_fingerprint = Some("a".into());
+        let servers = vec![
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "a".into(),
+                },
+                node_with("n1", Some(120), Some(5.0)),
+            ),
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "b".into(),
+                },
+                node_with("n2", Some(60), Some(50.0)),
+            ),
+        ];
+        // The current server still works: it stays.
+        let chosen = group_chosen_node(&group, &servers).unwrap();
+        assert_eq!(chosen.id, "n1");
+
+        // It stops working: the next one takes over.
+        let broken = vec![
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "a".into(),
+                },
+                node_with("n1", None, None),
+            ),
+            servers[1].clone(),
+        ];
+        let chosen = group_chosen_node(&group, &broken).unwrap();
+        assert_eq!(chosen.id, "n2");
+    }
+
+    #[test]
+    fn an_auto_group_jumps_to_the_best_server() {
+        let mut group = group_with(GroupKind::UrlTest, GroupPick::Speed);
+        group.active_fingerprint = Some("a".into());
+        let servers = vec![
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "a".into(),
+                },
+                node_with("n1", Some(120), Some(5.0)),
+            ),
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "b".into(),
+                },
+                node_with("n2", Some(60), Some(50.0)),
+            ),
+        ];
+        let chosen = group_chosen_node(&group, &servers).unwrap();
+        assert_eq!(chosen.id, "n2");
     }
 }

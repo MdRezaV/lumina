@@ -301,12 +301,22 @@ export type NavTab =
 
 export type GroupKind = "select" | "urlTest" | "fallback";
 
+export type GroupPick = "latency" | "speed";
+
 export interface GroupAutoPolicy {
   enabled: boolean;
   updateHours: number;
   testMinutes: number;
   maxLatencyMs: number;
   maxMembers: number;
+  /** What decides the server that carries the traffic. */
+  pick: GroupPick;
+  /** Measure the speed of the servers on its own schedule. */
+  speedTestEnabled: boolean;
+  speedTestIntervalHours: number;
+  speedTestSizeMb: number;
+  speedTestLimit: number;
+  speedTestDirection: SpeedTestDirection;
 }
 
 export interface ProxyGroup {
@@ -320,6 +330,7 @@ export interface ProxyGroup {
   enabled: boolean;
   lastTestAt?: string | null;
   lastRunAt?: string | null;
+  lastSpeedTestAt?: string | null;
   lastSummary?: string | null;
 }
 
@@ -348,5 +359,7 @@ export interface GroupView {
   servers: GroupServer[];
   running: boolean;
   isActive: boolean;
+  /** The server the group points at is not in the running configuration. */
+  needsReconnect: boolean;
 }
 

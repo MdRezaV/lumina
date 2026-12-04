@@ -436,8 +436,13 @@ pub fn generate_singbox_config(
             continue;
         }
         let tag = group_tag(&plan.id);
+        // A group that Lumina manages is a selector: the server it points at
+        // is changed while the tunnel runs. A group without automatic
+        // management keeps sing-box's own url test, which probes the servers
+        // on its own.
+        let managed = plan.kind != GroupKind::UrlTest || plan.managed;
         match plan.kind {
-            GroupKind::UrlTest => {
+            GroupKind::UrlTest if !managed => {
                 group_outbounds.push(json!({
                     "type": "urltest",
                     "tag": tag,
@@ -447,7 +452,7 @@ pub fn generate_singbox_config(
                     "tolerance": settings.url_test_tolerance_ms
                 }));
             }
-            GroupKind::Select | GroupKind::Fallback => {
+            _ => {
                 let default = plan
                     .default_tag
                     .clone()
@@ -884,6 +889,7 @@ mod tests {
             kind: GroupKind::Select,
             members: vec![profile.nodes[1].clone()],
             default_tag: Some("node-n2".into()),
+            managed: true,
         };
         let cfg = generate_singbox_config(&profile, &[], &settings, &[], &[plan], Some("g1"));
         let outbounds = cfg["outbounds"].as_array().unwrap();
@@ -909,6 +915,7 @@ mod tests {
             kind: GroupKind::UrlTest,
             members: profile.nodes.clone(),
             default_tag: None,
+            managed: false,
         };
         let cfg = generate_singbox_config(&profile, &[], &settings, &[], &[plan], None);
         let outbounds = cfg["outbounds"].as_array().unwrap();

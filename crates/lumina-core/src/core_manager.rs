@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -61,6 +61,8 @@ pub struct CoreState {
     pub logs: VecDeque<LogEntry>,
     pub stats_task: Option<tokio::task::JoinHandle<()>>,
     pub clash_api_port: u16,
+    /// The servers the running configuration knows, by node id.
+    pub configured_nodes: HashSet<String>,
 }
 
 impl Default for CoreState {
@@ -72,6 +74,7 @@ impl Default for CoreState {
             logs: VecDeque::with_capacity(MAX_LOGS),
             stats_task: None,
             clash_api_port: 16756,
+            configured_nodes: HashSet::new(),
         }
     }
 }

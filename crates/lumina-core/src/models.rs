@@ -136,6 +136,33 @@ pub struct ServerRef {
     pub fingerprint: String,
 }
 
+/// How the group picks the server that carries the traffic.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum GroupPick {
+    /// The server that answers the fastest.
+    #[default]
+    Latency,
+    /// The server that downloads the fastest.
+    Speed,
+}
+
+impl GroupPick {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            GroupPick::Latency => "latency",
+            GroupPick::Speed => "speed",
+        }
+    }
+
+    pub fn from_str(value: &str) -> GroupPick {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "speed" => GroupPick::Speed,
+            _ => GroupPick::Latency,
+        }
+    }
+}
+
 /// The rules that keep a group healthy on its own.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
@@ -150,6 +177,18 @@ pub struct GroupAutoPolicy {
     pub max_latency_ms: u32,
     /// Only the fastest N servers stay in the group (0 = keep all).
     pub max_members: u32,
+    /// What decides the server that carries the traffic.
+    pub pick: GroupPick,
+    /// Measure the speed of the servers on its own schedule.
+    pub speed_test_enabled: bool,
+    /// How often the speed test runs (hours).
+    pub speed_test_interval_hours: u32,
+    /// Data measured per server (MB).
+    pub speed_test_size_mb: u32,
+    /// How many servers the speed test measures.
+    pub speed_test_limit: u32,
+    /// What the speed test measures.
+    pub speed_test_direction: SpeedTestDirection,
 }
 
 impl Default for GroupAutoPolicy {
@@ -160,6 +199,12 @@ impl Default for GroupAutoPolicy {
             test_minutes: 60,
             max_latency_ms: 800,
             max_members: 0,
+            pick: GroupPick::Latency,
+            speed_test_enabled: false,
+            speed_test_interval_hours: 6,
+            speed_test_size_mb: 5,
+            speed_test_limit: 10,
+            speed_test_direction: SpeedTestDirection::Download,
         }
     }
 }
@@ -179,6 +224,7 @@ pub struct ProxyGroup {
     pub enabled: bool,
     pub last_test_at: Option<String>,
     pub last_run_at: Option<String>,
+    pub last_speed_test_at: Option<String>,
     pub last_summary: Option<String>,
 }
 
@@ -194,6 +240,7 @@ impl Default for ProxyGroup {
             enabled: true,
             last_test_at: None,
             last_run_at: None,
+            last_speed_test_at: None,
             last_summary: None,
         }
     }
@@ -231,6 +278,9 @@ pub struct GroupView {
     pub running: bool,
     /// The tunnel uses this group.
     pub is_active: bool,
+    /// The server the group points at is not in the running configuration:
+    /// the tunnel has to be reconnected to use it.
+    pub needs_reconnect: bool,
 }
 
 /// A server that can be added to a group.
@@ -258,6 +308,9 @@ pub struct GroupPlan {
     pub members: Vec<ProxyNode>,
     /// Tag of the server the group starts on.
     pub default_tag: Option<String>,
+    /// Lumina keeps the group healthy: it points the group at a server while
+    /// the tunnel runs.
+    pub managed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

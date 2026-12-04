@@ -25,13 +25,15 @@ import type {
   GroupServer,
   GroupView,
   Profile,
+  SpeedTestDirection,
 } from "../types/lumina";
 
 const KIND_OPTIONS: { value: GroupKind; label: string; hint: string }[] = [
   {
     value: "urlTest",
     label: "Auto Best",
-    hint: "The fastest healthy server of the group carries the traffic.",
+    hint:
+      "The best server of the group carries the traffic. Lumina points the group at it after every test, without interrupting the tunnel.",
   },
   {
     value: "select",
@@ -41,7 +43,8 @@ const KIND_OPTIONS: { value: GroupKind; label: string; hint: string }[] = [
   {
     value: "fallback",
     label: "Fallback",
-    hint: "The first healthy server of the group carries the traffic.",
+    hint:
+      "The current server stays as long as it works. When it fails, the next best one takes over.",
   },
 ];
 
@@ -347,6 +350,11 @@ function GroupCard({
             <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-raised)] text-[var(--text-secondary)]">
               {kindLabel(group.kind)}
             </span>
+            {group.kind !== "select" && (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-raised)] text-[var(--text-muted)]">
+                {group.auto.pick === "speed" ? "fastest download" : "fastest answer"}
+              </span>
+            )}
             {view.isActive && (
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--positive-soft)] text-[var(--positive)]">
                 in use
@@ -399,11 +407,14 @@ function GroupCard({
         </div>
       )}
 
-      {group.lastSummary && (
-        <div className="text-[11px] text-[var(--text-muted)] truncate">
-          {group.lastSummary}
-        </div>
-      )}
+      <div className="text-[11px] text-[var(--text-muted)] space-y-0.5">
+        {group.lastSummary && <div className="truncate">{group.lastSummary}</div>}
+        {group.auto.speedTestEnabled && group.lastSpeedTestAt && (
+          <div className="truncate">
+            Speed test {formatRunTime(group.lastSpeedTestAt)}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -613,6 +624,13 @@ function GroupDetail({
       </header>
 
       <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5 space-y-4 max-w-5xl">
+        {view.needsReconnect && (
+          <div className="surface-card rounded-2xl px-4 py-3 text-[13px] text-[var(--text-secondary)] border border-[var(--warning)]">
+            The server this group points at is not in the running configuration
+            yet. Reconnect to use it.
+          </div>
+        )}
+
         {/* Subscriptions */}
         <section className="surface-card rounded-2xl p-5 space-y-4">
           <div className="flex items-start justify-between gap-4">
@@ -672,6 +690,28 @@ function GroupDetail({
             label="Keep this group healthy on its own"
           />
 
+          <div className="space-y-2">
+            <span className="text-xs text-[var(--text-secondary)]">
+              The server that carries the traffic is the
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <PickButton
+                active={policy.pick === "latency"}
+                onClick={() => setPolicy((prev) => ({ ...prev, pick: "latency" }))}
+                title="Fastest answer"
+                description="The server that answers the fastest"
+                icon={<Zap className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />}
+              />
+              <PickButton
+                active={policy.pick === "speed"}
+                onClick={() => setPolicy((prev) => ({ ...prev, pick: "speed" }))}
+                title="Fastest download"
+                description="The server that downloads the fastest"
+                icon={<Gauge className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />}
+              />
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <NumberField
               label="Update every (hours)"
@@ -701,6 +741,74 @@ function GroupDetail({
               max={500}
               onChange={(v) => setPolicy((prev) => ({ ...prev, maxMembers: v }))}
             />
+          </div>
+
+          {/* Speed test */}
+          <div className="space-y-3 pt-1 border-t border-[var(--border-hairline)]">
+            <ToggleSwitch
+              checked={policy.speedTestEnabled}
+              onChange={(speedTestEnabled) =>
+                setPolicy((prev) => ({ ...prev, speedTestEnabled }))
+              }
+              label="Measure the speed of the servers"
+              description="Runs on its own core: the tunnel keeps the server it has while the measurement runs."
+            />
+
+            {policy.speedTestEnabled && (
+              <>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <NumberField
+                    label="Every (hours)"
+                    value={policy.speedTestIntervalHours}
+                    min={1}
+                    max={168}
+                    onChange={(v) =>
+                      setPolicy((prev) => ({ ...prev, speedTestIntervalHours: v }))
+                    }
+                  />
+                  <NumberField
+                    label="Data per server (MB)"
+                    value={policy.speedTestSizeMb}
+                    min={1}
+                    max={50}
+                    onChange={(v) =>
+                      setPolicy((prev) => ({ ...prev, speedTestSizeMb: v }))
+                    }
+                  />
+                  <NumberField
+                    label="Servers to measure"
+                    value={policy.speedTestLimit}
+                    min={1}
+                    max={100}
+                    onChange={(v) =>
+                      setPolicy((prev) => ({ ...prev, speedTestLimit: v }))
+                    }
+                  />
+                  <label className="space-y-1.5">
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      What to measure
+                    </span>
+                    <Select<SpeedTestDirection>
+                      ariaLabel="What the speed test measures"
+                      value={policy.speedTestDirection}
+                      onChange={(v) =>
+                        setPolicy((prev) => ({ ...prev, speedTestDirection: v }))
+                      }
+                      options={[
+                        { value: "download", label: "Download" },
+                        { value: "upload", label: "Upload" },
+                        { value: "both", label: "Both" },
+                      ]}
+                    />
+                  </label>
+                </div>
+                {group.lastSpeedTestAt && (
+                  <div className="text-[12px] text-[var(--text-muted)]">
+                    Last speed test {formatRunTime(group.lastSpeedTestAt)}
+                  </div>
+                )}
+              </>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -796,6 +904,47 @@ function GroupDetail({
         }}
       />
     </div>
+  );
+}
+
+function PickButton({
+  active,
+  onClick,
+  title,
+  description,
+  icon,
+}: {
+  active: boolean;
+  onClick: () => void;
+  title: string;
+  description: string;
+  icon: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={`flex items-start gap-3 p-3 rounded-xl text-left transition-colors duration-150 cursor-pointer ${
+        active
+          ? "surface-raised border border-[var(--border-strong)]"
+          : "border border-[var(--border-hairline)] interactive-hover"
+      }`}
+    >
+      <span
+        className={`mt-0.5 shrink-0 ${
+          active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+        }`}
+      >
+        {icon}
+      </span>
+      <span className="min-w-0">
+        <span className="block text-[13px] font-medium text-[var(--text-primary)]">
+          {title}
+        </span>
+        <span className="block text-[11px] text-[var(--text-muted)]">{description}</span>
+      </span>
+    </button>
   );
 }
 

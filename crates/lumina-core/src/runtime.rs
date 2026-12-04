@@ -16,8 +16,8 @@ use crate::core_manager::{
     EventSender, SharedCore,
 };
 use crate::groups::{
-    build_group_plans, build_group_views, group_primary_node, group_servers, group_tag, plan_group,
-    PolicyNode,
+    build_group_plans, build_group_views, group_chosen_node, group_primary_node, group_servers,
+    group_tag, node_fingerprint, plan_group, PolicyNode,
 };
 use crate::latency::{
     classify_error, get_clash_group_now, test_all_nodes, test_speed_via_http_proxy,
@@ -510,18 +510,41 @@ impl LuminaRuntime {
             .find(|p| p.id == profile_id)
             .ok_or_else(|| "Profile not found".to_string())?;
 
-        let prev_active_name = profile
-            .active_node_id
+        let prev_active_id = profile.active_node_id.clone();
+        let prev_active_name = prev_active_id
             .as_ref()
             .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
             .map(|n| n.name.clone());
 
+        // The servers that were already there keep their id and their
+        // measurements: the running core knows them by that id, so a refresh
+        // does not change its configuration.
+        let previous_nodes = profile.nodes.clone();
+        let mut nodes = nodes;
+        for node in nodes.iter_mut() {
+            let fingerprint = node_fingerprint(node);
+            if let Some(old) = previous_nodes
+                .iter()
+                .find(|old| node_fingerprint(old) == fingerprint)
+            {
+                node.id = old.id.clone();
+                node.latency_ms = old.latency_ms;
+                node.speed_mbps = old.speed_mbps;
+                node.upload_mbps = old.upload_mbps;
+                node.last_error = old.last_error.clone();
+            }
+        }
+
         profile.nodes = nodes;
         profile.auto_update_hours = update_interval;
-        profile.active_node_id = prev_active_name
-            .and_then(|name| profile.nodes.iter().find(|n| n.name == name))
-            .or_else(|| profile.nodes.first())
-            .map(|n| n.id.clone());
+        profile.active_node_id = prev_active_id
+            .filter(|id| profile.nodes.iter().any(|n| &n.id == id))
+            .or_else(|| {
+                prev_active_name
+                    .and_then(|name| profile.nodes.iter().find(|n| n.name == name))
+                    .map(|n| n.id.clone())
+            })
+            .or_else(|| profile.nodes.first().map(|n| n.id.clone()));
         if sub_info.is_some() {
             profile.subscription_info = sub_info;
         }
@@ -1330,7 +1353,7 @@ impl LuminaRuntime {
 
     /// Speed test over the servers of a group.
     pub async fn start_group_speed_test(
-        &self,
+        self: &Arc<Self>,
         group_id: String,
         direction: SpeedTestDirection,
         size_mb: u32,
@@ -1373,10 +1396,8 @@ impl LuminaRuntime {
         };
 
         let (
-            use_existing_singbox,
             clash_port,
             http_port,
-            prev_tag,
             speed_timeout,
             down_url,
             up_url,
@@ -1388,29 +1409,29 @@ impl LuminaRuntime {
             settings.speed_test_size_mb = size_mb.clamp(1, 50);
             settings.speed_test_limit = limit;
             self.storage.save_settings(&settings)?;
-            let existing = guard.connection.status == ConnectionStatus::Connected
-                && guard.active_core == CoreType::SingBox;
-            let prev = if settings.auto_select {
-                "auto".to_string()
-            } else if let Some(ref aid) = guard.connection.active_node_id {
-                format!("node-{aid}")
-            } else {
-                "auto".to_string()
-            };
             (
-                existing,
                 guard.clash_api_port,
                 settings.http_port,
-                prev,
                 settings.speed_test_timeout_secs as u64,
                 settings.speed_test_download_url.clone(),
                 settings.speed_test_upload_url.clone(),
                 settings.clone(),
             )
         };
+        // The measurement runs on a core of its own: the tunnel keeps the
+        // server it has while the speed test runs.
+        let use_existing_singbox = false;
 
         self.speed_test_cancel.store(false, Ordering::SeqCst);
         self.speed_test_running.store(true, Ordering::SeqCst);
+
+        {
+            let mut groups = self.groups.lock().await.clone();
+            if let Some(group) = groups.iter_mut().find(|g| g.id == group_id) {
+                group.last_speed_test_at = Some(Utc::now().to_rfc3339());
+            }
+            let _ = self.store_groups(groups).await;
+        }
 
         let cancel_flag = Arc::clone(&self.speed_test_cancel);
         let running_flag = Arc::clone(&self.speed_test_running);
@@ -1421,6 +1442,7 @@ impl LuminaRuntime {
         let app_data_dir = self.app_data_dir();
         let size_bytes = (size_mb.clamp(1, 50) as usize) * 1_000_000;
         let progress_group_id = group_id.clone();
+        let runtime_arc = Arc::clone(self);
 
         tokio::spawn(async move {
             let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
@@ -1589,15 +1611,18 @@ impl LuminaRuntime {
                 }));
             }
 
-            if use_existing_singbox {
-                let _ = switch_active_proxy(clash_port, &prev_tag).await;
-            }
             if let Some((mut child, path, _, _)) = shared_ephemeral {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 let _ = std::fs::remove_file(path);
             }
             running_flag.store(false, Ordering::SeqCst);
+            // The speeds are known now: the group may point at another server.
+            {
+                let runtime = runtime_arc.clone();
+                let group_id = progress_group_id.clone();
+                let _ = runtime.apply_group_choice(&group_id).await;
+            }
             let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
                 running: false,
                 profile_id: progress_group_id.clone(),
@@ -1726,6 +1751,17 @@ impl LuminaRuntime {
             )?,
         };
 
+        // The servers the running configuration knows: a group can only be
+        // pointed at one of them.
+        let mut configured_nodes: HashSet<String> = profile
+            .nodes
+            .iter()
+            .map(|node| node.id.clone())
+            .collect();
+        for plan in &plans {
+            configured_nodes.extend(plan.members.iter().map(|node| node.id.clone()));
+        }
+
         start_core(
             &self.core,
             &self.events,
@@ -1737,6 +1773,11 @@ impl LuminaRuntime {
             node_name,
         )
         .await?;
+
+        {
+            let mut guard = self.core.lock().await;
+            guard.configured_nodes = configured_nodes;
+        }
 
         {
             let mut guard = self.core.lock().await;
@@ -1903,7 +1944,19 @@ impl LuminaRuntime {
         let profiles = self.profiles.lock().await.clone();
         let running = self.group_running.lock().await.clone();
         let active_group_id = self.active_group_id.lock().await.clone();
-        build_group_views(&groups, &profiles, &running, active_group_id.as_deref())
+        let configured = self.configured_node_ids().await;
+        let mut views = build_group_views(&groups, &profiles, &running, active_group_id.as_deref());
+        for view in views.iter_mut() {
+            // The server the group points at has to be one the running core
+            // knows, otherwise it cannot be used until the next reconnect.
+            view.needs_reconnect = view
+                .servers
+                .iter()
+                .find(|server| server.active)
+                .map(|server| !configured.contains(&server.node_id))
+                .unwrap_or(false);
+        }
+        views
     }
 
     pub async fn group_view(&self, group_id: &str) -> Option<GroupView> {
@@ -2036,66 +2089,47 @@ impl LuminaRuntime {
         fingerprint: String,
     ) -> Result<GroupView, String> {
         let profiles = self.profiles.lock().await.clone();
-        let (node, groups) = {
-            let groups = self.groups.lock().await.clone();
+        {
+            let mut groups = self.groups.lock().await.clone();
             let group = groups
                 .iter()
                 .find(|g| g.id == group_id)
                 .ok_or_else(|| "Group not found.".to_string())?;
             let servers = group_servers(group, &profiles);
-            let found = servers
+            let known = servers
                 .kept
                 .iter()
                 .chain(servers.all.iter())
-                .find(|(r, _)| r.fingerprint == fingerprint)
-                .map(|(_, node)| node.clone())
-                .ok_or_else(|| "This server is not in the group.".to_string())?;
-            (found, groups)
-        };
-
-        {
-            let mut groups = groups;
+                .any(|(r, _)| r.fingerprint == fingerprint);
+            if !known {
+                return Err("This server is not in the group.".to_string());
+            }
             let group = groups
                 .iter_mut()
                 .find(|g| g.id == group_id)
                 .ok_or_else(|| "Group not found.".to_string())?;
-            group.active_fingerprint = Some(fingerprint);
+            group.active_fingerprint = Some(fingerprint.clone());
             self.store_groups(groups).await?;
         }
 
-        let (connected, clash_port, active_core, active_group_id) = {
+        let (connected, active_group_id) = {
             let guard = self.core.lock().await;
             (
                 guard.connection.status == ConnectionStatus::Connected,
-                guard.clash_api_port,
-                guard.active_core.clone(),
                 guard.connection.active_group_id.clone(),
             )
         };
 
         if connected && active_group_id.as_deref() == Some(group_id.as_str()) {
-            match active_core {
-                CoreType::SingBox => {
-                    if let Err(err) = switch_group_proxy(
-                        clash_port,
-                        &group_tag(&group_id),
-                        &node_tag(&node),
-                    )
-                    .await
-                    {
-                        let mut guard = self.core.lock().await;
-                        push_log(
-                            &mut guard,
-                            Some(&self.events),
-                            LogLevel::Warn,
-                            "group",
-                            format!("Could not switch the group server: {err}"),
-                        );
-                    }
-                }
-                CoreType::Xray | CoreType::PattCore => {
-                    let _ = self.connect().await;
-                }
+            if let Err(err) = self.switch_group_server(&group_id, &fingerprint).await {
+                let mut guard = self.core.lock().await;
+                push_log(
+                    &mut guard,
+                    Some(&self.events),
+                    LogLevel::Warn,
+                    "group",
+                    format!("Could not switch the group server: {err}"),
+                );
             }
         }
 
@@ -2148,6 +2182,12 @@ impl LuminaRuntime {
             test_minutes: policy.test_minutes.clamp(5, 1440),
             max_latency_ms: policy.max_latency_ms.min(10000),
             max_members: policy.max_members.min(500),
+            pick: policy.pick,
+            speed_test_enabled: policy.speed_test_enabled,
+            speed_test_interval_hours: policy.speed_test_interval_hours.clamp(1, 168),
+            speed_test_size_mb: policy.speed_test_size_mb.clamp(1, 50),
+            speed_test_limit: policy.speed_test_limit.min(100),
+            speed_test_direction: policy.speed_test_direction,
         };
 
         let mut groups = self.groups.lock().await.clone();
@@ -2294,7 +2334,7 @@ impl LuminaRuntime {
                     .as_ref()
                     .map(|fp| kept.contains(&fp.as_str()))
                     .unwrap_or(false);
-                if !still_there {
+                if !still_there && group.kind != GroupKind::Select {
                     group.active_fingerprint = plan
                         .keep
                         .first()
@@ -2308,15 +2348,26 @@ impl LuminaRuntime {
             self.store_groups(groups).await?;
         }
 
-        // The servers of the group changed: the running core needs the new
-        // set.
+        // Point the tunnel at the server the group picked. The core keeps
+        // running: the traffic is never interrupted.
         let active_group_id = self.active_group_id.lock().await.clone();
-        let connected = {
-            let guard = self.core.lock().await;
-            guard.connection.status == ConnectionStatus::Connected
-        };
-        if connected && active_group_id.as_deref() == Some(group_id) {
-            let _ = self.connect().await;
+        if active_group_id.as_deref() == Some(group_id) {
+            if let Err(err) = self.apply_group_choice(group_id).await {
+                let mut guard = self.core.lock().await;
+                push_log(
+                    &mut guard,
+                    Some(&self.events),
+                    LogLevel::Warn,
+                    "group",
+                    format!("Could not switch the group server: {err}"),
+                );
+                let summary = format!("{summary} (the new server needs a reconnect)");
+                let mut groups = self.groups.lock().await.clone();
+                if let Some(group) = groups.iter_mut().find(|g| g.id == group_id) {
+                    group.last_summary = Some(summary);
+                }
+                let _ = self.store_groups(groups).await;
+            }
         }
 
         {
@@ -2331,6 +2382,111 @@ impl LuminaRuntime {
         }
 
         Ok(summary)
+    }
+
+    /// Points the group at the server its rule picks, and tells the running
+    /// tunnel about it. The core is never restarted: the traffic keeps
+    /// flowing while the server changes.
+    async fn apply_group_choice(&self, group_id: &str) -> Result<Option<String>, String> {
+        let groups = self.groups.lock().await.clone();
+        let profiles = self.profiles.lock().await.clone();
+        let group = groups
+            .iter()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| "Group not found.".to_string())?;
+        let servers = group_servers(group, &profiles);
+        let Some(chosen) = group_chosen_node(group, &servers.all) else {
+            return Ok(None);
+        };
+        let fingerprint = node_fingerprint(&chosen);
+
+        {
+            let mut groups = self.groups.lock().await.clone();
+            if let Some(group) = groups.iter_mut().find(|g| g.id == group_id) {
+                if group.active_fingerprint.as_deref() != Some(fingerprint.as_str()) {
+                    group.active_fingerprint = Some(fingerprint.clone());
+                    let _ = self.store_groups(groups).await;
+                }
+            }
+        }
+
+        let (connected, clash_port, active_core) = {
+            let guard = self.core.lock().await;
+            (
+                guard.connection.status == ConnectionStatus::Connected,
+                guard.clash_api_port,
+                guard.active_core.clone(),
+            )
+        };
+        if !connected {
+            return Ok(Some(chosen.name));
+        }
+
+        match active_core {
+            CoreType::SingBox => {
+                switch_group_proxy(clash_port, &group_tag(group_id), &node_tag(&chosen))
+                    .await
+                    .map_err(|err| format!("Could not switch the group server: {err}"))?;
+            }
+            CoreType::Xray | CoreType::PattCore => {
+                // Xray has no selector: the server it uses is part of its
+                // configuration, so it has to be restarted.
+                self.connect().await?;
+            }
+        }
+
+        {
+            let mut guard = self.core.lock().await;
+            guard.connection.active_node_id = Some(chosen.id.clone());
+            guard.connection.active_node_name = Some(chosen.name.clone());
+            emit_status(&guard, &self.events);
+        }
+
+        Ok(Some(chosen.name))
+    }
+
+    /// Points the running tunnel at another server of the group, without
+    /// restarting the core.
+    async fn switch_group_server(
+        &self,
+        group_id: &str,
+        fingerprint: &str,
+    ) -> Result<(), String> {
+        let groups = self.groups.lock().await.clone();
+        let profiles = self.profiles.lock().await.clone();
+        let group = groups
+            .iter()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| "Group not found.".to_string())?;
+        let servers = group_servers(group, &profiles);
+        let node = servers
+            .all
+            .iter()
+            .find(|(server_ref, _)| server_ref.fingerprint == fingerprint)
+            .map(|(_, node)| node.clone())
+            .ok_or_else(|| "This server is not in the group.".to_string())?;
+
+        let (connected, clash_port, active_core) = {
+            let guard = self.core.lock().await;
+            (
+                guard.connection.status == ConnectionStatus::Connected,
+                guard.clash_api_port,
+                guard.active_core.clone(),
+            )
+        };
+        if !connected {
+            return Err("The tunnel is down.".to_string());
+        }
+
+        match active_core {
+            CoreType::SingBox => {
+                switch_group_proxy(clash_port, &group_tag(group_id), &node_tag(&node)).await
+            }
+            CoreType::Xray | CoreType::PattCore => {
+                self.connect().await?;
+                Ok(())
+            }
+        }
     }
 
     /// Remembers when a group was last looked after and what came out of it.
@@ -2389,22 +2545,8 @@ impl LuminaRuntime {
 
     /// The servers the running configuration knows.
     async fn configured_node_ids(&self) -> HashSet<String> {
-        let profiles = self.profiles.lock().await.clone();
-        let groups = self.groups.lock().await.clone();
-        let active_profile_id = self.active_profile_id.lock().await.clone();
-        let mut ids: HashSet<String> = HashSet::new();
-        if let Some(profile) = profiles
-            .iter()
-            .find(|p| Some(&p.id) == active_profile_id.as_ref())
-        {
-            ids.extend(profile.nodes.iter().map(|n| n.id.clone()));
-        }
-        for group in &groups {
-            for (_, node) in group_servers(group, &profiles).kept {
-                ids.insert(node.id);
-            }
-        }
-        ids
+        let guard = self.core.lock().await;
+        guard.configured_nodes.clone()
     }
 
     /// Keeps the automatic groups healthy, minute by minute.
@@ -2428,7 +2570,69 @@ impl LuminaRuntime {
                     }
                 });
             }
+            for group_id in self.due_speed_tests().await {
+                let runtime = Arc::clone(&self);
+                tokio::spawn(async move {
+                    if let Err(err) = runtime.run_group_speed_test(&group_id).await {
+                        let mut guard = runtime.core.lock().await;
+                        push_log(
+                            &mut guard,
+                            Some(&runtime.events),
+                            LogLevel::Warn,
+                            "group",
+                            format!("Automatic speed test failed: {err}"),
+                        );
+                    }
+                });
+            }
         }
+    }
+
+    /// Measures the speed of the servers of a group, with the settings of the
+    /// group.
+    pub async fn run_group_speed_test(self: &Arc<Self>, group_id: &str) -> Result<(), String> {
+        let groups = self.groups.lock().await.clone();
+        let group = groups
+            .iter()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| "Group not found.".to_string())?;
+        let policy = group.auto.clone();
+        if !policy.speed_test_enabled {
+            return Err("The speed test of this group is off.".to_string());
+        }
+        self.start_group_speed_test(
+            group_id.to_string(),
+            policy.speed_test_direction.clone(),
+            policy.speed_test_size_mb,
+            policy.speed_test_limit,
+        )
+        .await
+    }
+
+    /// The groups whose speed test is due.
+    async fn due_speed_tests(&self) -> Vec<String> {
+        let groups = self.groups.lock().await.clone();
+        let now = Utc::now();
+        let mut due = Vec::new();
+        for group in groups {
+            if !group.auto.enabled || !group.auto.speed_test_enabled {
+                continue;
+            }
+            let interval = group.auto.speed_test_interval_hours.clamp(1, 168) as i64 * 60;
+            let last = group
+                .last_speed_test_at
+                .as_ref()
+                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                .map(|value| value.with_timezone(&Utc));
+            let is_due = match last {
+                None => true,
+                Some(last) => (now - last).num_minutes() >= interval,
+            };
+            if is_due {
+                due.push(group.id);
+            }
+        }
+        due
     }
 
     /// The groups that are due for a run, with the flag that tells the run to
