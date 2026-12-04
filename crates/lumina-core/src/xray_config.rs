@@ -178,7 +178,9 @@ fn build_xray_node_outbound(
             let needs_local_alias =
                 !node.tls.enabled && encryption == "none" && !is_private_host(&node.server);
             let address = if needs_local_alias {
-                let alias = format!("lumina-vless-{tag}");
+                // The alias has to stay short: a name longer than a DNS
+                // label is not a domain Xray accepts.
+                let alias = format!("lumina-vless-{}", node.id);
                 dns_hosts.insert(alias.clone(), node.server.clone());
                 alias
             } else {
