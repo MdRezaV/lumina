@@ -2,7 +2,7 @@
   <img src="docs/screenshots/home.png" alt="Lumina home screen" width="820" />
 
   <h1>Lumina</h1>
-  <p><strong>A cross-platform desktop proxy client</strong> — a native Tauri UI on top of a headless <code>luminad</code> service, powered by sing-box.</p>
+  <p><strong>A cross-platform desktop proxy client</strong> — a native Tauri UI on top of a headless <code>luminad</code> service that drives sing-box, Xray or PattCore.</p>
 
   <p>
     <a href="#screenshots">Screenshots</a> ·
@@ -15,10 +15,10 @@
 
 ---
 
-Lumina is a desktop VPN/proxy client for Linux, macOS and Windows. It manages
-sing-box as the traffic core, exposes it through a small local HTTP API
-(`luminad`), and renders the whole experience in a React + Tailwind desktop UI
-built with Tauri.
+Lumina is a desktop VPN/proxy client for Linux, macOS and Windows. It supervises
+the traffic core — sing-box, Xray or PattCore — exposes it through a small local
+HTTP API (`luminad`), and renders the whole experience in a React + Tailwind
+desktop UI built with Tauri.
 
 The split matters: the daemon owns profiles, the core process, routing rules
 and system-proxy state, so it can keep running in the background (systemd user
@@ -32,11 +32,15 @@ machines.
 | --- | --- |
 | ![Home](docs/screenshots/home.png) | ![Proxies](docs/screenshots/proxies.png) |
 
+| Groups | Setups |
+| --- | --- |
+| ![Groups](docs/screenshots/groups.png) | ![Setups](docs/screenshots/setups.png) |
+
 | Routing | Settings |
 | --- | --- |
 | ![Routing](docs/screenshots/routing.png) | ![Settings](docs/screenshots/settings.png) |
 
-| Profiles | Chain |
+| Profiles | Connection chain |
 | --- | --- |
 | ![Profiles](docs/screenshots/profiles.png) | ![Chain](docs/screenshots/chain.png) |
 
@@ -64,13 +68,20 @@ with the same profile.
   from the subscription headers.
 - **Protocols** — VLESS (incl. Reality), VMess, Trojan, Shadowsocks,
   Hysteria2, TUIC and WireGuard, with TCP/WS/HTTP/gRPC-style transports and
-  TLS options carried through to the generated sing-box config.
+  TLS options carried through to the generated core config.
+- **Three cores** — sing-box, Xray and PattCore. Pick the one you want in
+  **Settings → Core engine**, download it on demand, or point Lumina at a
+  binary you already have. The daemon writes the matching configuration for
+  whichever core is running.
 - **Server list** — search, country filter, protocol filter, server limit,
   configurable sort (default / latency / name / country), and an
-  `Auto (Best)` entry that resolves to the lowest-latency node.
+  `Auto (best answer)` entry that resolves to the fastest node.
 - **Latency & speed tests** — per-node ping with TLS diagnostics, a
   Hiddify-style speed-test dialog that measures download and upload throughput,
-  and a background "ping all" that keeps running while you browse.
+  and a background "ping all" that keeps running while you browse. The check on
+  the Home screen measures the server that really carries the traffic: the
+  member the group points at, the server the automatic selection landed on, or
+  the node of the profile.
 - **Groups** — bundle the servers of the subscriptions you pick into one
   group. A group can pick the fastest healthy server, fall back to the first
   healthy one, or let you choose the server by hand. Lumina keeps a group
@@ -82,6 +93,10 @@ with the same profile.
   touching the running core, and the group is pointed at the best server
   while the tunnel stays up. The speed test of a group runs on a core of its
   own, so the traffic never notices it.
+- **Several setups side by side** — every setup is an independent proxy
+  endpoint with its own ports, its own subscription or group, its own routing
+  rules and its own chain. Run as many as you need; the default setup is the
+  one the operating system points at.
 - **Routing** — region presets (bypass LAN, Iran, China, Russia, Global) plus
   custom rules matching on domain, domain suffix, domain keyword, IP CIDR or
   port, with proxy / direct / block actions.
@@ -90,9 +105,10 @@ with the same profile.
   unblocking: a Cloudflare WARP account or a second Lumina profile.
 - **Live telemetry** — up/down speed, transferred bytes and session duration in
   the sidebar, streamed from the daemon over SSE.
-- **System integration** — minimize to the system tray, auto-connect on daemon
-  startup, optional start-on-boot via a systemd user unit, and a separate
-  toggle for starting the app itself with your desktop session.
+- **System integration** — minimize to the system tray (the icon says whether
+  Lumina is proxying), auto-connect on daemon startup, optional start-on-boot
+  via a systemd user unit, and a separate toggle for starting the app itself
+  with your desktop session.
 - **Single instance** — launching Lumina again brings the running window
   forward instead of opening a second client.
 - **Optional password login** — protect the local control API with a
@@ -113,8 +129,9 @@ with the same profile.
                                                         spawns / supervises
                                                                   │
                                                     ┌─────────────▼─────────────┐
-                                                    │  sing-box core            │
-                                                    │  (downloaded at runtime)  │
+                                                    │  traffic core            │
+                                                    │  sing-box / Xray /        │
+                                                    │  PattCore                │
                                                     └───────────────────────────┘
 ```
 
@@ -125,7 +142,7 @@ with the same profile.
 | `src-tauri` | The Tauri shell (tray icon, service lifecycle commands). |
 | `src/` | React frontend (pages, components, store). |
 
-The UI never talks to sing-box directly. It talks to `luminad` over a single
+The UI never talks to the core directly. It talks to `luminad` over a single
 `POST /api/command` endpoint plus an SSE stream for live events, which means
 the same UI works against a daemon on another machine.
 
@@ -227,12 +244,13 @@ pnpm tauri build    # production bundle (output in src-tauri/target/release/bund
 The desktop app can start, stop and restart `luminad` for you, and can install
 a systemd user unit so the daemon comes up automatically.
 
-### 3. Get the sing-box core
+### 3. Get a core
 
 The core is downloaded on demand from the **Settings → Core engine** panel (or
-from the banner on the Home screen). The latest sing-box release for your
-platform is fetched from GitHub and installed into the app data directory. You
-can also point Lumina at an existing binary with a custom core path.
+from the banner on the Home screen). sing-box, Xray and PattCore are all
+available: the latest release for your platform is fetched from GitHub and
+installed into the app data directory. You can also point Lumina at an existing
+binary with a custom core path.
 
 ### 4. Web-only mode
 

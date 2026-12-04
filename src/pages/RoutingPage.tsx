@@ -150,7 +150,7 @@ export function RoutingPage() {
                   <ToggleGroupItem
                     key={preset.id}
                     value={preset.id}
-                    className="h-auto w-full flex-col items-start gap-1 border-hairline px-3.5 py-3 text-left data-[state=on]:border-primary data-[state=on]:bg-primary/10"
+                    className="h-auto w-full flex-col items-start gap-1 whitespace-normal border-hairline px-3.5 py-3 text-left data-[state=on]:border-primary data-[state=on]:bg-primary/10"
                   >
                     <span className="flex w-full items-center justify-between gap-2">
                       <span className="text-[13px] font-medium">
@@ -164,7 +164,7 @@ export function RoutingPage() {
                         />
                       )}
                     </span>
-                    <span className="text-[11px] font-normal leading-snug text-muted-foreground">
+                    <span className="w-full text-[11px] font-normal leading-snug text-muted-foreground">
                       {preset.desc}
                     </span>
                   </ToggleGroupItem>
