@@ -309,6 +309,10 @@ export interface GroupAutoPolicy {
   testMinutes: number;
   maxLatencyMs: number;
   maxMembers: number;
+  /** How many servers are measured per run (0 = all of them). */
+  testLimit: number;
+  /** Measure the servers in a random order. */
+  testRandom: boolean;
   /** What decides the server that carries the traffic. */
   pick: GroupPick;
   /** Measure the speed of the servers on its own schedule. */

@@ -177,6 +177,11 @@ pub struct GroupAutoPolicy {
     pub max_latency_ms: u32,
     /// Only the fastest N servers stay in the group (0 = keep all).
     pub max_members: u32,
+    /// How many servers are measured per run (0 = all of them).
+    pub test_limit: u32,
+    /// Measure the servers in a random order, so the same ones are not
+    /// always the ones that get measured.
+    pub test_random: bool,
     /// What decides the server that carries the traffic.
     pub pick: GroupPick,
     /// Measure the speed of the servers on its own schedule.
@@ -199,6 +204,8 @@ impl Default for GroupAutoPolicy {
             test_minutes: 60,
             max_latency_ms: 800,
             max_members: 0,
+            test_limit: 0,
+            test_random: false,
             pick: GroupPick::Latency,
             speed_test_enabled: false,
             speed_test_interval_hours: 6,

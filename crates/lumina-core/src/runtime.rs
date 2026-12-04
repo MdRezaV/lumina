@@ -17,7 +17,7 @@ use crate::core_manager::{
 };
 use crate::groups::{
     build_group_plans, build_group_views, group_chosen_node, group_primary_node, group_servers,
-    group_tag, node_fingerprint, plan_group, PolicyNode,
+    group_tag, node_fingerprint, pick_test_servers, plan_group, rank_servers, PolicyNode,
 };
 use crate::latency::{
     classify_error, get_clash_group_now, test_all_nodes, test_speed_via_http_proxy,
@@ -2213,6 +2213,8 @@ impl LuminaRuntime {
             test_minutes: policy.test_minutes.clamp(5, 1440),
             max_latency_ms: policy.max_latency_ms.min(10000),
             max_members: policy.max_members.min(500),
+            test_limit: policy.test_limit.min(1000),
+            test_random: policy.test_random,
             pick: policy.pick,
             speed_test_enabled: policy.speed_test_enabled,
             speed_test_interval_hours: policy.speed_test_interval_hours.clamp(1, 168),
@@ -2307,11 +2309,30 @@ impl LuminaRuntime {
             return Ok(summary);
         }
 
-        let results = self.test_group_candidates(&servers.all).await;
+        // The run can measure a part of the servers only. They are picked at
+        // random when the group says so, so the same servers are not always
+        // the ones that get measured.
+        let (candidates, total_candidates) = pick_test_servers(
+            &servers.all,
+            group.auto.test_limit,
+            group.auto.test_random,
+        );
+        let picked = candidates.len() < total_candidates;
+        let pick_note = if picked {
+            let how = if group.auto.test_random { " at random" } else { "" };
+            format!(
+                " (picked {} of {total_candidates} servers{how})",
+                candidates.len()
+            )
+        } else {
+            String::new()
+        };
+
+        let results = self.test_group_candidates(&candidates).await;
 
         {
             let mut profiles = self.profiles.lock().await;
-            for (server_ref, node) in &servers.all {
+            for (server_ref, node) in &candidates {
                 let Some(result) = results.get(&node.id) else {
                     continue;
                 };
@@ -2325,8 +2346,7 @@ impl LuminaRuntime {
             let _ = self.storage.save_profiles(&profiles);
         }
 
-        let policy_nodes: Vec<PolicyNode> = servers
-            .all
+        let policy_nodes: Vec<PolicyNode> = candidates
             .iter()
             .map(|(server_ref, node)| {
                 let result = results.get(&node.id);
@@ -2348,10 +2368,18 @@ impl LuminaRuntime {
             return Ok(summary);
         }
 
+        // The servers that carry the traffic: the healthy ones under the
+        // cap. The servers that were not measured keep the result of their
+        // last test.
+        let profiles = self.profiles.lock().await.clone();
+        let fresh = group_servers(&group, &profiles);
+        let ranked = rank_servers(&group, &fresh.kept);
+        let members: Vec<ServerRef> = ranked.iter().map(|(r, _)| r.clone()).collect();
+
         let summary = format!(
-            "{note}tested {}, kept {} server(s)",
-            servers.all.len(),
-            plan.keep.len()
+            "{note}tested {}{pick_note}, {} of {total_candidates} server(s) in the group",
+            candidates.len(),
+            members.len()
         );
 
         {
@@ -2359,17 +2387,14 @@ impl LuminaRuntime {
             if let Some(group) = groups.iter_mut().find(|g| g.id == group_id) {
                 // The picked server has to be one of the servers that carry
                 // the traffic.
-                let kept: Vec<&str> = plan.keep.iter().map(|r| r.fingerprint.as_str()).collect();
+                let kept: Vec<&str> = members.iter().map(|r| r.fingerprint.as_str()).collect();
                 let current = group.active_fingerprint.clone();
                 let still_there = current
                     .as_ref()
                     .map(|fp| kept.contains(&fp.as_str()))
                     .unwrap_or(false);
                 if !still_there && group.kind != GroupKind::Select {
-                    group.active_fingerprint = plan
-                        .keep
-                        .first()
-                        .map(|r| r.fingerprint.clone());
+                    group.active_fingerprint = members.first().map(|r| r.fingerprint.clone());
                 }
                 let now = Utc::now().to_rfc3339();
                 group.last_run_at = Some(now.clone());

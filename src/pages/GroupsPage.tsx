@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowLeft,
   Check,
+  ChevronDown,
   Gauge,
   Layers,
   Loader2,
@@ -17,7 +18,7 @@ import { Select } from "../components/Select";
 import { SignalBars } from "../components/SignalBars";
 import { SpeedTestModal } from "../components/SpeedTestModal";
 import { ToggleSwitch } from "../components/ToggleSwitch";
-import { latencyTone } from "../lib/format";
+import { formatBytes, latencyTone } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
 import type {
   GroupAutoPolicy,
@@ -240,7 +241,7 @@ export function GroupsPage() {
               {KIND_OPTIONS.find((o) => o.value === newKind)?.hint}
             </p>
 
-            <SubscriptionPicker
+            <SubscriptionList
               profiles={profiles}
               selected={newProfiles}
               onToggle={(id) =>
@@ -419,58 +420,208 @@ function GroupCard({
   );
 }
 
-function SubscriptionPicker({
+function SubscriptionList({
   profiles,
   selected,
   onToggle,
-  label = "Subscriptions the group takes its servers from",
 }: {
   profiles: Profile[];
   selected: string[];
   onToggle: (profileId: string) => void;
-  label?: string;
 }) {
+  const [open, setOpen] = useState<string | null>(null);
+
+  if (profiles.length === 0) {
+    return (
+      <div className="text-[13px] text-[var(--text-muted)] py-3">
+        You have no subscription yet. Add one in Profiles first.
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-2">
-      <span className="text-xs text-[var(--text-secondary)]">{label}</span>
-      {profiles.length === 0 ? (
-        <div className="text-[13px] text-[var(--text-muted)]">
-          You have no subscription yet. Add one in Profiles first.
-        </div>
-      ) : (
-        <div className="flex flex-wrap gap-2">
-          {profiles.map((profile) => {
-            const isPicked = selected.includes(profile.id);
-            return (
-              <button
-                key={profile.id}
-                type="button"
-                aria-pressed={isPicked}
-                onClick={() => onToggle(profile.id)}
-                className={`h-9 px-3.5 rounded-lg text-[13px] flex items-center gap-2 transition-colors duration-150 cursor-pointer ${
-                  isPicked
-                    ? "surface-raised font-medium text-[var(--text-primary)] border border-[var(--border-strong)]"
-                    : "text-[var(--text-muted)] interactive-hover hover:text-[var(--text-primary)] border border-[var(--border-hairline)]"
-                }`}
-              >
-                {isPicked && (
-                  <Check
-                    className="w-3.5 h-3.5 text-[var(--positive)]"
-                    strokeWidth={2}
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{profile.name}</span>
-                <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                  {profile.nodes.length}
+    <div className="rounded-xl border border-[var(--border-hairline)] overflow-hidden divide-y divide-[var(--border-hairline)]">
+      {profiles.map((profile) => {
+        const isPicked = selected.includes(profile.id);
+        const isOpen = open === profile.id;
+        const info = profile.subscriptionInfo;
+        const used = (info?.upload ?? 0) + (info?.download ?? 0);
+        const total = info?.total ?? 0;
+        const usagePct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
+        const countries = countCountries(profile);
+
+        return (
+          <div key={profile.id} className="bg-[var(--bg-app)]">
+            <div className="flex items-center gap-3 px-3.5 py-2.5">
+              <label className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isPicked}
+                  onChange={() => onToggle(profile.id)}
+                  aria-label={`Use the subscription ${profile.name}`}
+                  className="w-4 h-4 shrink-0 accent-[var(--btn-primary-bg)]"
+                />
+                <span className="min-w-0">
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                      {profile.name}
+                    </span>
+                    {isPicked && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--positive-soft)] text-[var(--positive)] shrink-0">
+                        in the group
+                      </span>
+                    )}
+                  </span>
+                  <span className="block text-[11px] text-[var(--text-muted)] truncate">
+                    {profile.nodes.length} server{profile.nodes.length === 1 ? "" : "s"}
+                    {info?.total ? ` · ${formatBytes(used)} of ${formatBytes(total)}` : ""}
+                    {` · updated ${relativeTime(profile.lastUpdated)}`}
+                  </span>
                 </span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() => setOpen(isOpen ? null : profile.id)}
+                aria-expanded={isOpen}
+                aria-label={`Details of ${profile.name}`}
+                className="h-8 px-2 rounded-lg interactive-hover text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <span className="text-[11px]">Details</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                    isOpen ? "rotate-180" : ""
+                  }`}
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
               </button>
-            );
-          })}
-        </div>
-      )}
+            </div>
+
+            {isOpen && (
+              <div className="px-3.5 pb-3.5 pt-1 space-y-3">
+                {total > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="h-1 w-full rounded-full bg-[var(--bg-raised)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[var(--text-primary)]"
+                        style={{ width: `${usagePct}%` }}
+                      />
+                    </div>
+                    <div className="flex justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
+                      <span>
+                        {formatBytes(used)} used ({usagePct.toFixed(0)}%)
+                      </span>
+                      <span>{formatBytes(total)} total</span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-[11px]">
+                  <Detail label="Servers" value={String(profile.nodes.length)} />
+                  <Detail
+                    label="Last update"
+                    value={relativeTime(profile.lastUpdated)}
+                  />
+                  <Detail
+                    label="Updates every"
+                    value={
+                      profile.autoUpdateHours > 0
+                        ? `${profile.autoUpdateHours} h`
+                        : "manual"
+                    }
+                  />
+                  {info?.expire ? (
+                    <Detail
+                      label="Valid until"
+                      value={new Date(info.expire * 1000).toLocaleDateString()}
+                    />
+                  ) : null}
+                  {info?.total ? (
+                    <Detail label="Data left" value={formatBytes(total - used)} />
+                  ) : null}
+                  {profile.url ? (
+                    <Detail
+                      label="Address"
+                      value={profile.url}
+                      mono
+                      truncate
+                    />
+                  ) : null}
+                </div>
+
+                {countries.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      Where the servers are
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {countries.map(([code, count]) => (
+                        <span
+                          key={code}
+                          className="text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg-raised)] text-[var(--text-secondary)] tabular-nums"
+                        >
+                          {code} · {count}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
+}
+
+function Detail({
+  label,
+  value,
+  mono,
+  truncate,
+}: {
+  label: string;
+  value: string;
+  mono?: boolean;
+  truncate?: boolean;
+}) {
+  return (
+    <div className="min-w-0">
+      <div className="text-[var(--text-muted)]">{label}</div>
+      <div
+        className={`text-[var(--text-secondary)] ${mono ? "font-mono" : ""} ${
+          truncate ? "truncate" : ""
+        }`}
+        title={value}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function countCountries(profile: Profile): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const node of profile.nodes) {
+    if (!node.countryCode) continue;
+    counts.set(node.countryCode, (counts.get(node.countryCode) ?? 0) + 1);
+  }
+  return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 8);
+}
+
+function relativeTime(value?: string | null): string {
+  if (!value) return "never";
+  const time = new Date(value).getTime();
+  if (Number.isNaN(time)) return "never";
+  const minutes = Math.round((Date.now() - time) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.round(hours / 24);
+  return `${days} d ago`;
 }
 
 interface GroupDetailProps {
@@ -649,11 +800,19 @@ function GroupDetail({
               </p>
             </div>
           </div>
-          <SubscriptionPicker
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs text-[var(--text-secondary)]">
+              The group takes its servers from the subscriptions that are
+              checked
+            </span>
+            <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
+              {group.profileIds.length} of {profiles.length} picked
+            </span>
+          </div>
+          <SubscriptionList
             profiles={profiles}
             selected={group.profileIds}
             onToggle={onToggleProfile}
-            label="Pick the subscriptions this group follows"
           />
         </section>
 
@@ -746,6 +905,42 @@ function GroupDetail({
               max={500}
               onChange={(v) => setPolicy((prev) => ({ ...prev, maxMembers: v }))}
             />
+          </div>
+
+          {/* How many servers are measured */}
+          <div className="space-y-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-hairline)] px-3.5 py-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="w-full sm:w-44">
+                <NumberField
+                  label="Servers to test (0 = all)"
+                  value={policy.testLimit}
+                  min={0}
+                  max={1000}
+                  onChange={(v) =>
+                    setPolicy((prev) => ({ ...prev, testLimit: v }))
+                  }
+                />
+              </div>
+              <div className="flex-1 min-w-[220px]">
+                <ToggleSwitch
+                  checked={policy.testRandom}
+                  onChange={(testRandom) =>
+                    setPolicy((prev) => ({ ...prev, testRandom }))
+                  }
+                  label="Pick them at random"
+                  description="The servers are drawn at random, so the same ones are not measured over and over."
+                />
+              </div>
+            </div>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              {policy.testLimit > 0
+                ? `Every run measures ${policy.testLimit} of the servers${
+                    policy.testRandom
+                      ? ", drawn at random"
+                      : ", in the order of the subscriptions"
+                  }. The servers that are not measured keep the result of their last test.`
+                : "Every run measures all the servers of the subscriptions."}
+            </p>
           </div>
 
           {/* Speed test */}

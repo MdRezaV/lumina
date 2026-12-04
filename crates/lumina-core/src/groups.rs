@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use rand::seq::SliceRandom;
 use sha2::{Digest, Sha256};
 
 use crate::config_gen::node_tag;
@@ -112,6 +113,27 @@ pub fn group_servers(group: &ProxyGroup, profiles: &[Profile]) -> GroupServers {
     let all = followed_servers(group, profiles);
     let kept = group_kept_servers(group, &all);
     GroupServers { all, kept }
+}
+
+/// The servers a test run measures. A group can measure a part of its
+/// servers only; they are drawn at random when the group says so, so the
+/// same servers are not always the ones that get measured.
+pub fn pick_test_servers(
+    servers: &[(ServerRef, ProxyNode)],
+    limit: u32,
+    random: bool,
+) -> (Vec<(ServerRef, ProxyNode)>, usize) {
+    let total = servers.len();
+    let limit = limit as usize;
+    if limit == 0 || total <= limit {
+        return (servers.to_vec(), total);
+    }
+    let mut picked = servers.to_vec();
+    if random {
+        picked.shuffle(&mut rand::thread_rng());
+    }
+    picked.truncate(limit);
+    (picked, total)
 }
 
 /// The servers of a group, best first: the rule of the group decides whether
@@ -673,5 +695,65 @@ mod tests {
         ];
         let chosen = group_chosen_node(&group, &servers).unwrap();
         assert_eq!(chosen.id, "n2");
+    }
+
+    fn many_servers(count: usize) -> Vec<(ServerRef, ProxyNode)> {
+        (0..count)
+            .map(|i| {
+                (
+                    ServerRef {
+                        profile_id: "p1".into(),
+                        fingerprint: format!("f{i}"),
+                    },
+                    node(&format!("n{i}"), "10.0.0.1", 443),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_server_is_measured_when_there_is_no_limit() {
+        let servers = many_servers(18);
+        let (picked, total) = pick_test_servers(&servers, 0, false);
+        assert_eq!(picked.len(), 18);
+        assert_eq!(total, 18);
+    }
+
+    #[test]
+    fn the_first_servers_are_measured_when_the_pick_is_not_random() {
+        let servers = many_servers(18);
+        let (picked, total) = pick_test_servers(&servers, 5, false);
+        assert_eq!(total, 18);
+        assert_eq!(picked.len(), 5);
+        let ids: Vec<&str> = picked.iter().map(|(_, n)| n.id.as_str()).collect();
+        assert_eq!(ids, vec!["n0", "n1", "n2", "n3", "n4"]);
+    }
+
+    #[test]
+    fn a_random_pick_draws_other_servers() {
+        let servers = many_servers(40);
+        let mut drawn: Vec<Vec<String>> = Vec::new();
+        for _ in 0..12 {
+            let (picked, total) = pick_test_servers(&servers, 5, true);
+            assert_eq!(total, 40);
+            assert_eq!(picked.len(), 5);
+            let mut ids: Vec<String> = picked.iter().map(|(_, n)| n.id.clone()).collect();
+            ids.sort();
+            drawn.push(ids);
+        }
+        // Twelve draws of five servers out of forty cannot all be the same.
+        let first = &drawn[0];
+        assert!(
+            drawn.iter().any(|ids| ids != first),
+            "the random pick always drew the same servers"
+        );
+    }
+
+    #[test]
+    fn a_limit_above_the_number_of_servers_keeps_them_all() {
+        let servers = many_servers(4);
+        let (picked, total) = pick_test_servers(&servers, 9, true);
+        assert_eq!(picked.len(), 4);
+        assert_eq!(total, 4);
     }
 }
