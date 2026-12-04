@@ -7,6 +7,9 @@ dist/
 target/
 src-tauri/target/
 
+# UI/UX audit intermediates (rendered DOM snapshots and screenshots)
+.audit/
+
 # OS & editor files
 .DS_Store
 Thumbs.db
