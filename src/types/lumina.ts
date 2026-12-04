@@ -271,6 +271,12 @@ export interface ServiceStatus {
   controlUrl: string;
 }
 
+export interface AppAutostartStatus {
+  installed: boolean;
+  enabled: boolean;
+  path?: string | null;
+}
+
 export interface BootstrapState {
   profiles: Profile[];
   activeProfileId?: string | null;

@@ -901,3 +901,11 @@ pub struct ServiceStatus {
     pub binary_path: Option<String>,
     pub control_url: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppAutostartStatus {
+    pub installed: bool,
+    pub enabled: bool,
+    pub path: Option<String>,
+}

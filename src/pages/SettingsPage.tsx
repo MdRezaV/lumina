@@ -56,9 +56,11 @@ export function SettingsPage() {
     showToast,
     authStatus,
     serviceStatus,
+    appAutostart,
     serverUrl,
     updateServerUrl,
     toggleStartOnBoot,
+    toggleAppAutostart,
     startLocalService,
     stopLocalService,
     restartLocalService,
@@ -1237,6 +1239,15 @@ export function SettingsPage() {
             label="Start service on boot"
             description="Runs luminad.service in the background on login without launching the UI."
           />
+
+          {localService.isAvailable() && (
+            <ToggleSwitch
+              checked={appAutostart?.enabled ?? false}
+              onChange={toggleAppAutostart}
+              label="Start app on boot"
+              description="Launches Lumina in the tray when you log in. Turn this off to stop the app from opening at startup."
+            />
+          )}
 
           {localService.isAvailable() && (
             <div className="flex flex-wrap gap-2">

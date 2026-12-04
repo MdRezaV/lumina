@@ -1,4 +1,5 @@
 import type {
+  AppAutostartStatus,
   AppSettings,
   AuthStatus,
   BootstrapState,
@@ -227,6 +228,15 @@ export const localService = {
   setBootEnabled: async (enabled: boolean): Promise<ServiceStatus> => {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke<ServiceStatus>("set_local_boot_enabled", { enabled });
+  },
+  getAutostartStatus: async (): Promise<AppAutostartStatus | null> => {
+    if (!isTauriRuntime()) return null;
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<AppAutostartStatus>("get_app_autostart_status");
+  },
+  setAutostartEnabled: async (enabled: boolean): Promise<AppAutostartStatus> => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<AppAutostartStatus>("set_app_autostart_enabled", { enabled });
   },
 };
 

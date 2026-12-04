@@ -68,7 +68,8 @@ machines.
 - **Live telemetry** — up/down speed, transferred bytes and session duration in
   the sidebar, streamed from the daemon over SSE.
 - **System integration** — minimize to the system tray, auto-connect on daemon
-  startup, optional start-on-boot via a systemd user unit.
+  startup, optional start-on-boot via a systemd user unit, and a separate
+  toggle for starting the app itself with your desktop session.
 - **Single instance** — launching Lumina again brings the running window
   forward instead of opening a second client.
 - **Optional password login** — protect the local control API with a
@@ -138,7 +139,7 @@ bash scripts/install-lumina.sh --build --add-to-path
 | `--build` | Build the frontend bundle and both Rust binaries first. |
 | `--add-to-path` | Add the launcher directory to `~/.profile` (only if it is not on `PATH`). |
 | `--with-core` | Download the sing-box core once the service is up. |
-| `--autostart` | Start the app with the desktop session (it stays in the tray). |
+| `--autostart` | Start the app with the desktop session (it stays in the tray). Can also be toggled later in **Settings → Service & boot**. |
 | `--server-only` | Install only the daemon and the browser dashboard. |
 | `--no-service` | Do not install or start the systemd user service. |
 | `--uninstall` | Remove the app, the daemon, and the systemd user unit. |
@@ -152,6 +153,11 @@ same server — and the daemon verifies that the tunnel really carries traffic.
 If the remembered server is down, the other servers of the profile are tried
 until one answers, and that one is remembered for the next start. A connection
 that was closed on purpose stays closed.
+
+The service and the app start on boot independently: **Settings → Service &
+boot** has a toggle for each. "Start service on boot" controls the systemd
+unit, "Start app on boot" controls the desktop session entry that brings the
+tray icon back.
 
 After installing you get three commands:
 

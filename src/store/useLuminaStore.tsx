@@ -19,6 +19,7 @@ import {
   setServerUrl as persistServerUrl,
 } from "../lib/tauri";
 import type {
+  AppAutostartStatus,
   AppSettings,
   AuthStatus,
   ConnectionSnapshot,
@@ -254,6 +255,7 @@ interface LuminaContextValue {
   serviceReachable: boolean;
   authStatus: AuthStatus | null;
   serviceStatus: ServiceStatus | null;
+  appAutostart: AppAutostartStatus | null;
   updateServerUrl: (url: string) => Promise<void>;
   checkConnectionAndAuth: () => Promise<void>;
   login: (username: string, password: string, remember: boolean) => Promise<void>;
@@ -263,6 +265,7 @@ interface LuminaContextValue {
   disableAuth: (currentPassword: string) => Promise<void>;
   refreshServiceStatus: () => Promise<void>;
   toggleStartOnBoot: (enabled: boolean) => Promise<void>;
+  toggleAppAutostart: (enabled: boolean) => Promise<void>;
   startLocalService: () => Promise<void>;
   stopLocalService: () => Promise<void>;
   restartLocalService: () => Promise<void>;
@@ -329,6 +332,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const [serviceReachable, setServiceReachable] = useState(true);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null);
+  const [appAutostart, setAppAutostart] = useState<AppAutostartStatus | null>(null);
   const [toast, setToast] = useState<{
     message: string;
     kind: "info" | "error" | "success";
@@ -346,11 +350,17 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const refreshAutostartStatus = useCallback(async () => {
+    const local = await localService.getAutostartStatus().catch(() => null);
+    setAppAutostart(local);
+  }, []);
+
   const refreshServiceStatus = useCallback(async () => {
     try {
       const local = await localService.getStatus();
       if (local) {
         setServiceStatus(local);
+        await refreshAutostartStatus();
         return;
       }
       const remote = await api.getServiceStatus();
@@ -358,7 +368,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore if unreachable or unauthenticated
     }
-  }, []);
+  }, [refreshAutostartStatus]);
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -397,6 +407,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       } else {
         const local = await localService.getStatus().catch(() => null);
         if (local) setServiceStatus(local);
+        await refreshAutostartStatus();
         setLoading(false);
       }
     } catch {
@@ -404,9 +415,10 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       setAuthStatus(null);
       const local = await localService.getStatus().catch(() => null);
       if (local) setServiceStatus(local);
+      await refreshAutostartStatus();
       setLoading(false);
     }
-  }, [refreshBootstrap, refreshServiceStatus]);
+  }, [refreshBootstrap, refreshServiceStatus, refreshAutostartStatus]);
 
   const updateServerUrl = useCallback(
     async (url: string) => {
@@ -473,6 +485,24 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
           enabled
             ? "luminad service will start on boot"
             : "Start on boot disabled",
+          "success"
+        );
+      } catch (err) {
+        showToast(String(err), "error");
+      }
+    },
+    [showToast]
+  );
+
+  const toggleAppAutostart = useCallback(
+    async (enabled: boolean) => {
+      try {
+        const st = await localService.setAutostartEnabled(enabled);
+        setAppAutostart(st);
+        showToast(
+          enabled
+            ? "Lumina will start with your session"
+            : "Lumina will no longer start with your session",
           "success"
         );
       } catch (err) {
@@ -1246,6 +1276,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     serviceReachable,
     authStatus,
     serviceStatus,
+    appAutostart,
     updateServerUrl,
     checkConnectionAndAuth,
     login,
@@ -1255,6 +1286,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     disableAuth,
     refreshServiceStatus,
     toggleStartOnBoot,
+    toggleAppAutostart,
     startLocalService,
     stopLocalService,
     restartLocalService,
