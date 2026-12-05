@@ -384,6 +384,7 @@ export interface ProxyGroup {
   enabled: boolean;
   lastTestAt?: string | null;
   lastRunAt?: string | null;
+  lastUpdateAt?: string | null;
   lastSpeedTestAt?: string | null;
   lastSummary?: string | null;
 }

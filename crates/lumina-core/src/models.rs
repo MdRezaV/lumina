@@ -232,6 +232,7 @@ pub struct ProxyGroup {
     pub enabled: bool,
     pub last_test_at: Option<String>,
     pub last_run_at: Option<String>,
+    pub last_update_at: Option<String>,
     pub last_speed_test_at: Option<String>,
     pub last_summary: Option<String>,
 }
@@ -249,6 +250,7 @@ impl Default for ProxyGroup {
             enabled: true,
             last_test_at: None,
             last_run_at: None,
+            last_update_at: None,
             last_speed_test_at: None,
             last_summary: None,
         }

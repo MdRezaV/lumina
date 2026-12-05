@@ -24,12 +24,12 @@ use crate::latency::{
     test_upload_via_http_proxy,
 };
 use crate::models::{
-    ActiveAutoNode, AppSettings, BootstrapState, ChainConfig, ChainStatus, ConnectionSnapshot,
-    ConnectionStatus, CoreInfo, CoreType, GroupAutoPolicy, GroupKind, GroupView,
-    LatencyTestResult, LogEntry, LogLevel,
-    LuminaEvent, PersistedState, Profile, ProxyGroup, ProxyMode, ProxyNode, RouteRule,
-    ServerRef, ServiceStatus, Setup, SetupView, SpeedTestDirection,
-    SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig, XrayGroupPlan,
+    ActiveAutoNode, AppSettings, BootstrapState, ChainConfig, ChainMode, ChainStatus,
+    ConnectionSnapshot, ConnectionStatus, CoreInfo, CoreType, GroupAutoPolicy, GroupKind,
+    GroupView, LatencyTestResult, LogEntry, LogLevel, LuminaEvent, PersistedState, Profile,
+    ProxyGroup, ProxyMode, ProxyNode, RouteRule, ServerRef, ServiceStatus, Setup, SetupView,
+    SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
+    XrayGroupPlan,
 };
 use crate::parser::{
     decode_profile_title, detect_country_code, parse_content, parse_subscription_userinfo,
@@ -2476,6 +2476,55 @@ impl LuminaRuntime {
             .collect()
     }
 
+    /// The setups whose active group uses `hop_group_id` as a chain hop.
+    async fn setups_using_group_as_hop(&self, hop_group_id: &str) -> Vec<String> {
+        let target = format!("group:{hop_group_id}");
+        let groups = self.groups.lock().await.clone();
+        let hop_users: HashSet<String> = groups
+            .iter()
+            .filter(|g| match g.chain.status {
+                ChainStatus::Unblocker => {
+                    g.chain.unblocker_mode == ChainMode::Profile
+                        && g.chain.unblocker_profile_id.as_deref() == Some(target.as_str())
+                }
+                ChainStatus::ExtraSecurity => {
+                    g.chain.extra_security_mode == ChainMode::Profile
+                        && g.chain.extra_security_profile_id.as_deref() == Some(target.as_str())
+                }
+                ChainStatus::None => false,
+            })
+            .map(|g| g.id.clone())
+            .collect();
+        if hop_users.is_empty() {
+            return Vec::new();
+        }
+        self.setups
+            .lock()
+            .await
+            .iter()
+            .filter(|s| {
+                s.group_id
+                    .as_ref()
+                    .map(|gid| hop_users.contains(gid))
+                    .unwrap_or(false)
+            })
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    async fn reconnect_connected_setups(&self, setup_ids: Vec<String>) {
+        for setup_id in setup_ids {
+            let core = self.core_for(&setup_id).await;
+            let connected = {
+                let guard = core.lock().await;
+                guard.connection.status == ConnectionStatus::Connected
+            };
+            if connected {
+                let _ = self.connect_setup(&setup_id).await;
+            }
+        }
+    }
+
     /// The running cores that carry a group. Every setup that uses the group
     /// shares the same server, so all of them are switched together.
     async fn cores_using_group(&self, group_id: &str) -> Vec<(SharedCore, u16)> {
@@ -2888,6 +2937,9 @@ impl LuminaRuntime {
             );
         }
 
+        self.reconnect_connected_setups(self.setups_using_group_as_hop(&group_id).await)
+            .await;
+
         self.group_view(&group_id)
             .await
             .ok_or_else(|| "Group not found.".to_string())
@@ -2967,6 +3019,7 @@ impl LuminaRuntime {
         group.auto = policy;
         if !was_enabled && group.auto.enabled {
             group.last_run_at = None;
+            group.last_update_at = None;
         }
         self.store_groups(groups).await?;
         self.group_view(&group_id)
@@ -2986,6 +3039,8 @@ impl LuminaRuntime {
             .ok_or_else(|| "Group not found.".to_string())?;
         group.chain = chain;
         self.store_groups(groups).await?;
+        self.reconnect_connected_setups(self.setups_using_group(&group_id).await)
+            .await;
         self.group_view(&group_id)
             .await
             .ok_or_else(|| "Group not found.".to_string())
@@ -3028,7 +3083,9 @@ impl LuminaRuntime {
         }
 
         let mut note = String::new();
+        let mut refreshed_subs = false;
         if refresh_subscriptions && !group.profile_ids.is_empty() {
+            refreshed_subs = true;
             let profiles = self.profiles.lock().await.clone();
             let followed: Vec<String> = group
                 .profile_ids
@@ -3057,7 +3114,7 @@ impl LuminaRuntime {
         let servers = group_servers(&group, &profiles);
         if servers.all.is_empty() {
             let summary = format!("{note}this group follows no subscription yet.");
-            self.record_group_run(group_id, &summary).await;
+            self.record_group_run(group_id, &summary, refreshed_subs).await;
             return Ok(summary);
         }
 
@@ -3117,7 +3174,7 @@ impl LuminaRuntime {
         );
         if !plan.sane {
             let summary = format!("{note}no server answered, the group was left unchanged.");
-            self.record_group_run(group_id, &summary).await;
+            self.record_group_run(group_id, &summary, refreshed_subs).await;
             return Ok(summary);
         }
 
@@ -3152,16 +3209,23 @@ impl LuminaRuntime {
                 }
                 let now = Utc::now().to_rfc3339();
                 group.last_run_at = Some(now.clone());
-                group.last_test_at = Some(now);
+                group.last_test_at = Some(now.clone());
+                if refreshed_subs {
+                    group.last_update_at = Some(now);
+                }
                 group.last_summary = Some(summary.clone());
             }
             self.store_groups(groups).await?;
         }
 
-        // Point the tunnel at the server the group picked. The core keeps
-        // running: the traffic is never interrupted.
-        if !self.setups_using_group(group_id).await.is_empty() {
-            if let Err(err) = self.apply_group_choice(group_id).await {
+        // Point the tunnel at the server the group picked. When subscriptions
+        // refreshed, reconnect connected setups so new servers enter the core
+        // config; otherwise switch in-place without interrupting traffic.
+        let direct_setups = self.setups_using_group(group_id).await;
+        if !direct_setups.is_empty() {
+            if refreshed_subs {
+                self.reconnect_connected_setups(direct_setups).await;
+            } else if let Err(err) = self.apply_group_choice(group_id).await {
                 let core = self.default_core().await;
                 let mut guard = core.lock().await;
                 push_log(
@@ -3178,6 +3242,13 @@ impl LuminaRuntime {
                 }
                 let _ = self.store_groups(groups).await;
             }
+        }
+
+        // Any setup whose group uses this group as a chain hop needs its
+        // config rebuilt so the hop uses the updated servers / active pick.
+        let hop_setups = self.setups_using_group_as_hop(group_id).await;
+        if !hop_setups.is_empty() {
+            self.reconnect_connected_setups(hop_setups).await;
         }
 
         {
@@ -3321,12 +3392,15 @@ impl LuminaRuntime {
     }
 
     /// Remembers when a group was last looked after and what came out of it.
-    async fn record_group_run(&self, group_id: &str, summary: &str) {
+    async fn record_group_run(&self, group_id: &str, summary: &str, refreshed_subs: bool) {
         let now = Utc::now().to_rfc3339();
         let mut groups = self.groups.lock().await.clone();
         if let Some(group) = groups.iter_mut().find(|g| g.id == group_id) {
             group.last_run_at = Some(now.clone());
-            group.last_test_at = Some(now);
+            group.last_test_at = Some(now.clone());
+            if refreshed_subs {
+                group.last_update_at = Some(now);
+            }
             group.last_summary = Some(summary.to_string());
         }
         let _ = self.store_groups(groups).await;
@@ -3501,7 +3575,7 @@ impl LuminaRuntime {
         let now = Utc::now();
         let mut due = Vec::new();
         for group in groups {
-            if !group.auto.enabled || !group.auto.speed_test_enabled {
+            if !group.enabled || !group.auto.enabled || !group.auto.speed_test_enabled {
                 continue;
             }
             let interval = group.auto.speed_test_interval_hours.clamp(1, 168) as i64 * 60;
@@ -3528,7 +3602,7 @@ impl LuminaRuntime {
         let now = Utc::now();
         let mut due = Vec::new();
         for group in groups {
-            if !group.auto.enabled {
+            if !group.enabled || !group.auto.enabled {
                 continue;
             }
             let interval = group.auto.test_minutes.clamp(5, 1440) as i64;
@@ -3545,10 +3619,17 @@ impl LuminaRuntime {
             if !is_due {
                 continue;
             }
-            // The subscriptions are refreshed on their own cadence.
+            // The subscriptions are refreshed on their own cadence, tracked
+            // separately from test_minutes so frequent tests don't starve
+            // subscription refreshes.
+            let last_update = group
+                .last_update_at
+                .as_ref()
+                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                .map(|value| value.with_timezone(&Utc));
             let refresh = group.auto.update_hours > 0
-                && minutes_since_last
-                    .map(|minutes| minutes >= group.auto.update_hours as i64 * 60)
+                && last_update
+                    .map(|last| (now - last).num_minutes() >= group.auto.update_hours as i64 * 60)
                     .unwrap_or(true);
             due.push((group.id, refresh));
         }
@@ -3913,6 +3994,61 @@ mod tests {
         // The group the tunnel ran through is still bound to the setup.
         let setups = rt.setup_list().await;
         assert_eq!(setups[0].group_id.as_deref(), Some(group_id.as_str()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn due_group_runs_tracks_subscription_refresh_separately_and_includes_hop_groups() {
+        let dir = temp_dir("due-groups");
+        let (rt, main_gid) = runtime_with_group(dir.clone()).await;
+        let hop = rt
+            .create_group("HOP".into(), GroupKind::UrlTest, vec!["p1".into()])
+            .await
+            .unwrap();
+        let hop_gid = hop.group.id;
+
+        // Bind main group to default setup, and have main group use hop_gid as unblocker.
+        rt.set_active_group(Some(main_gid.clone())).await.unwrap();
+        rt.save_group_chain(
+            main_gid.clone(),
+            ChainConfig {
+                status: ChainStatus::Unblocker,
+                extra_security_mode: ChainMode::Warp,
+                extra_security_profile_id: None,
+                unblocker_mode: ChainMode::Profile,
+                unblocker_profile_id: Some(format!("group:{hop_gid}")),
+            },
+        )
+        .await
+        .unwrap();
+
+        let hop_setups = rt.setups_using_group_as_hop(&hop_gid).await;
+        assert_eq!(hop_setups.len(), 1);
+
+        // Enable auto-management on hop_gid with test_minutes=60 and update_hours=6.
+        // Simulate last_run_at 65m ago, last_update_at 7h ago -> both test and refresh are due.
+        let now = Utc::now();
+        {
+            let mut groups = rt.groups.lock().await;
+            let g = groups.iter_mut().find(|g| g.id == hop_gid).unwrap();
+            g.auto.enabled = true;
+            g.auto.test_minutes = 60;
+            g.auto.update_hours = 6;
+            g.last_run_at = Some((now - chrono::Duration::minutes(65)).to_rfc3339());
+            g.last_update_at = Some((now - chrono::Duration::hours(7)).to_rfc3339());
+        }
+        let due = rt.due_group_runs().await;
+        assert!(due.contains(&(hop_gid.clone(), true)));
+
+        // If last_update_at was 2h ago, test is due but refresh is false.
+        {
+            let mut groups = rt.groups.lock().await;
+            let g = groups.iter_mut().find(|g| g.id == hop_gid).unwrap();
+            g.last_update_at = Some((now - chrono::Duration::hours(2)).to_rfc3339());
+        }
+        let due = rt.due_group_runs().await;
+        assert!(due.contains(&(hop_gid, false)));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
