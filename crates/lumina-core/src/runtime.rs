@@ -1053,7 +1053,29 @@ impl LuminaRuntime {
                 s.prefer_tcp_ping,
             )
         };
-        let effective_clash_port = if prefer_tcp { None } else { clash_port };
+        let default_chain_active = self
+            .default_group_id()
+            .await
+            .and_then(|gid| {
+                // Checked synchronously below via try_lock or awaited before.
+                Some(gid)
+            });
+        let has_active_chain = match default_chain_active {
+            Some(gid) => self
+                .groups
+                .lock()
+                .await
+                .iter()
+                .find(|g| g.id == gid)
+                .map(|g| g.chain.status != ChainStatus::None)
+                .unwrap_or(false),
+            None => false,
+        };
+        let effective_clash_port = if prefer_tcp && !has_active_chain {
+            None
+        } else {
+            clash_port
+        };
         let node_name = node.name.clone();
         let result = test_all_nodes(
             &[node],
@@ -1125,7 +1147,29 @@ impl LuminaRuntime {
                 s.prefer_tcp_ping,
             )
         };
-        let effective_clash_port = if prefer_tcp { None } else { clash_port };
+        let default_chain_active = self
+            .default_group_id()
+            .await
+            .and_then(|gid| {
+                // Checked synchronously below via try_lock or awaited before.
+                Some(gid)
+            });
+        let has_active_chain = match default_chain_active {
+            Some(gid) => self
+                .groups
+                .lock()
+                .await
+                .iter()
+                .find(|g| g.id == gid)
+                .map(|g| g.chain.status != ChainStatus::None)
+                .unwrap_or(false),
+            None => false,
+        };
+        let effective_clash_port = if prefer_tcp && !has_active_chain {
+            None
+        } else {
+            clash_port
+        };
         let results = test_all_nodes(
             &nodes,
             effective_clash_port,
@@ -3421,34 +3465,44 @@ impl LuminaRuntime {
         let retries = settings_snapshot.latency_test_retries as usize;
         let prefer_tcp = settings_snapshot.prefer_tcp_ping;
 
-        let (connected, clash_port, active_core) = {
-            let core = self.default_core().await;
-            let guard = core.lock().await;
-            (
-                guard.connection.status == ConnectionStatus::Connected,
-                guard.clash_api_port,
-                guard.active_core.clone(),
-            )
-        };
-
         let nodes: Vec<ProxyNode> = candidates.iter().map(|(_, node)| node.clone()).collect();
-        let use_core = connected && active_core == CoreType::SingBox && !prefer_tcp;
-        let clash_port = if use_core {
-            let configured = self.configured_node_ids().await;
-            if nodes.iter().all(|node| configured.contains(&node.id)) {
-                Some(clash_port)
+        let has_chain = group.chain.status != ChainStatus::None;
+        let clash_port = if has_chain {
+            let mut found = None;
+            for (core, port) in self.cores_using_group(&group.id).await {
+                let guard = core.lock().await;
+                if guard.active_core == CoreType::SingBox
+                    && nodes.iter().all(|n| guard.configured_nodes.contains(&n.id))
+                {
+                    found = Some(port);
+                    break;
+                }
+            }
+            found
+        } else {
+            let (connected, clash_port, active_core) = {
+                let core = self.default_core().await;
+                let guard = core.lock().await;
+                (
+                    guard.connection.status == ConnectionStatus::Connected,
+                    guard.clash_api_port,
+                    guard.active_core.clone(),
+                )
+            };
+            let use_core = connected && active_core == CoreType::SingBox && !prefer_tcp;
+            if use_core {
+                let configured = self.configured_node_ids().await;
+                if nodes.iter().all(|node| configured.contains(&node.id)) {
+                    Some(clash_port)
+                } else {
+                    None
+                }
             } else {
                 None
             }
-        } else {
-            None
         };
 
-        if clash_port.is_none()
-            && group.chain.status != ChainStatus::None
-            && !prefer_tcp
-            && settings_snapshot.core_type == CoreType::SingBox
-        {
+        if clash_port.is_none() && has_chain {
             if let (Ok(m), Ok(h), Ok(a)) = (pick_free_port(), pick_free_port(), pick_free_port()) {
                 let all_profiles = self.profiles.lock().await.clone();
                 let groups = self.groups.lock().await.clone();
@@ -3464,6 +3518,7 @@ impl LuminaRuntime {
                     auto_update_hours: 0,
                 };
                 let mut eph_settings = settings_snapshot.clone();
+                eph_settings.core_type = CoreType::SingBox;
                 eph_settings.proxy_mode = ProxyMode::ProxyOnly;
                 eph_settings.allow_lan = false;
                 eph_settings.mixed_port = m;
