@@ -1277,7 +1277,7 @@ impl LuminaRuntime {
                     generate_singbox_config(&profile, &all_profiles, &eph_settings, &[], &[], None)
                 }
                 CoreType::Xray | CoreType::PattCore => {
-                    generate_xray_config(&profile, &all_profiles, &eph_settings, &[], None, None)?
+                    generate_xray_config(&profile, &all_profiles, &eph_settings, &[], None, None, &[], None)?
                 }
             };
             let spawned = spawn_ephemeral_core(
@@ -1583,7 +1583,7 @@ impl LuminaRuntime {
                                 eph_settings.mixed_port = m;
                                 eph_settings.http_port = h;
                                 eph_settings.clash_api_port = a;
-                                match generate_xray_config(profile, &all_profiles, &eph_settings, &[], None, None) {
+                                match generate_xray_config(profile, &all_profiles, &eph_settings, &[], None, None, &[], None) {
                                     Ok(cfg) => {
                                         match spawn_ephemeral_core(&app_data_dir, &eph_settings, cfg, "batch-xray").await {
                                             Ok((mut child, path)) => {
@@ -1879,7 +1879,7 @@ impl LuminaRuntime {
                             eph_settings.mixed_port = m;
                             eph_settings.http_port = h;
                             eph_settings.clash_api_port = a;
-                            match generate_xray_config(&single, &[single.clone()], &eph_settings, &[], None, None)
+                            match generate_xray_config(&single, &[single.clone()], &eph_settings, &[], None, None, &[], None)
                             {
                                 Ok(cfg) => match spawn_ephemeral_core(
                                     &app_data_dir,
@@ -2150,6 +2150,8 @@ impl LuminaRuntime {
                 &rules,
                 group_node.as_ref(),
                 xray_group.as_ref(),
+                &plans,
+                group_id.as_deref(),
             )?,
         };
 
@@ -2402,6 +2404,8 @@ impl LuminaRuntime {
                 &rules,
                 group_node.as_ref(),
                 xray_group.as_ref(),
+                &plans,
+                active_group_id.as_deref(),
             )?,
         };
         serde_json::to_string_pretty(&cfg).map_err(|e| format!("Serialization failed: {e}"))

@@ -1,10 +1,11 @@
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+use crate::config_gen::node_tag;
 use crate::models::{
-    AppSettings, ChainMode, ChainStatus, CoreLogLevel, GroupKind, Ipv6Mode, Profile, ProxyMode,
-    ProxyNode, ProxyProtocol, RegionPreset, RouteRule, RuleAction, RuleMatchType, WarpConfig,
-    XrayGroupPlan,
+    AppSettings, ChainMode, ChainStatus, CoreLogLevel, GroupKind, GroupPlan, Ipv6Mode, Profile,
+    ProxyMode, ProxyNode, ProxyProtocol, RegionPreset, RouteRule, RuleAction, RuleMatchType,
+    WarpConfig, XrayGroupPlan,
 };
 
 fn is_private_host(host: &str) -> bool {
@@ -327,10 +328,27 @@ fn build_xray_warp_outbound(tag: &str, warp: &WarpConfig, dialer_proxy: Option<&
 
 fn resolve_chain_profile_node<'a>(
     all_profiles: &'a [Profile],
+    groups: &'a [GroupPlan],
     profile_id: Option<&String>,
     main_profile_id: &str,
+    active_group_id: Option<&str>,
 ) -> Option<&'a ProxyNode> {
     let pid = profile_id?;
+    if let Some(gid) = pid.strip_prefix("group:") {
+        if active_group_id == Some(gid) {
+            return None;
+        }
+        let plan = groups.iter().find(|g| g.id == gid)?;
+        return plan
+            .default_tag
+            .as_ref()
+            .and_then(|dt| {
+                plan.members
+                    .iter()
+                    .find(|n| node_tag(n) == *dt && is_xray_supported(n))
+            })
+            .or_else(|| plan.members.iter().find(|n| is_xray_supported(n)));
+    }
     if pid == main_profile_id {
         return None;
     }
@@ -352,6 +370,7 @@ fn format_xray_dns_server(raw: &str) -> Value {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn generate_xray_config(
     profile: &Profile,
     all_profiles: &[Profile],
@@ -359,6 +378,8 @@ pub fn generate_xray_config(
     rules: &[RouteRule],
     group_node: Option<&ProxyNode>,
     group: Option<&XrayGroupPlan>,
+    groups: &[GroupPlan],
+    active_group_id: Option<&str>,
 ) -> Result<Value, String> {
     let active_node = match group_node {
         // A group points at one of its servers: that server carries the traffic.
@@ -473,8 +494,10 @@ pub fn generate_xray_config(
             ChainMode::Profile => {
                 if let Some(node) = resolve_chain_profile_node(
                     all_profiles,
+                    groups,
                     settings.unblocker_profile_id.as_ref(),
                     &profile.id,
+                    active_group_id,
                 ) {
                     outbounds.push(build_xray_node_outbound(
                         "unblocker-out",
@@ -501,8 +524,10 @@ pub fn generate_xray_config(
             ChainMode::Profile => {
                 if let Some(node) = resolve_chain_profile_node(
                     all_profiles,
+                    groups,
                     settings.extra_security_profile_id.as_ref(),
                     &profile.id,
+                    active_group_id,
                 ) {
                     outbounds.push(build_xray_node_outbound(
                         "extra-security-out",
@@ -860,7 +885,7 @@ mod tests {
             note: None,
         }];
 
-        let cfg = generate_xray_config(&profile, std::slice::from_ref(&profile), &settings, &rules, None, None)
+        let cfg = generate_xray_config(&profile, std::slice::from_ref(&profile), &settings, &rules, None, None, &[], None)
             .expect("should generate xray config");
         assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 3);
         assert_eq!(cfg["outbounds"][0]["tag"], "proxy");
@@ -888,7 +913,7 @@ mod tests {
             auto_select: false,
             ..Default::default()
         };
-        let err = generate_xray_config(&profile, &[], &settings, &[], None, None).unwrap_err();
+        let err = generate_xray_config(&profile, &[], &settings, &[], None, None, &[], None).unwrap_err();
         assert!(err.contains("not supported by Xray core"));
     }
 
@@ -905,12 +930,53 @@ mod tests {
             core_type: CoreType::Xray,
             ..Default::default()
         };
-        let cfg = generate_xray_config(&profile, &[], &settings, &[], None, None).unwrap();
+        let cfg = generate_xray_config(&profile, &[], &settings, &[], None, None, &[], None).unwrap();
         let stream = &cfg["outbounds"][0]["streamSettings"];
         assert_eq!(stream["network"], "xhttp");
         assert_eq!(stream["xhttpSettings"]["mode"], "stream-one");
         assert_eq!(stream["xhttpSettings"]["path"], "/h2path");
         assert_eq!(stream["xhttpSettings"]["host"], "cdn.example.com");
         assert!(stream.get("httpSettings").is_none());
+    }
+
+    #[test]
+    fn resolves_group_hop_profile_for_xray() {
+        let profile = sample_profile();
+        let plan = GroupPlan {
+            id: "g-hop".into(),
+            name: "Hop Group".into(),
+            kind: GroupKind::Select,
+            members: vec![profile.nodes[0].clone()],
+            default_tag: Some("node-n1".into()),
+            managed: false,
+        };
+        let settings = AppSettings {
+            core_type: CoreType::Xray,
+            chain_status: ChainStatus::Unblocker,
+            unblocker_mode: ChainMode::Profile,
+            unblocker_profile_id: Some("group:g-hop".into()),
+            ..Default::default()
+        };
+        let cfg = generate_xray_config(
+            &profile,
+            &[],
+            &settings,
+            &[],
+            None,
+            None,
+            std::slice::from_ref(&plan),
+            None,
+        )
+        .expect("should generate xray config with group hop");
+        let outbounds = cfg["outbounds"].as_array().unwrap();
+        assert!(outbounds.iter().any(|o| o["tag"] == "unblocker-out"));
+        let proxy = outbounds
+            .iter()
+            .find(|o| o["tag"] == "proxy")
+            .expect("proxy outbound");
+        assert_eq!(
+            proxy["streamSettings"]["sockopt"]["dialerProxy"],
+            "unblocker-out"
+        );
     }
 }

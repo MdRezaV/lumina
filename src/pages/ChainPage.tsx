@@ -31,6 +31,7 @@ export function ChainPage() {
   const {
     profiles,
     activeProfile,
+    groups,
     setups,
     defaultSetup,
     settings,
@@ -63,6 +64,19 @@ export function ChainPage() {
   const mainProfile =
     profiles.find((p) => p.id === setup?.profileId) ?? activeProfile;
   const secondaryProfiles = profiles.filter((p) => p.id !== mainProfile?.id);
+  const hopGroups = groups.filter(
+    (g) => g.group.enabled && g.group.id !== setup?.groupId,
+  );
+  const hopOptions = [
+    ...secondaryProfiles.map((p) => ({
+      value: p.id,
+      label: `${p.name} (${p.nodes.length} servers)`,
+    })),
+    ...hopGroups.map((g) => ({
+      value: `group:${g.group.id}`,
+      label: `${g.group.name} (Group · ${g.servers.length} servers)`,
+    })),
+  ];
 
   const saveChain = async (
     patch: Partial<NonNullable<typeof chain>>,
@@ -172,27 +186,31 @@ export function ChainPage() {
   const renderProfileSelector = (
     selectedId: string | null | undefined,
     onSelect: (id: string) => void,
-  ) => (
-    <div className="flex flex-col gap-1.5 border-t border-hairline pt-4">
-      <FieldLabel htmlFor="hop-profile">Hop profile</FieldLabel>
-      {secondaryProfiles.length === 0 ? (
-        <p className="text-[13px] text-muted-foreground">
-          Add a second profile to use it as a chain hop.
-        </p>
-      ) : (
-        <SelectField
-          value={selectedId ?? secondaryProfiles[0].id}
-          onValueChange={onSelect}
-          options={secondaryProfiles.map((p) => ({
-            value: p.id,
-            label: `${p.name} (${p.nodes.length} servers)`,
-          }))}
-          id="hop-profile"
-          className="w-full"
-        />
-      )}
-    </div>
-  );
+  ) => {
+    const resolvedValue =
+      selectedId && hopOptions.some((o) => o.value === selectedId)
+        ? selectedId
+        : hopOptions[0]?.value;
+
+    return (
+      <div className="flex flex-col gap-1.5 border-t border-hairline pt-4">
+        <FieldLabel htmlFor="hop-profile">Hop profile</FieldLabel>
+        {hopOptions.length === 0 ? (
+          <p className="text-[13px] text-muted-foreground">
+            Add a second profile or a group to use it as a chain hop.
+          </p>
+        ) : (
+          <SelectField
+            value={resolvedValue!}
+            onValueChange={onSelect}
+            options={hopOptions}
+            id="hop-profile"
+            className="w-full"
+          />
+        )}
+      </div>
+    );
+  };
 
   const renderModeBar = (
     mode: ChainMode,
@@ -283,7 +301,17 @@ export function ChainPage() {
                 {isUnblocker && chain && (
                   <div className="mt-4 flex flex-col gap-4">
                     {renderModeBar(chain.unblockerMode, (m) =>
-                      saveChain({ unblockerMode: m }),
+                      saveChain({
+                        unblockerMode: m,
+                        ...(m === "profile" &&
+                        (!chain.unblockerProfileId ||
+                          !hopOptions.some(
+                            (o) => o.value === chain.unblockerProfileId,
+                          )) &&
+                        hopOptions[0]
+                          ? { unblockerProfileId: hopOptions[0].value }
+                          : {}),
+                      }),
                     )}
                     {chain.unblockerMode === "warp"
                       ? renderWarpControls()
@@ -351,7 +379,17 @@ export function ChainPage() {
                 {isExtra && chain && (
                   <div className="mt-4 flex flex-col gap-4">
                     {renderModeBar(chain.extraSecurityMode, (m) =>
-                      saveChain({ extraSecurityMode: m }),
+                      saveChain({
+                        extraSecurityMode: m,
+                        ...(m === "profile" &&
+                        (!chain.extraSecurityProfileId ||
+                          !hopOptions.some(
+                            (o) => o.value === chain.extraSecurityProfileId,
+                          )) &&
+                        hopOptions[0]
+                          ? { extraSecurityProfileId: hopOptions[0].value }
+                          : {}),
+                      }),
                     )}
                     {chain.extraSecurityMode === "warp"
                       ? renderWarpControls()

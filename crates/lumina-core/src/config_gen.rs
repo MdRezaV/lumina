@@ -372,6 +372,98 @@ fn resolve_chain_profile_node<'a>(
         .or_else(|| p.nodes.first())
 }
 
+fn build_chain_group_outbound(
+    tag: &str,
+    node_prefix: &str,
+    detour: Option<&str>,
+    plan: &GroupPlan,
+    settings: &AppSettings,
+    test_url: &str,
+    outbounds: &mut Vec<Value>,
+) -> bool {
+    if plan.members.is_empty() {
+        return false;
+    }
+    let mut hop_tags = Vec::with_capacity(plan.members.len());
+    for member in &plan.members {
+        let mtag = format!("{node_prefix}{}", node_tag(member));
+        let mut ob = build_node_outbound(member, settings);
+        ob["tag"] = json!(mtag);
+        if let Some(d) = detour {
+            ob["detour"] = json!(d);
+        }
+        outbounds.push(ob);
+        hop_tags.push(mtag);
+    }
+    if plan.kind == GroupKind::Select {
+        let default = plan
+            .default_tag
+            .as_ref()
+            .map(|dt| format!("{node_prefix}{dt}"))
+            .filter(|dt| hop_tags.contains(dt))
+            .unwrap_or_else(|| hop_tags[0].clone());
+        outbounds.push(json!({
+            "type": "selector",
+            "tag": tag,
+            "outbounds": hop_tags,
+            "default": default
+        }));
+    } else {
+        outbounds.push(json!({
+            "type": "urltest",
+            "tag": tag,
+            "outbounds": hop_tags,
+            "url": test_url,
+            "interval": format!("{}s", settings.url_test_interval_secs.max(30)),
+            "tolerance": settings.url_test_tolerance_ms
+        }));
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_chain_profile_hop(
+    tag: &str,
+    node_prefix: &str,
+    detour: Option<&str>,
+    target_id: Option<&String>,
+    main_profile_id: &str,
+    all_profiles: &[Profile],
+    groups: &[GroupPlan],
+    active_group_id: Option<&str>,
+    settings: &AppSettings,
+    test_url: &str,
+    outbounds: &mut Vec<Value>,
+) -> bool {
+    if let Some(gid) = target_id.and_then(|id| id.strip_prefix("group:")) {
+        if active_group_id == Some(gid) {
+            return false;
+        }
+        if let Some(plan) = groups.iter().find(|g| g.id == gid) {
+            return build_chain_group_outbound(
+                tag,
+                node_prefix,
+                detour,
+                plan,
+                settings,
+                test_url,
+                outbounds,
+            );
+        }
+        return false;
+    }
+    if let Some(node) = resolve_chain_profile_node(all_profiles, target_id, main_profile_id) {
+        let mut ob = build_node_outbound(node, settings);
+        ob["tag"] = json!(tag);
+        if let Some(d) = detour {
+            ob["detour"] = json!(d);
+        }
+        outbounds.push(ob);
+        return true;
+    }
+    false
+}
+
 pub fn generate_singbox_config(
     profile: &Profile,
     all_profiles: &[Profile],
@@ -551,14 +643,19 @@ pub fn generate_singbox_config(
                 }
             }
             ChainMode::Profile => {
-                if let Some(node) = resolve_chain_profile_node(
-                    all_profiles,
+                if apply_chain_profile_hop(
+                    "unblocker-out",
+                    "unblocker-",
+                    None,
                     settings.unblocker_profile_id.as_ref(),
                     &profile.id,
+                    all_profiles,
+                    groups,
+                    active_group_id,
+                    settings,
+                    test_url,
+                    &mut outbounds,
                 ) {
-                    let mut ob = build_node_outbound(node, settings);
-                    ob["tag"] = json!("unblocker-out");
-                    outbounds.push(ob);
                     main_detour = Some("unblocker-out".to_string());
                 }
             }
@@ -575,15 +672,19 @@ pub fn generate_singbox_config(
                 }
             }
             ChainMode::Profile => {
-                if let Some(node) = resolve_chain_profile_node(
-                    all_profiles,
+                if apply_chain_profile_hop(
+                    "extra-security-out",
+                    "extra-security-",
+                    Some("proxy"),
                     settings.extra_security_profile_id.as_ref(),
                     &profile.id,
+                    all_profiles,
+                    groups,
+                    active_group_id,
+                    settings,
+                    test_url,
+                    &mut outbounds,
                 ) {
-                    let mut ob = build_node_outbound(node, settings);
-                    ob["tag"] = json!("extra-security-out");
-                    ob["detour"] = json!("proxy");
-                    outbounds.push(ob);
                     route_final = "extra-security-out".to_string();
                 }
             }
@@ -925,5 +1026,95 @@ mod tests {
             .expect("group outbound");
         assert_eq!(group["type"], "urltest");
         assert_eq!(group["outbounds"], json!(["node-n1", "node-n2"]));
+    }
+
+    #[test]
+    fn generates_group_hop_for_unblocker_and_extra_security() {
+        let profile = sample_profile();
+        let plan = GroupPlan {
+            id: "g-hop".into(),
+            name: "Hop Group".into(),
+            kind: GroupKind::Select,
+            members: vec![profile.nodes[1].clone()],
+            default_tag: Some("node-n2".into()),
+            managed: false,
+        };
+
+        let unblocker_settings = AppSettings {
+            chain_status: ChainStatus::Unblocker,
+            unblocker_mode: ChainMode::Profile,
+            unblocker_profile_id: Some("group:g-hop".into()),
+            ..Default::default()
+        };
+        let u_cfg = generate_singbox_config(
+            &profile,
+            &[],
+            &unblocker_settings,
+            &[],
+            std::slice::from_ref(&plan),
+            None,
+        );
+        let u_outbounds = u_cfg["outbounds"].as_array().unwrap();
+        let u_group = u_outbounds
+            .iter()
+            .find(|o| o["tag"] == "unblocker-out")
+            .expect("unblocker-out");
+        assert_eq!(u_group["type"], "selector");
+        assert_eq!(u_group["outbounds"], json!(["unblocker-node-n2"]));
+        assert_eq!(u_group["default"], "unblocker-node-n2");
+        let u_member = u_outbounds
+            .iter()
+            .find(|o| o["tag"] == "unblocker-node-n2")
+            .expect("unblocker-node-n2");
+        assert!(u_member.get("detour").is_none());
+        let main_n1 = u_outbounds
+            .iter()
+            .find(|o| o["tag"] == "node-n1")
+            .expect("node-n1");
+        assert_eq!(main_n1["detour"], "unblocker-out");
+
+        let extra_settings = AppSettings {
+            chain_status: ChainStatus::ExtraSecurity,
+            extra_security_mode: ChainMode::Profile,
+            extra_security_profile_id: Some("group:g-hop".into()),
+            ..Default::default()
+        };
+        let e_cfg = generate_singbox_config(
+            &profile,
+            &[],
+            &extra_settings,
+            &[],
+            std::slice::from_ref(&plan),
+            None,
+        );
+        assert_eq!(e_cfg["route"]["final"], "extra-security-out");
+        let e_outbounds = e_cfg["outbounds"].as_array().unwrap();
+        let e_group = e_outbounds
+            .iter()
+            .find(|o| o["tag"] == "extra-security-out")
+            .expect("extra-security-out");
+        assert_eq!(e_group["type"], "selector");
+        assert_eq!(e_group["outbounds"], json!(["extra-security-node-n2"]));
+        let e_member = e_outbounds
+            .iter()
+            .find(|o| o["tag"] == "extra-security-node-n2")
+            .expect("extra-security-node-n2");
+        assert_eq!(e_member["detour"], "proxy");
+
+        // Self-loop guard: active_group_id matching hop group is ignored.
+        let self_cfg = generate_singbox_config(
+            &profile,
+            &[],
+            &extra_settings,
+            &[],
+            std::slice::from_ref(&plan),
+            Some("g-hop"),
+        );
+        assert_eq!(self_cfg["route"]["final"], "proxy");
+        assert!(!self_cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["tag"] == "extra-security-out"));
     }
 }
