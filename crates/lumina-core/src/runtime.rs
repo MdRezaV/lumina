@@ -24,11 +24,11 @@ use crate::latency::{
     test_upload_via_http_proxy,
 };
 use crate::models::{
-    ActiveAutoNode, AppSettings, BootstrapState, ChainStatus, ConnectionSnapshot,
+    ActiveAutoNode, AppSettings, BootstrapState, ChainConfig, ChainStatus, ConnectionSnapshot,
     ConnectionStatus, CoreInfo, CoreType, GroupAutoPolicy, GroupKind, GroupView,
     LatencyTestResult, LogEntry, LogLevel,
     LuminaEvent, PersistedState, Profile, ProxyGroup, ProxyMode, ProxyNode, RouteRule,
-    ServerRef, ServiceStatus, Setup, SetupChain, SetupView, SpeedTestDirection,
+    ServerRef, ServiceStatus, Setup, SetupView, SpeedTestDirection,
     SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig, XrayGroupPlan,
 };
 use crate::parser::{
@@ -101,13 +101,6 @@ fn migrate_to_setup(
         group_id: state.active_group_id.clone(),
         rules: rules.to_vec(),
         region_preset: settings.region_preset,
-        chain: SetupChain {
-            status: settings.chain_status,
-            extra_security_mode: settings.extra_security_mode,
-            extra_security_profile_id: settings.extra_security_profile_id.clone(),
-            unblocker_mode: settings.unblocker_mode,
-            unblocker_profile_id: settings.unblocker_profile_id.clone(),
-        },
         enabled: true,
         autostart: true,
         default: true,
@@ -146,19 +139,30 @@ fn resolve_auto_node(
     })
 }
 
+fn apply_chain_to_settings(settings: &mut AppSettings, chain: &ChainConfig) {
+    settings.chain_status = chain.status;
+    settings.extra_security_mode = chain.extra_security_mode;
+    settings.extra_security_profile_id = chain.extra_security_profile_id.clone();
+    settings.unblocker_mode = chain.unblocker_mode;
+    settings.unblocker_profile_id = chain.unblocker_profile_id.clone();
+}
+
 /// The settings a setup runs with: the global settings with the parts that
-/// belong to a setup taken over by it.
-fn effective_settings(base: &AppSettings, setup: &Setup, is_default: bool) -> AppSettings {
+/// belong to a setup and its group taken over.
+fn effective_settings(
+    base: &AppSettings,
+    setup: &Setup,
+    group: Option<&ProxyGroup>,
+    is_default: bool,
+) -> AppSettings {
     let mut settings = base.clone();
     settings.mixed_port = setup.mixed_port;
     settings.http_port = setup.http_port;
     settings.clash_api_port = setup.clash_api_port;
     settings.region_preset = setup.region_preset;
-    settings.chain_status = setup.chain.status;
-    settings.extra_security_mode = setup.chain.extra_security_mode;
-    settings.extra_security_profile_id = setup.chain.extra_security_profile_id.clone();
-    settings.unblocker_mode = setup.chain.unblocker_mode;
-    settings.unblocker_profile_id = setup.chain.unblocker_profile_id.clone();
+    let default_chain = ChainConfig::default();
+    let chain = group.map(|g| &g.chain).unwrap_or(&default_chain);
+    apply_chain_to_settings(&mut settings, chain);
     settings.proxy_listen_host = if base.allow_lan {
         setup.listen_host.clone()
     } else {
@@ -1712,8 +1716,11 @@ impl LuminaRuntime {
         let group = groups
             .iter()
             .find(|g| g.id == group_id)
-            .ok_or_else(|| "Group not found.".to_string())?;
-        let servers = group_servers(group, &profiles);
+            .ok_or_else(|| "Group not found.".to_string())?
+            .clone();
+        let servers = group_servers(&group, &profiles);
+        let group_chain = group.chain.clone();
+        let group_plans = build_group_plans(&groups, &profiles);
         let mut targets: Vec<(String, ProxyNode)> = servers
             .kept
             .into_iter()
@@ -1814,8 +1821,15 @@ impl LuminaRuntime {
                     eph_settings.mixed_port = m;
                     eph_settings.http_port = h;
                     eph_settings.clash_api_port = a;
-                    let cfg =
-                        generate_singbox_config(&synthetic, &[synthetic.clone()], &eph_settings, &[], &[], None);
+                    apply_chain_to_settings(&mut eph_settings, &group_chain);
+                    let cfg = generate_singbox_config(
+                        &synthetic,
+                        &profiles,
+                        &eph_settings,
+                        &[],
+                        &group_plans,
+                        Some(&progress_group_id),
+                    );
                     if let Ok((child, path)) =
                         spawn_ephemeral_core(&app_data_dir, &eph_settings, cfg, "group").await
                     {
@@ -1874,12 +1888,22 @@ impl LuminaRuntime {
                     eph_settings.proxy_mode = ProxyMode::ProxyOnly;
                     eph_settings.allow_lan = false;
                     eph_settings.auto_select = false;
+                    apply_chain_to_settings(&mut eph_settings, &group_chain);
                     match (pick_free_port(), pick_free_port(), pick_free_port()) {
                         (Ok(m), Ok(h), Ok(a)) => {
                             eph_settings.mixed_port = m;
                             eph_settings.http_port = h;
                             eph_settings.clash_api_port = a;
-                            match generate_xray_config(&single, &[single.clone()], &eph_settings, &[], None, None, &[], None)
+                            match generate_xray_config(
+                                &single,
+                                &profiles,
+                                &eph_settings,
+                                &[],
+                                None,
+                                None,
+                                &group_plans,
+                                Some(&progress_group_id),
+                            )
                             {
                                 Ok(cfg) => match spawn_ephemeral_core(
                                     &app_data_dir,
@@ -2120,7 +2144,7 @@ impl LuminaRuntime {
         };
 
         let base_settings = self.settings.lock().await.clone();
-        let settings = effective_settings(&base_settings, &setup, setup.default);
+        let settings = effective_settings(&base_settings, &setup, active_group, setup.default);
         let rules = setup.rules.clone();
         // Xray has no selector: a group becomes a balancer, and Xray sends
         // the traffic to the fastest server that answers.
@@ -2361,10 +2385,13 @@ impl LuminaRuntime {
                 .ok_or_else(|| "No subscription selected.".to_string())?,
         };
         let base_settings = self.settings.lock().await.clone();
-        let settings = effective_settings(&base_settings, &setup, setup.default);
-        let rules = setup.rules.clone();
         let groups = self.groups.lock().await.clone();
         let active_group_id = setup.group_id.clone();
+        let active_group = active_group_id
+            .as_ref()
+            .and_then(|gid| groups.iter().find(|g| &g.id == gid));
+        let settings = effective_settings(&base_settings, &setup, active_group, setup.default);
+        let rules = setup.rules.clone();
         let plans = build_group_plans(&groups, &profiles);
         let group_node = active_group_id
             .as_ref()
@@ -2517,13 +2544,6 @@ impl LuminaRuntime {
             group_id: None,
             rules: Vec::new(),
             region_preset: base.region_preset,
-            chain: SetupChain {
-                status: ChainStatus::None,
-                extra_security_mode: base.extra_security_mode,
-                extra_security_profile_id: base.extra_security_profile_id.clone(),
-                unblocker_mode: base.unblocker_mode,
-                unblocker_profile_id: base.unblocker_profile_id.clone(),
-            },
             enabled: true,
             autostart: false,
             default: false,
@@ -2954,6 +2974,23 @@ impl LuminaRuntime {
             .ok_or_else(|| "Group not found.".to_string())
     }
 
+    pub async fn save_group_chain(
+        &self,
+        group_id: String,
+        chain: ChainConfig,
+    ) -> Result<GroupView, String> {
+        let mut groups = self.groups.lock().await.clone();
+        let group = groups
+            .iter_mut()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| "Group not found.".to_string())?;
+        group.chain = chain;
+        self.store_groups(groups).await?;
+        self.group_view(&group_id)
+            .await
+            .ok_or_else(|| "Group not found.".to_string())
+    }
+
     /// Tests the servers of a group and keeps only the healthy ones.
     pub async fn run_group_policy(
         &self,
@@ -3044,7 +3081,7 @@ impl LuminaRuntime {
             String::new()
         };
 
-        let results = self.test_group_candidates(&candidates).await;
+        let results = self.test_group_candidates(&group, &candidates).await;
 
         {
             let mut profiles = self.profiles.lock().await;
@@ -3167,9 +3204,10 @@ impl LuminaRuntime {
         let group = groups
             .iter()
             .find(|g| g.id == group_id)
-            .ok_or_else(|| "Group not found.".to_string())?;
-        let servers = group_servers(group, &profiles);
-        let Some(chosen) = group_chosen_node(group, &servers.all) else {
+            .ok_or_else(|| "Group not found.".to_string())?
+            .clone();
+        let servers = group_servers(&group, &profiles);
+        let Some(chosen) = group_chosen_node(&group, &servers.all) else {
             return Ok(None);
         };
         let fingerprint = node_fingerprint(&chosen);
@@ -3244,8 +3282,9 @@ impl LuminaRuntime {
         let group = groups
             .iter()
             .find(|g| g.id == group_id)
-            .ok_or_else(|| "Group not found.".to_string())?;
-        let servers = group_servers(group, &profiles);
+            .ok_or_else(|| "Group not found.".to_string())?
+            .clone();
+        let servers = group_servers(&group, &profiles);
         let node = servers
             .all
             .iter()
@@ -3294,21 +3333,19 @@ impl LuminaRuntime {
     }
 
     /// Measures the servers of a group. They are all measured the same way:
-    /// through the core when it knows them all, over TCP otherwise.
+    /// through the core when it knows them all (or when the group uses a chain),
+    /// over TCP otherwise.
     async fn test_group_candidates(
         &self,
+        group: &ProxyGroup,
         candidates: &[(ServerRef, ProxyNode)],
     ) -> HashMap<String, LatencyTestResult> {
-        let (test_url, timeout_ms, concurrency, retries, prefer_tcp) = {
-            let s = self.settings.lock().await;
-            (
-                s.connection_test_url.clone(),
-                s.latency_test_timeout_ms.clamp(500, 30000) as u64,
-                s.latency_test_concurrency as usize,
-                s.latency_test_retries as usize,
-                s.prefer_tcp_ping,
-            )
-        };
+        let settings_snapshot = self.settings.lock().await.clone();
+        let test_url = settings_snapshot.connection_test_url.clone();
+        let timeout_ms = settings_snapshot.latency_test_timeout_ms.clamp(500, 30000) as u64;
+        let concurrency = settings_snapshot.latency_test_concurrency as usize;
+        let retries = settings_snapshot.latency_test_retries as usize;
+        let prefer_tcp = settings_snapshot.prefer_tcp_ping;
 
         let (connected, clash_port, active_core) = {
             let core = self.default_core().await;
@@ -3332,6 +3369,55 @@ impl LuminaRuntime {
         } else {
             None
         };
+
+        if clash_port.is_none()
+            && group.chain.status != ChainStatus::None
+            && !prefer_tcp
+            && settings_snapshot.core_type == CoreType::SingBox
+        {
+            if let (Ok(m), Ok(h), Ok(a)) = (pick_free_port(), pick_free_port(), pick_free_port()) {
+                let all_profiles = self.profiles.lock().await.clone();
+                let groups = self.groups.lock().await.clone();
+                let plans = build_group_plans(&groups, &all_profiles);
+                let synthetic = Profile {
+                    id: group.id.clone(),
+                    name: group.name.clone(),
+                    url: None,
+                    nodes: nodes.clone(),
+                    active_node_id: None,
+                    subscription_info: None,
+                    last_updated: Utc::now().to_rfc3339(),
+                    auto_update_hours: 0,
+                };
+                let mut eph_settings = settings_snapshot.clone();
+                eph_settings.proxy_mode = ProxyMode::ProxyOnly;
+                eph_settings.allow_lan = false;
+                eph_settings.mixed_port = m;
+                eph_settings.http_port = h;
+                eph_settings.clash_api_port = a;
+                apply_chain_to_settings(&mut eph_settings, &group.chain);
+                let cfg = generate_singbox_config(
+                    &synthetic,
+                    &all_profiles,
+                    &eph_settings,
+                    &[],
+                    &plans,
+                    Some(&group.id),
+                );
+                if let Ok((mut child, path)) =
+                    spawn_ephemeral_core(&self.app_data_dir(), &eph_settings, cfg, "group-test")
+                        .await
+                {
+                    let results =
+                        test_all_nodes(&nodes, Some(a), timeout_ms, &test_url, concurrency, retries)
+                            .await;
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    let _ = std::fs::remove_file(path);
+                    return results;
+                }
+            }
+        }
 
         test_all_nodes(&nodes, clash_port, timeout_ms, &test_url, concurrency, retries).await
     }
@@ -3703,17 +3789,21 @@ mod tests {
             http_port: 20001,
             clash_api_port: 20002,
             region_preset: RegionPreset::China,
-            chain: SetupChain {
+            ..Setup::default()
+        };
+        let group = ProxyGroup {
+            id: "g1".into(),
+            chain: ChainConfig {
                 status: ChainStatus::Unblocker,
                 extra_security_mode: ChainMode::Warp,
                 extra_security_profile_id: None,
                 unblocker_mode: ChainMode::Profile,
                 unblocker_profile_id: Some("p2".into()),
             },
-            ..Setup::default()
+            ..ProxyGroup::default()
         };
 
-        let settings = effective_settings(&base, &setup, false);
+        let settings = effective_settings(&base, &setup, Some(&group), false);
 
         assert_eq!(settings.mixed_port, 20000);
         assert_eq!(settings.http_port, 20001);
@@ -3732,8 +3822,8 @@ mod tests {
         };
         let setup = Setup::default();
 
-        let other = effective_settings(&base, &setup, false);
-        let main = effective_settings(&base, &setup, true);
+        let other = effective_settings(&base, &setup, None, false);
+        let main = effective_settings(&base, &setup, None, true);
 
         assert_eq!(other.proxy_mode, ProxyMode::ProxyOnly);
         assert_eq!(main.proxy_mode, ProxyMode::Tun);

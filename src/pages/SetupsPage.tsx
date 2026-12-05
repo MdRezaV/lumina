@@ -34,13 +34,6 @@ import type { Setup, SetupView } from "../types/lumina"
 const NO_GROUP = "__no_group__";
 const NO_PROFILE = "__no_profile__";
 
-/** The chain of a setup, in the words of the setup list. */
-function chainLabel(setup: Setup): string {
-  if (setup.chain.status === "extraSecurity") return "Extra security";
-  if (setup.chain.status === "unblocker") return "Unblocker";
-  return "No chain";
-}
-
 export function SetupsPage() {
   const {
     setups,
@@ -140,7 +133,7 @@ export function SetupsPage() {
     <div className="flex h-full flex-col">
       <PageHeader
         title="Setups"
-        description="Every setup is an independent proxy endpoint with its own ports, subscription, routing rules and chain. Run as many as you need."
+        description="Every setup is an independent proxy endpoint with its own ports, subscription and routing rules. Run as many as you need."
         actions={
           <Button
             type="button"
@@ -406,8 +399,6 @@ function SetupCard({
                     ? `Subscription · ${boundProfile.name}`
                     : "No subscription bound yet"}
               </span>
-              <span aria-hidden="true">·</span>
-              <span>{chainLabel(setup)}</span>
               {setup.activeNodeName && (
                 <>
                   <span aria-hidden="true">·</span>

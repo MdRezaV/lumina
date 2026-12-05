@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react"
 import { ChevronDown, Loader2, RefreshCw } from "lucide-react"
 import { PageBody, PageHeader } from "../components/PageHeader"
-import { SetupPicker } from "../components/SetupPicker"
 import { Button } from "../components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Field, FieldLabel } from "@/components/ui/field"
@@ -11,7 +10,7 @@ import { Switch } from "@/components/ui/switch"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { loadUiState, saveUiState } from "../lib/uiState";
 import { useLumina } from "../store/useLuminaStore";
-import type { ChainMode, ChainStatus } from "../types/lumina";
+import type { ChainConfig, ChainMode, ChainStatus } from "../types/lumina";
 
 function Connector() {
   return (
@@ -30,45 +29,40 @@ function Connector() {
 export function ChainPage() {
   const {
     profiles,
-    activeProfile,
     groups,
-    setups,
-    defaultSetup,
+    activeGroup,
     settings,
     saveSettings,
-    updateSetup,
+    saveGroupChain,
     registerWarpAccount,
+    setActiveTab,
     showToast,
   } = useLumina();
 
-  const [setupId, setSetupId] = useState<string | null>(() =>
-    loadUiState("chain.setup")
+  const [groupId, setGroupId] = useState<string | null>(() =>
+    loadUiState("chain.group")
   );
   const [registering, setRegistering] = useState(false);
 
-  // The chain belongs to a setup. The default one comes first.
+  // The chain belongs to a group. The active group comes first.
   useEffect(() => {
-    if (setupId && setups.some((s) => s.id === setupId)) return;
-    setSetupId(defaultSetup?.id ?? setups[0]?.id ?? null);
-  }, [setups, defaultSetup, setupId]);
+    if (groupId && groups.some((g) => g.group.id === groupId)) return;
+    setGroupId(activeGroup?.group.id ?? groups[0]?.group.id ?? null);
+  }, [groups, activeGroup, groupId]);
 
-  // The setup this page is about is remembered.
+  // The group this page is about is remembered.
   useEffect(() => {
-    saveUiState("chain.setup", setupId);
-  }, [setupId]);
+    saveUiState("chain.group", groupId);
+  }, [groupId]);
 
-  const setup = setups.find((s) => s.id === setupId) ?? null;
-  const chain = setup?.chain ?? null;
+  const selectedGroup = groups.find((g) => g.group.id === groupId) ?? null;
+  const chain = selectedGroup?.group.chain ?? null;
 
-  // The main profile is the one the setup itself runs.
-  const mainProfile =
-    profiles.find((p) => p.id === setup?.profileId) ?? activeProfile;
-  const secondaryProfiles = profiles.filter((p) => p.id !== mainProfile?.id);
   const hopGroups = groups.filter(
-    (g) => g.group.enabled && g.group.id !== setup?.groupId,
+    (g) => g.group.enabled && g.group.id !== selectedGroup?.group.id,
   );
   const hopOptions = [
-    ...secondaryProfiles.map((p) => ({
+    ...profiles.map((p) => ({
       value: p.id,
       label: `${p.name} (${p.nodes.length} servers)`,
     })),
@@ -79,11 +73,11 @@ export function ChainPage() {
   ];
 
   const saveChain = async (
-    patch: Partial<NonNullable<typeof chain>>,
+    patch: Partial<ChainConfig>,
   ) => {
-    if (!setup || !chain) return;
+    if (!selectedGroup || !chain) return;
     try {
-      await updateSetup({ ...setup, chain: { ...chain, ...patch } });
+      await saveGroupChain(selectedGroup.group.id, { ...chain, ...patch });
     } catch (err) {
       showToast(String(err), "error");
     }
@@ -197,7 +191,7 @@ export function ChainPage() {
         <FieldLabel htmlFor="hop-profile">Hop profile</FieldLabel>
         {hopOptions.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
-            Add a second profile or a group to use it as a chain hop.
+            Add a profile or another group to use it as a chain hop.
           </p>
         ) : (
           <SelectField
@@ -236,16 +230,18 @@ export function ChainPage() {
     <div className="flex h-full flex-col">
       <PageHeader
         title="Connection chain"
-        description="Send traffic through an extra hop to reach blocked servers, or to hide your exit address."
+        description="Send a group's traffic through an extra hop to reach blocked servers, or to hide your exit address."
         actions={
-          setups.length > 1 ? (
-            <SetupPicker
-              setups={setups}
-              value={setupId}
-              onValueChange={setSetupId}
-              fallbackId={defaultSetup?.id}
+          groups.length > 0 ? (
+            <SelectField
+              value={selectedGroup?.group.id ?? groups[0].group.id}
+              onValueChange={setGroupId}
+              options={groups.map((g) => ({
+                value: g.group.id,
+                label: g.group.name,
+              }))}
               className="w-56"
-              ariaLabel="Setup"
+              ariaLabel="Group"
             />
           ) : undefined
         }
@@ -253,6 +249,25 @@ export function ChainPage() {
 
       <PageBody>
         <div className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6">
+          {!selectedGroup ? (
+            <Card className="gap-0 py-0 shadow-none">
+              <CardContent className="flex flex-col items-start gap-3 p-5">
+                <div className="text-sm font-medium">No groups yet</div>
+                <p className="text-[13px] leading-relaxed text-muted-foreground">
+                  Connection chain is configured per group. Create a group first
+                  to route its servers through WARP, a profile, or another group.
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setActiveTab("groups")}
+                >
+                  Go to Groups
+                </Button>
+              </CardContent>
+            </Card>
+          ) : (
+          <>
           <Card className="gap-0 py-0 shadow-none">
             <CardContent className="flex flex-col p-4 sm:p-5">
               {/* 1. Device */}
@@ -324,21 +339,19 @@ export function ChainPage() {
 
               <Connector />
 
-              {/* 3. Main profile */}
+              {/* 3. Group */}
               <div className="flex items-center justify-between gap-3 rounded-xl border border-hairline bg-field px-4 py-3">
                 <div className="min-w-0">
                   <div className="text-[11px] text-muted-foreground">
-                    Main profile
+                    Group
                   </div>
                   <div className="truncate text-[13px] font-medium">
-                    {mainProfile?.name ?? "None selected"}
+                    {selectedGroup.group.name}
                   </div>
                 </div>
-                {mainProfile && (
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {mainProfile.nodes.length} servers
-                  </span>
-                )}
+                <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {selectedGroup.servers.length} servers
+                </span>
               </div>
 
               <Connector />
@@ -419,11 +432,13 @@ export function ChainPage() {
               aria-hidden="true"
             />
             <p>
-              One hop at a time. The unblocker sits in front of the main
-              profile, the extra security sits behind it. Turning one on turns
+              One hop at a time. The unblocker sits in front of the group,
+              the extra security sits behind it. Turning one on turns
               the other off.
             </p>
           </div>
+          </>
+          )}
         </div>
       </PageBody>
     </div>

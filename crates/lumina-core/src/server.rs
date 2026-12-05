@@ -18,7 +18,8 @@ use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::models::{
-    AppSettings, GroupAutoPolicy, GroupKind, LuminaEvent, RouteRule, Setup, SpeedTestDirection,
+    AppSettings, ChainConfig, GroupAutoPolicy, GroupKind, LuminaEvent, RouteRule, Setup,
+    SpeedTestDirection,
 };
 use crate::runtime::LuminaRuntime;
 
@@ -551,6 +552,20 @@ async fn handle_command(
             match (group_id, policy) {
                 (Ok(group_id), Ok(policy)) => rt
                     .save_group_policy(group_id, policy)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            }
+        }
+        "save_group_chain" => {
+            let group_id = str_arg(args, "groupId");
+            let chain: Result<ChainConfig, String> = serde_json::from_value(
+                args.get("chain").cloned().unwrap_or(Value::Null),
+            )
+            .map_err(|e| e.to_string());
+            match (group_id, chain) {
+                (Ok(group_id), Ok(chain)) => rt
+                    .save_group_chain(group_id, chain)
                     .await
                     .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
                 (Err(e), _) | (_, Err(e)) => Err(e),

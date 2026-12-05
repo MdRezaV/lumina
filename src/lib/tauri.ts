@@ -4,6 +4,7 @@ import type {
   AppSettings,
   AuthStatus,
   BootstrapState,
+  ChainConfig,
   ConnectionSnapshot,
   CoreInfo,
   CoreType,
@@ -357,6 +358,8 @@ export const api = {
     callCommand<void>("set_active_group", { groupId }),
   saveGroupPolicy: (groupId: string, policy: GroupAutoPolicy) =>
     callCommand<GroupView>("save_group_policy", { groupId, policy }),
+  saveGroupChain: (groupId: string, chain: ChainConfig) =>
+    callCommand<GroupView>("save_group_chain", { groupId, chain }),
   startGroupSpeedTest: (
     groupId: string,
     direction: SpeedTestDirection,

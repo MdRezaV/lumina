@@ -228,6 +228,7 @@ pub struct ProxyGroup {
     /// Fingerprint of the server a Select group points at.
     pub active_fingerprint: Option<String>,
     pub auto: GroupAutoPolicy,
+    pub chain: ChainConfig,
     pub enabled: bool,
     pub last_test_at: Option<String>,
     pub last_run_at: Option<String>,
@@ -244,6 +245,7 @@ impl Default for ProxyGroup {
             profile_ids: Vec::new(),
             active_fingerprint: None,
             auto: GroupAutoPolicy::default(),
+            chain: ChainConfig::default(),
             enabled: true,
             last_test_at: None,
             last_run_at: None,
@@ -867,9 +869,10 @@ impl Default for ConnectionStatus {
     }
 }
 
+/// The chain of one group: the hops its traffic goes through.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct SetupChain {
+pub struct ChainConfig {
     pub status: ChainStatus,
     pub extra_security_mode: ChainMode,
     pub extra_security_profile_id: Option<String>,
@@ -877,7 +880,7 @@ pub struct SetupChain {
     pub unblocker_profile_id: Option<String>,
 }
 
-impl Default for SetupChain {
+impl Default for ChainConfig {
     fn default() -> Self {
         Self {
             status: ChainStatus::None,
@@ -890,7 +893,7 @@ impl Default for SetupChain {
 }
 
 /// One independent proxy endpoint: its own port, its own subscription or
-/// group, its own routing rules and its own chain.
+/// group, and its own routing rules.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Setup {
@@ -910,7 +913,6 @@ pub struct Setup {
     /// The routing rules of this setup.
     pub rules: Vec<RouteRule>,
     pub region_preset: RegionPreset,
-    pub chain: SetupChain,
     pub enabled: bool,
     /// Bring this setup up when the service starts.
     pub autostart: bool,
@@ -931,7 +933,6 @@ impl Default for Setup {
             group_id: None,
             rules: Vec::new(),
             region_preset: RegionPreset::BypassLan,
-            chain: SetupChain::default(),
             enabled: true,
             autostart: true,
             default: true,

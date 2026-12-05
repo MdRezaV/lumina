@@ -89,8 +89,8 @@ export type ChainMode = "warp" | "profile";
 export type SpeedTestDirection = "download" | "upload" | "both";
 export type ProxySortBy = "default" | "latency" | "speed" | "name";
 
-/** The chain of one setup: the hops its traffic goes through. */
-export interface SetupChain {
+/** The chain of one group: the hops its traffic goes through. */
+export interface ChainConfig {
   status: ChainStatus;
   extraSecurityMode: ChainMode;
   extraSecurityProfileId?: string | null;
@@ -100,7 +100,7 @@ export interface SetupChain {
 
 /**
  * One independent proxy endpoint: its own ports, its own subscription or
- * group, its own routing rules and its own chain.
+ * group, and its own routing rules.
  */
 export interface Setup {
   id: string;
@@ -116,7 +116,6 @@ export interface Setup {
   groupId?: string | null;
   rules: RouteRule[];
   regionPreset: RegionPreset;
-  chain: SetupChain;
   enabled: boolean;
   autostart: boolean;
   /** The setup the operating system proxy points at. */
@@ -381,6 +380,7 @@ export interface ProxyGroup {
   profileIds: string[];
   activeFingerprint?: string | null;
   auto: GroupAutoPolicy;
+  chain: ChainConfig;
   enabled: boolean;
   lastTestAt?: string | null;
   lastRunAt?: string | null;

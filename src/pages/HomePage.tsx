@@ -43,7 +43,7 @@ import {
   CONNECTION_COPY,
 } from "../lib/format";
 import { useLumina } from "../store/useLuminaStore";
-import type { ChainStatus, Profile, ProxyMode, SetupChain } from "../types/lumina";
+import type { ChainStatus, Profile, ProxyMode } from "../types/lumina";
 
 const PROXY_MODES: {
   id: ProxyMode;
@@ -105,7 +105,7 @@ export function HomePage() {
     testNodeLatency,
     updateProfileSubscription,
     saveSettings,
-    updateSetup,
+    saveGroupChain,
     downloadCore,
     setAddModalOpen,
     setActiveTab,
@@ -170,34 +170,35 @@ export function HomePage() {
   };
 
   const handleQuickChain = async (target: ChainStatus) => {
-    if (!defaultSetup) return;
-    const current = defaultSetup.chain.status;
+    if (!activeGroup) {
+      showToast("Select an active group first to configure chain hops", "info");
+      return;
+    }
+    const current = activeGroup.group.chain.status;
     const next = current === target ? "none" : target;
     const needsWarp =
       (next === "extraSecurity" &&
-        defaultSetup.chain.extraSecurityMode === "warp") ||
-      (next === "unblocker" && defaultSetup.chain.unblockerMode === "warp");
+        activeGroup.group.chain.extraSecurityMode === "warp") ||
+      (next === "unblocker" && activeGroup.group.chain.unblockerMode === "warp");
 
     if (next !== "none" && needsWarp && !settings.warpConfig) {
-      await saveSetupChain({ status: next });
+      await saveGroupChain(activeGroup.group.id, {
+        ...activeGroup.group.chain,
+        status: next,
+      });
       setActiveTab("chain");
       showToast("Register a free WARP account in Chain to activate this hop", "info");
       return;
     }
 
     try {
-      await saveSetupChain({ status: next });
+      await saveGroupChain(activeGroup.group.id, {
+        ...activeGroup.group.chain,
+        status: next,
+      });
     } catch (err) {
       showToast(String(err), "error");
     }
-  };
-
-  const saveSetupChain = async (patch: Partial<SetupChain>) => {
-    if (!defaultSetup) return;
-    await updateSetup({
-      ...defaultSetup,
-      chain: { ...defaultSetup.chain, ...patch },
-    });
   };
 
   const copyEndpoint = (label: string, port: number) => {
@@ -426,7 +427,9 @@ export function HomePage() {
                 <CardHeader className="pb-3">
                   <CardTitle className="text-sm">Chain hops</CardTitle>
                   <CardDescription className="text-[13px]">
-                    Extra hops before or after the main profile.
+                    {activeGroup
+                      ? `Extra hops for ${activeGroup.group.name}.`
+                      : "Select an active group to use chain hops."}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="flex flex-col gap-2">
@@ -437,7 +440,7 @@ export function HomePage() {
                         label: "Extra security",
                         hint: "Adds an encrypted hop before the tunnel",
                         icon: ShieldCheck,
-                        mode: defaultSetup?.chain.extraSecurityMode ?? "warp",
+                        mode: activeGroup?.group.chain.extraSecurityMode ?? "warp",
                         activeClass:
                           "border-success/40 bg-success-soft text-success",
                       },
@@ -446,21 +449,22 @@ export function HomePage() {
                         label: "Unblocker",
                         hint: "Reaches what the main tunnel cannot",
                         icon: Unlock,
-                        mode: defaultSetup?.chain.unblockerMode ?? "warp",
+                        mode: activeGroup?.group.chain.unblockerMode ?? "warp",
                         activeClass:
                           "border-warning/40 bg-warning-soft text-warning",
                       },
                     ] as const
                   ).map((item) => {
-                    const active = defaultSetup?.chain.status === item.id;
+                    const active = activeGroup?.group.chain.status === item.id;
                     const Icon = item.icon;
                     return (
                       <button
                         key={item.id}
                         type="button"
+                        disabled={!activeGroup}
                         aria-pressed={active}
                         onClick={() => handleQuickChain(item.id)}
-                        className={`flex items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                        className={`flex items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                           active
                             ? item.activeClass
                             : "border-hairline text-muted-foreground hover:border-hairline-strong hover:text-foreground"

@@ -25,6 +25,7 @@ import type {
   AppAutostartStatus,
   AppSettings,
   AuthStatus,
+  ChainConfig,
   ConnectionSnapshot,
   CoreInfo,
   CoreType,
@@ -260,6 +261,7 @@ interface LuminaContextValue {
   selectGroupMember: (groupId: string, fingerprint: string) => Promise<void>;
   setActiveGroup: (groupId: string | null) => Promise<void>;
   saveGroupPolicy: (groupId: string, policy: GroupAutoPolicy) => Promise<void>;
+  saveGroupChain: (groupId: string, chain: ChainConfig) => Promise<void>;
   runGroupPolicy: (groupId: string, refresh?: boolean) => Promise<string>;
   startGroupSpeedTest: (
     groupId: string,
@@ -1333,6 +1335,14 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     [replaceGroup, showToast]
   );
 
+  const saveGroupChain = useCallback(
+    async (groupId: string, chain: ChainConfig) => {
+      const view = await api.saveGroupChain(groupId, chain);
+      replaceGroup(view);
+    },
+    [replaceGroup]
+  );
+
   const runGroupPolicy = useCallback(
     async (groupId: string, refresh = true) => {
       const summary = await api.runGroupPolicy(groupId, refresh);
@@ -1459,6 +1469,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     selectGroupMember,
     setActiveGroup,
     saveGroupPolicy,
+    saveGroupChain,
     runGroupPolicy,
     startGroupSpeedTest,
     clearLogs,
