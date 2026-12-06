@@ -720,7 +720,26 @@ pub fn seed_graph_from_legacy(
                         ChainMode::Profile => {
                             if let Some(pid) = &group.chain.unblocker_profile_id {
                                 let hid = if let Some(hgid) = pid.strip_prefix("group:") {
-                                    format!("group-{hgid}")
+                                    let gnid = format!("group-{hgid}");
+                                    if !nodes.iter().any(|n| n.id == gnid) {
+                                        if let Some(hg) = groups.iter().find(|g| g.id == hgid) {
+                                            nodes.push(GraphNode {
+                                                id: gnid.clone(),
+                                                x: to_child_x(cursor_x),
+                                                y: to_child_y(base_y + 40.0),
+                                                width: None,
+                                                height: None,
+                                                parent_id: frame_id.clone(),
+                                                data: GraphNodeData::Group {
+                                                    group_id: Some(hg.id.clone()),
+                                                    name: hg.name.clone(),
+                                                    group_kind: hg.kind.clone(),
+                                                    active_fingerprint: hg.active_fingerprint.clone(),
+                                                },
+                                            });
+                                        }
+                                    }
+                                    gnid
                                 } else {
                                     ensure_sub(
                                         &mut nodes,
@@ -836,7 +855,26 @@ pub fn seed_graph_from_legacy(
                         ChainMode::Profile => {
                             if let Some(pid) = &group.chain.extra_security_profile_id {
                                 let hid = if let Some(hgid) = pid.strip_prefix("group:") {
-                                    format!("group-{hgid}")
+                                    let gnid = format!("group-{hgid}");
+                                    if !nodes.iter().any(|n| n.id == gnid) {
+                                        if let Some(hg) = groups.iter().find(|g| g.id == hgid) {
+                                            nodes.push(GraphNode {
+                                                id: gnid.clone(),
+                                                x: to_child_x(cursor_x),
+                                                y: to_child_y(base_y + 40.0),
+                                                width: None,
+                                                height: None,
+                                                parent_id: frame_id.clone(),
+                                                data: GraphNodeData::Group {
+                                                    group_id: Some(hg.id.clone()),
+                                                    name: hg.name.clone(),
+                                                    group_kind: hg.kind.clone(),
+                                                    active_fingerprint: hg.active_fingerprint.clone(),
+                                                },
+                                            });
+                                        }
+                                    }
+                                    gnid
                                 } else {
                                     ensure_sub(
                                         &mut nodes,
@@ -918,6 +956,59 @@ fn collect_reachable_from(graph: &RoutingGraph, start_id: &str) -> HashSet<Strin
         }
     }
     visited
+}
+
+/// Returns the IDs of all `ProxyGroup`s that lie on the active path (traffic or
+/// member pool) of at least one currently connected setup.
+pub fn active_group_ids_for_connected_setups(
+    graph: &RoutingGraph,
+    connected_setup_ids: &HashSet<String>,
+    setups: &[Setup],
+    groups: &[ProxyGroup],
+) -> HashSet<String> {
+    let mut active = HashSet::new();
+    for setup_id in connected_setup_ids {
+        if let Some(setup_node) = find_setup_node(graph, setup_id) {
+            if outgoing_traffic_edge(graph, &setup_node.id, "out").is_some() {
+                let reachable = collect_reachable_from(graph, &setup_node.id);
+                for node in &graph.nodes {
+                    if reachable.contains(&node.id) {
+                        if let GraphNodeData::Group {
+                            group_id: Some(gid),
+                            ..
+                        } = &node.data
+                        {
+                            active.insert(gid.clone());
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        // Fallback when setup is not wired on the canvas
+        if let Some(setup) = setups.iter().find(|s| &s.id == setup_id) {
+            if let Some(gid) = &setup.group_id {
+                active.insert(gid.clone());
+                if let Some(group) = groups.iter().find(|g| &g.id == gid) {
+                    let hop_pid = match group.chain.status {
+                        ChainStatus::Unblocker if group.chain.unblocker_mode == ChainMode::Profile => {
+                            group.chain.unblocker_profile_id.as_deref()
+                        }
+                        ChainStatus::ExtraSecurity
+                            if group.chain.extra_security_mode == ChainMode::Profile =>
+                        {
+                            group.chain.extra_security_profile_id.as_deref()
+                        }
+                        _ => None,
+                    };
+                    if let Some(hgid) = hop_pid.and_then(|id| id.strip_prefix("group:")) {
+                        active.insert(hgid.to_string());
+                    }
+                }
+            }
+        }
+    }
+    active
 }
 
 fn find_setup_node<'a>(graph: &'a RoutingGraph, setup_id: &str) -> Option<&'a GraphNode> {

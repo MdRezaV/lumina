@@ -38,8 +38,9 @@ use crate::service;
 use crate::storage::Storage;
 use crate::system_proxy::{apply_system_proxy, clear_system_proxy, system_proxy_matches};
 use crate::graph::{
-    compile_graph_to_singbox, compile_graph_to_xray, seed_graph_from_legacy, validate_graph,
-    GraphEdgeKind, GraphNodeData, GraphSaveResult, RoutingGraph,
+    active_group_ids_for_connected_setups, compile_graph_to_singbox, compile_graph_to_xray,
+    seed_graph_from_legacy, validate_graph, GraphEdgeKind, GraphNodeData, GraphSaveResult,
+    RoutingGraph,
 };
 use crate::warp::register_warp;
 use crate::xray_config::generate_xray_config;
@@ -3857,13 +3858,34 @@ impl LuminaRuntime {
         .await
     }
 
+    /// The IDs of groups that lie on the path of at least one currently
+    /// connected setup. Groups behind disconnected endpoints stay idle.
+    async fn active_group_ids(&self) -> HashSet<String> {
+        let connected = self.connected_setups.lock().await.clone();
+        if connected.is_empty() {
+            return HashSet::new();
+        }
+        let graph = self.graph.lock().await.clone();
+        let setups = self.setups.lock().await.clone();
+        let groups = self.groups.lock().await.clone();
+        active_group_ids_for_connected_setups(&graph, &connected, &setups, &groups)
+    }
+
     /// The groups whose speed test is due.
     async fn due_speed_tests(&self) -> Vec<String> {
+        let active_groups = self.active_group_ids().await;
+        if active_groups.is_empty() {
+            return Vec::new();
+        }
         let groups = self.groups.lock().await.clone();
         let now = Utc::now();
         let mut due = Vec::new();
         for group in groups {
-            if !group.enabled || !group.auto.enabled || !group.auto.speed_test_enabled {
+            if !group.enabled
+                || !group.auto.enabled
+                || !group.auto.speed_test_enabled
+                || !active_groups.contains(&group.id)
+            {
                 continue;
             }
             let interval = group.auto.speed_test_interval_hours.clamp(1, 168) as i64 * 60;
@@ -3886,11 +3908,15 @@ impl LuminaRuntime {
     /// The groups that are due for a run, with the flag that tells the run to
     /// refresh the followed subscriptions first.
     async fn due_group_runs(&self) -> Vec<(String, bool)> {
+        let active_groups = self.active_group_ids().await;
+        if active_groups.is_empty() {
+            return Vec::new();
+        }
         let groups = self.groups.lock().await.clone();
         let now = Utc::now();
         let mut due = Vec::new();
         for group in groups {
-            if !group.enabled || !group.auto.enabled {
+            if !group.enabled || !group.auto.enabled || !active_groups.contains(&group.id) {
                 continue;
             }
             let interval = group.auto.test_minutes.clamp(5, 1440) as i64;
@@ -4310,6 +4336,21 @@ mod tests {
         )
         .await
         .unwrap();
+        let _ = rt.reset_graph().await;
+
+        // When no setup is connected, neither group is due to auto-update.
+        {
+            let mut groups = rt.groups.lock().await;
+            let g = groups.iter_mut().find(|g| g.id == hop_gid).unwrap();
+            g.auto.enabled = true;
+            g.auto.test_minutes = 60;
+            g.auto.update_hours = 6;
+        }
+        assert!(rt.due_group_runs().await.is_empty());
+
+        // Mark default setup as connected: now the groups on its path are active.
+        let default_sid = rt.default_setup().await.unwrap().id;
+        rt.set_setup_connected(&default_sid, true).await;
 
         let hop_setups = rt.setups_using_group_as_hop(&hop_gid).await;
         assert_eq!(hop_setups.len(), 1);
