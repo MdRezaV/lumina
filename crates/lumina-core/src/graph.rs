@@ -62,6 +62,17 @@ pub struct GraphNode {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
+pub enum BalancerStrategy {
+    #[default]
+    RoundRobin,
+    Fallback,
+    LeastPing,
+    LeastLoad,
+    Random,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
 pub enum SubscriptionSelectionMode {
     #[default]
     Auto,
@@ -165,6 +176,24 @@ pub enum GraphNodeData {
         rules: Vec<GraphRouteRule>,
         #[serde(default)]
         branches: Vec<GraphBranch>,
+    },
+    Balancer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default)]
+        strategy: BalancerStrategy,
+        #[serde(
+            rename = "intervalSecs",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        interval_secs: Option<u32>,
+        #[serde(
+            rename = "toleranceMs",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        tolerance_ms: Option<u32>,
     },
     Frame {
         label: String,
@@ -400,6 +429,23 @@ pub fn validate_graph(
                     });
                 }
             }
+            GraphNodeData::Balancer { label, .. } => {
+                let has_out = graph
+                    .edges
+                    .iter()
+                    .any(|e| e.kind == GraphEdgeKind::Traffic && e.source == node.id);
+                if !has_out {
+                    diagnostics.push(GraphDiagnostic {
+                        severity: "warning".into(),
+                        node_id: Some(node.id.clone()),
+                        edge_id: None,
+                        message: format!(
+                            "Balancer '{}' has no connected outputs.",
+                            label.as_deref().unwrap_or("Balancer")
+                        ),
+                    });
+                }
+            }
             GraphNodeData::Router { .. } | GraphNodeData::Frame { .. } => {}
         }
     }
@@ -486,13 +532,15 @@ pub fn validate_graph(
                     src.data,
                     GraphNodeData::Setup { .. }
                         | GraphNodeData::Router { .. }
+                        | GraphNodeData::Balancer { .. }
                         | GraphNodeData::Frame { .. }
                 ) {
                     diagnostics.push(GraphDiagnostic {
                         severity: "error".into(),
                         node_id: Some(src.id.clone()),
                         edge_id: Some(edge.id.clone()),
-                        message: "Setup, Router, and Frame blocks cannot be group members.".into(),
+                        message: "Setup, Router, Balancer, and Frame blocks cannot be group members."
+                            .into(),
                     });
                 }
             }
@@ -523,6 +571,38 @@ pub fn validate_graph(
                         node_id: Some(src.id.clone()),
                         edge_id: Some(edge.id.clone()),
                         message: "Frame blocks cannot emit traffic.".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    // Enforce single outgoing traffic edge per source socket (except Balancer outputs).
+    let mut outgoing_traffic_by_handle: HashMap<(&str, &str), Vec<&GraphEdge>> = HashMap::new();
+    for e in &traffic_edges {
+        let h = if e.source_handle.is_empty() {
+            "out"
+        } else {
+            e.source_handle.as_str()
+        };
+        outgoing_traffic_by_handle
+            .entry((e.source.as_str(), h))
+            .or_default()
+            .push(e);
+    }
+    for ((src_id, _handle), edges) in outgoing_traffic_by_handle {
+        if edges.len() > 1 {
+            let is_balancer = node_map
+                .get(src_id)
+                .map(|n| matches!(n.data, GraphNodeData::Balancer { .. }))
+                .unwrap_or(false);
+            if !is_balancer {
+                for e in &edges[1..] {
+                    diagnostics.push(GraphDiagnostic {
+                        severity: "error".into(),
+                        node_id: Some(src_id.to_string()),
+                        edge_id: Some(e.id.clone()),
+                        message: "A traffic output socket can only connect to one target. Use a Balancer block to split traffic across multiple outputs.".into(),
                     });
                 }
             }
@@ -1069,6 +1149,22 @@ fn outgoing_traffic_edge<'a>(
     })
 }
 
+fn outgoing_traffic_edges<'a>(
+    graph: &'a RoutingGraph,
+    node_id: &str,
+    handle: &str,
+) -> Vec<&'a GraphEdge> {
+    graph
+        .edges
+        .iter()
+        .filter(|e| {
+            e.kind == GraphEdgeKind::Traffic
+                && e.source == node_id
+                && (e.source_handle == handle || (e.source_handle.is_empty() && handle == "out"))
+        })
+        .collect()
+}
+
 fn member_edges_for<'a>(graph: &'a RoutingGraph, group_node_id: &str) -> Vec<&'a GraphEdge> {
     graph
         .edges
@@ -1309,6 +1405,53 @@ impl<'a> SingboxCompiler<'a> {
                     active_fingerprint.as_deref(),
                     upstream_detour,
                 )?,
+                GraphNodeData::Balancer {
+                    label,
+                    strategy,
+                    interval_secs,
+                    tolerance_ms,
+                } => {
+                    let out_edges = outgoing_traffic_edges(self.graph, &node.id, "out");
+                    if out_edges.is_empty() {
+                        return Err(format!(
+                            "Balancer '{}' has no connected outputs.",
+                            label.as_deref().unwrap_or("Balancer")
+                        ));
+                    }
+                    let mut target_tags = Vec::with_capacity(out_edges.len());
+                    for edge in out_edges {
+                        target_tags.push(self.compile_hop(&edge.target, upstream_detour)?);
+                    }
+                    let tag = self.unique_tag(&format!("bal-{}", node.id));
+                    match strategy {
+                        BalancerStrategy::LeastPing | BalancerStrategy::LeastLoad => {
+                            let interval = interval_secs
+                                .unwrap_or(self.settings.url_test_interval_secs)
+                                .max(30);
+                            let tolerance =
+                                tolerance_ms.unwrap_or(self.settings.url_test_tolerance_ms);
+                            self.outbounds.push(json!({
+                                "type": "urltest",
+                                "tag": tag,
+                                "outbounds": target_tags,
+                                "url": self.test_url,
+                                "interval": format!("{interval}s"),
+                                "tolerance": tolerance
+                            }));
+                        }
+                        BalancerStrategy::RoundRobin
+                        | BalancerStrategy::Fallback
+                        | BalancerStrategy::Random => {
+                            self.outbounds.push(json!({
+                                "type": "selector",
+                                "tag": tag,
+                                "outbounds": target_tags,
+                                "default": target_tags[0]
+                            }));
+                        }
+                    }
+                    tag
+                }
                 GraphNodeData::Router { .. } => {
                     return Err("Router blocks cannot be chained after another hop.".to_string());
                 }
@@ -1767,6 +1910,8 @@ struct XrayCompiler<'a> {
     groups: &'a [ProxyGroup],
     settings: &'a AppSettings,
     outbounds: Vec<Value>,
+    balancers: Vec<Value>,
+    balancer_tags: HashSet<String>,
     dns_hosts: std::collections::BTreeMap<String, String>,
     used_tags: HashSet<String>,
     configured_nodes: HashSet<String>,
@@ -1950,6 +2095,38 @@ impl<'a> XrayCompiler<'a> {
                     .push(build_xray_warp_outbound(&t, &warp, dialer_proxy));
                 t
             }
+            GraphNodeData::Balancer {
+                label, strategy, ..
+            } => {
+                let bal_node_id = node.id.clone();
+                let strat = *strategy;
+                let out_edges = outgoing_traffic_edges(self.graph, &bal_node_id, "out");
+                if out_edges.is_empty() {
+                    return Err(format!(
+                        "Balancer '{}' has no connected outputs.",
+                        label.as_deref().unwrap_or("Balancer")
+                    ));
+                }
+                let target_ids: Vec<String> = out_edges.into_iter().map(|e| e.target.clone()).collect();
+                let mut target_tags = Vec::with_capacity(target_ids.len());
+                for tid in target_ids {
+                    target_tags.push(self.compile_hop(&tid, dialer_proxy)?);
+                }
+                let bal_tag = self.unique_tag(&format!("xbal-{bal_node_id}"));
+                let strat_type = match strat {
+                    BalancerStrategy::RoundRobin => "roundRobin",
+                    BalancerStrategy::LeastPing | BalancerStrategy::Fallback => "leastPing",
+                    BalancerStrategy::LeastLoad => "leastLoad",
+                    BalancerStrategy::Random => "random",
+                };
+                self.balancers.push(json!({
+                    "tag": bal_tag,
+                    "selector": target_tags,
+                    "strategy": { "type": strat_type }
+                }));
+                self.balancer_tags.insert(bal_tag.clone());
+                bal_tag
+            }
             _ => return Err("Unsupported block in Xray chain.".to_string()),
         };
 
@@ -1986,6 +2163,8 @@ pub fn compile_graph_to_xray(
         groups,
         settings,
         outbounds: Vec::new(),
+        balancers: Vec::new(),
+        balancer_tags: HashSet::new(),
         dns_hosts: std::collections::BTreeMap::new(),
         used_tags: HashSet::from([
             "direct".to_string(),
@@ -2102,11 +2281,16 @@ pub fn compile_graph_to_xray(
         _ => compiler.compile_hop(&target_node.id, None)?,
     };
 
-    route_rules.push(json!({
+    let mut fallback_rule = json!({
         "type": "field",
-        "network": "tcp,udp",
-        "outboundTag": final_tag
-    }));
+        "network": "tcp,udp"
+    });
+    if compiler.balancer_tags.contains(&final_tag) {
+        fallback_rule["balancerTag"] = json!(final_tag);
+    } else {
+        fallback_rule["outboundTag"] = json!(final_tag);
+    }
+    route_rules.push(fallback_rule);
 
     // Ensure final outbound is first in Xray outbounds list
     if let Some(pos) = compiler
@@ -2207,6 +2391,14 @@ pub fn compile_graph_to_xray(
         dns_obj["hosts"] = json!(compiler.dns_hosts);
     }
 
+    let mut routing_obj = json!({
+        "domainStrategy": domain_strategy,
+        "rules": route_rules
+    });
+    if !compiler.balancers.is_empty() {
+        routing_obj["balancers"] = json!(compiler.balancers);
+    }
+
     let cfg = json!({
         "log": { "loglevel": xray_log_level_str(&settings.core_log_level) },
         "stats": {},
@@ -2221,10 +2413,7 @@ pub fn compile_graph_to_xray(
         "dns": dns_obj,
         "inbounds": inbounds,
         "outbounds": compiler.outbounds,
-        "routing": {
-            "domainStrategy": domain_strategy,
-            "rules": route_rules
-        }
+        "routing": routing_obj
     });
 
     Ok(Some((cfg, compiler.configured_nodes)))
@@ -3352,5 +3541,150 @@ mod tests {
             .find(|o| o["type"] == "vless")
             .unwrap();
         assert_eq!(vless["server"], "second.example.com");
+    }
+
+    #[test]
+    fn balancer_splits_traffic_to_multiple_outputs_and_non_balancer_rejects_multi_out() {
+        let n1 = make_node("n1", "One", "one.example.com", 443);
+        let n2 = make_node("n2", "Two", "two.example.com", 443);
+        let fp1 = node_fingerprint(&n1);
+        let fp2 = node_fingerprint(&n2);
+        let profiles = vec![make_profile("p1", vec![n1, n2])];
+        let setup = make_setup("s1");
+        let settings = AppSettings::default();
+
+        let graph = RoutingGraph {
+            version: 1,
+            nodes: vec![
+                GraphNode {
+                    id: "setup1".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Setup {
+                        setup_id: "s1".into(),
+                        label: None,
+                        listen_host: None,
+                        mixed_port: None,
+                        http_port: None,
+                    },
+                },
+                GraphNode {
+                    id: "bal1".into(),
+                    x: 200.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Balancer {
+                        label: Some("RR".into()),
+                        strategy: BalancerStrategy::RoundRobin,
+                        interval_secs: None,
+                        tolerance_ms: None,
+                    },
+                },
+                GraphNode {
+                    id: "srv1".into(),
+                    x: 400.0,
+                    y: -60.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Server {
+                        profile_id: "p1".into(),
+                        fingerprint: fp1.clone(),
+                        label: None,
+                    },
+                },
+                GraphNode {
+                    id: "srv2".into(),
+                    x: 400.0,
+                    y: 60.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Server {
+                        profile_id: "p1".into(),
+                        fingerprint: fp2.clone(),
+                        label: None,
+                    },
+                },
+            ],
+            edges: vec![
+                GraphEdge {
+                    id: "e1".into(),
+                    source: "setup1".into(),
+                    source_handle: "out".into(),
+                    target: "bal1".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+                GraphEdge {
+                    id: "e2".into(),
+                    source: "bal1".into(),
+                    source_handle: "out".into(),
+                    target: "srv1".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+                GraphEdge {
+                    id: "e3".into(),
+                    source: "bal1".into(),
+                    source_handle: "out".into(),
+                    target: "srv2".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+            ],
+        };
+
+        let diags = validate_graph(&graph, &[setup.clone()], &profiles, &[], &settings);
+        assert!(diags.is_empty(), "expected no diagnostics, got {diags:?}");
+
+        let (sb_cfg, sb_nodes) =
+            compile_graph_to_singbox(&graph, &setup, &profiles, &[], &settings)
+                .unwrap()
+                .unwrap();
+        assert!(sb_nodes.contains("n1") && sb_nodes.contains("n2"));
+        let bal_ob = sb_cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "bal-bal1")
+            .unwrap();
+        assert_eq!(bal_ob["outbounds"].as_array().unwrap().len(), 2);
+
+        let (xr_cfg, _) = compile_graph_to_xray(&graph, &setup, &profiles, &[], &settings)
+            .unwrap()
+            .unwrap();
+        assert_eq!(xr_cfg["routing"]["balancers"][0]["strategy"]["type"], "roundRobin");
+
+        // Non-balancer node with two outgoing traffic edges on the same handle must error
+        let invalid = RoutingGraph {
+            version: 1,
+            nodes: graph.nodes.clone(),
+            edges: vec![
+                GraphEdge {
+                    id: "bad1".into(),
+                    source: "setup1".into(),
+                    source_handle: "out".into(),
+                    target: "srv1".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+                GraphEdge {
+                    id: "bad2".into(),
+                    source: "setup1".into(),
+                    source_handle: "out".into(),
+                    target: "srv2".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+            ],
+        };
+        let bad_diags = validate_graph(&invalid, &[setup], &profiles, &[], &settings);
+        assert!(bad_diags.iter().any(|d| d.severity == "error"));
     }
 }

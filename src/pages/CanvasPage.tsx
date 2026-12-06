@@ -19,6 +19,7 @@ import {
   ChevronDown,
   FolderSync,
   Frame,
+  GitFork,
   Layers,
   LayoutGrid,
   Map as MapIcon,
@@ -102,6 +103,7 @@ const ALL_BLOCK_ITEMS: {
   { kind: "setup", label: "Input (IP & Ports)", icon: Network },
   ...EXIT_ITEMS,
   { kind: "router", label: "Router (Split Rules)", icon: Route },
+  { kind: "balancer", label: "Balancer (Round-robin / Strategy)", icon: GitFork },
   { kind: "frame", label: "Frame", icon: Frame },
 ];
 
@@ -327,6 +329,14 @@ function CanvasWorkspace() {
             rules: [],
             branches: [],
           };
+        case "balancer":
+          return {
+            kind: "balancer",
+            label: "Balancer",
+            strategy: "roundRobin",
+            intervalSecs: null,
+            toleranceMs: null,
+          };
         case "frame":
           return {
             kind: "frame",
@@ -400,6 +410,18 @@ function CanvasWorkspace() {
       const dstKind = dst.data.kind;
       if (srcKind === "frame" || dstKind === "frame") return false;
 
+      const curEdges = reactFlow.getEdges();
+      const srcHandle = conn.sourceHandle ?? "";
+      const dstHandle = conn.targetHandle ?? "";
+      const duplicate = curEdges.some(
+        (e) =>
+          e.source === conn.source &&
+          (e.sourceHandle ?? "") === srcHandle &&
+          e.target === conn.target &&
+          (e.targetHandle ?? "") === dstHandle
+      );
+      if (duplicate) return false;
+
       const isMember =
         conn.sourceHandle === "pool" || conn.targetHandle === "members";
       if (isMember) {
@@ -408,11 +430,28 @@ function CanvasWorkspace() {
           conn.targetHandle === "members" &&
           dstKind === "group" &&
           srcKind !== "setup" &&
-          srcKind !== "router"
+          srcKind !== "router" &&
+          srcKind !== "balancer"
         );
       }
 
-      return conn.targetHandle === "in" && dstKind !== "setup";
+      if (conn.targetHandle !== "in" || dstKind === "setup") {
+        return false;
+      }
+
+      // Single outgoing traffic connection per output socket (except Balancer fan-out).
+      if (srcKind !== "balancer") {
+        const effSrcHandle = srcHandle || "out";
+        const alreadyWired = curEdges.some(
+          (e) =>
+            (e.data?.kind ?? "traffic") === "traffic" &&
+            e.source === conn.source &&
+            (e.sourceHandle || "out") === effSrcHandle
+        );
+        if (alreadyWired) return false;
+      }
+
+      return true;
     },
     [reactFlow]
   );

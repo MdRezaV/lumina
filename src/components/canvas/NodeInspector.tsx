@@ -35,6 +35,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/tauri";
 import { useLumina } from "@/store/useLuminaStore";
 import type {
+  BalancerStrategy,
   GraphBranch,
   GraphNodeData,
   GraphRouteRule,
@@ -227,6 +228,27 @@ function getNodeSockets(data: GraphNodeData): {
           })),
         ],
       };
+    case "balancer":
+      return {
+        inputs: [
+          {
+            id: "in",
+            label: "In",
+            kind: "traffic",
+            description:
+              "Receives traffic from one or more upstream blocks and distributes it across Outputs.",
+          },
+        ],
+        outputs: [
+          {
+            id: "out",
+            label: "Outputs",
+            kind: "traffic",
+            description:
+              "Fan-out traffic socket: connect to multiple downstream Profiles, Groups, Servers, or WARP blocks.",
+          },
+        ],
+      };
     case "frame":
       return { inputs: [], outputs: [] };
   }
@@ -247,6 +269,8 @@ function getNodeDisplayName(n: CanvasFlowNode): string {
       return d.label || "Cloudflare WARP";
     case "router":
       return d.label || "Router";
+    case "balancer":
+      return d.label || "Balancer";
     case "frame":
       return d.label || "Frame";
   }
@@ -294,6 +318,8 @@ export function NodeInspector({
         return d.label || "Cloudflare WARP";
       case "router":
         return d.label || "Routing split";
+      case "balancer":
+        return d.label || "Balancer";
       case "frame":
         return d.label || "Frame";
     }
@@ -355,6 +381,12 @@ export function NodeInspector({
           )}
           {d.kind === "router" && (
             <RouterInspector
+              data={d}
+              onChange={(next) => onUpdateData(node.id, next)}
+            />
+          )}
+          {d.kind === "balancer" && (
+            <BalancerInspector
               data={d}
               onChange={(next) => onUpdateData(node.id, next)}
             />
@@ -1963,6 +1995,93 @@ function RouterInspector({
           ))}
         </div>
       </div>
+    </div>
+  );
+}
+
+function BalancerInspector({
+  data,
+  onChange,
+}: {
+  data: Extract<GraphNodeData, { kind: "balancer" }>;
+  onChange: (next: GraphNodeData) => void;
+}) {
+  return (
+    <div className="space-y-4">
+      <div className="space-y-1.5">
+        <Label>Balancer name</Label>
+        <Input
+          value={data.label ?? ""}
+          placeholder="Balancer"
+          onChange={(e) =>
+            onChange({ ...data, label: e.target.value || null })
+          }
+        />
+      </div>
+
+      <div className="space-y-1.5">
+        <Label>Distribution strategy</Label>
+        <Select
+          value={data.strategy}
+          onValueChange={(v) =>
+            onChange({ ...data, strategy: v as BalancerStrategy })
+          }
+        >
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="roundRobin">Round-robin</SelectItem>
+            <SelectItem value="fallback">Fallback (ordered)</SelectItem>
+            <SelectItem value="leastPing">Lowest latency (Least ping)</SelectItem>
+            <SelectItem value="leastLoad">Least load</SelectItem>
+            <SelectItem value="random">Random</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
+      {data.strategy === "leastPing" || data.strategy === "leastLoad" ? (
+        <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-1">
+            <Label className="text-[11px]">Interval (s)</Label>
+            <Input
+              type="number"
+              min={30}
+              className="font-mono tabular-nums"
+              value={data.intervalSecs ?? 180}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                onChange({
+                  ...data,
+                  intervalSecs: Number.isFinite(v) && v >= 30 ? v : null,
+                });
+              }}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-[11px]">Tolerance (ms)</Label>
+            <Input
+              type="number"
+              min={0}
+              className="font-mono tabular-nums"
+              value={data.toleranceMs ?? 50}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                onChange({
+                  ...data,
+                  toleranceMs: Number.isFinite(v) && v >= 0 ? v : null,
+                });
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        Wire this block&apos;s <span className="font-mono">Outputs</span>{" "}
+        socket to multiple downstream blocks. Only Balancer outputs can fan out
+        to multiple targets.
+      </p>
     </div>
   );
 }

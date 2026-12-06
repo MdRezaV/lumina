@@ -444,6 +444,13 @@ export interface GraphRouteRule {
   note?: string | null;
 }
 
+export type BalancerStrategy =
+  | "roundRobin"
+  | "fallback"
+  | "leastPing"
+  | "leastLoad"
+  | "random";
+
 export type GraphNodeData =
   | {
       kind: "setup";
@@ -486,6 +493,13 @@ export type GraphNodeData =
       bypassLan: boolean;
       rules: GraphRouteRule[];
       branches: GraphBranch[];
+    }
+  | {
+      kind: "balancer";
+      label?: string | null;
+      strategy: BalancerStrategy;
+      intervalSecs?: number | null;
+      toleranceMs?: number | null;
     }
   | {
       kind: "frame";

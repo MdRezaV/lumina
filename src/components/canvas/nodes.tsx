@@ -8,6 +8,7 @@ import {
 import {
   Copy,
   FolderSync,
+  GitFork,
   Layers,
   Network,
   Play,
@@ -644,6 +645,50 @@ export const FrameNode = memo(function FrameNode({
   );
 });
 
+const BALANCER_STRATEGY_LABELS: Record<string, string> = {
+  roundRobin: "Round-robin",
+  fallback: "Fallback",
+  leastPing: "Least ping",
+  leastLoad: "Least load",
+  random: "Random",
+};
+
+export const BalancerNode = memo(function BalancerNode({
+  id,
+  data,
+  selected,
+}: NodeProps) {
+  const d = data as Extract<GraphNodeData, { kind: "balancer" }>;
+  const { hasError, hasWarning } = useNodeDiagFlags(id);
+
+  return (
+    <NodeShell
+      selected={selected}
+      hasError={hasError}
+      hasWarning={hasWarning}
+      icon={GitFork}
+      roleLabel="Balancer"
+      title={d.label || "Balancer"}
+      badge={
+        <PillBadge>
+          {BALANCER_STRATEGY_LABELS[d.strategy] ?? d.strategy}
+        </PillBadge>
+      }
+      body={
+        <div className="text-[11px] text-muted-foreground">
+          Distributes incoming traffic across connected outputs
+        </div>
+      }
+      sockets={
+        <SocketRow
+          left={{ id: "in", label: "In", kind: "traffic" }}
+          right={{ id: "out", label: "Outputs", kind: "traffic" }}
+        />
+      }
+    />
+  );
+});
+
 export const CANVAS_NODE_TYPES = {
   lumina_setup: SetupNode,
   lumina_group: GroupNode,
@@ -651,5 +696,6 @@ export const CANVAS_NODE_TYPES = {
   lumina_server: ServerNode,
   lumina_warp: WarpNode,
   lumina_router: RouterNode,
+  lumina_balancer: BalancerNode,
   lumina_frame: FrameNode,
 };
