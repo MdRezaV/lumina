@@ -561,11 +561,12 @@ pub fn seed_graph_from_legacy(
         format!("e-{edge_counter}")
     };
 
-    let multi_setup = setups.len() > 1;
+    let advanced_setups: Vec<&Setup> = setups.iter().filter(|s| !s.default).collect();
+    let multi_setup = advanced_setups.len() > 1;
     let mut sub_nodes_by_profile: HashMap<String, String> = HashMap::new();
     let mut sub_y_offset = 60.0f64;
 
-    for (idx, setup) in setups.iter().enumerate() {
+    for (idx, setup) in advanced_setups.iter().enumerate() {
         let base_y = 60.0 + (idx as f64) * 380.0;
         let frame_x = 24.0;
         let frame_y = base_y - 36.0;
@@ -968,21 +969,24 @@ pub fn active_group_ids_for_connected_setups(
 ) -> HashSet<String> {
     let mut active = HashSet::new();
     for setup_id in connected_setup_ids {
-        if let Some(setup_node) = find_setup_node(graph, setup_id) {
-            if outgoing_traffic_edge(graph, &setup_node.id, "out").is_some() {
-                let reachable = collect_reachable_from(graph, &setup_node.id);
-                for node in &graph.nodes {
-                    if reachable.contains(&node.id) {
-                        if let GraphNodeData::Group {
-                            group_id: Some(gid),
-                            ..
-                        } = &node.data
-                        {
-                            active.insert(gid.clone());
+        let is_default = setups.iter().any(|s| &s.id == setup_id && s.default);
+        if !is_default {
+            if let Some(setup_node) = find_setup_node(graph, setup_id) {
+                if outgoing_traffic_edge(graph, &setup_node.id, "out").is_some() {
+                    let reachable = collect_reachable_from(graph, &setup_node.id);
+                    for node in &graph.nodes {
+                        if reachable.contains(&node.id) {
+                            if let GraphNodeData::Group {
+                                group_id: Some(gid),
+                                ..
+                            } = &node.data
+                            {
+                                active.insert(gid.clone());
+                            }
                         }
                     }
+                    continue;
                 }
-                continue;
             }
         }
         // Fallback when setup is not wired on the canvas
@@ -1441,6 +1445,9 @@ pub fn compile_graph_to_singbox(
     groups: &[ProxyGroup],
     settings: &AppSettings,
 ) -> Result<Option<(Value, HashSet<String>)>, String> {
+    if setup.default {
+        return Ok(None);
+    }
     let Some(setup_node) = find_setup_node(graph, &setup.id) else {
         return Ok(None);
     };
@@ -1903,6 +1910,9 @@ pub fn compile_graph_to_xray(
     groups: &[ProxyGroup],
     settings: &AppSettings,
 ) -> Result<Option<(Value, HashSet<String>)>, String> {
+    if setup.default {
+        return Ok(None);
+    }
     let Some(setup_node) = find_setup_node(graph, &setup.id) else {
         return Ok(None);
     };
@@ -2238,7 +2248,7 @@ mod tests {
             region_preset: RegionPreset::BypassLan,
             enabled: true,
             autostart: false,
-            default: true,
+            default: false,
         }
     }
 
@@ -3142,5 +3152,80 @@ mod tests {
         let diags = validate_graph(&bad_graph, &[setup1, setup2], &profiles, &[], &settings);
         assert!(diags.iter().any(|d| d.message.contains("Invalid listen IP")));
         assert!(diags.iter().any(|d| d.message.contains("Port 20808 is used")));
+    }
+
+    #[test]
+    fn default_setup_is_excluded_from_graph_compilation_and_seeding() {
+        let n1 = make_node("n1", "Hop1", "h1.example.com", 443);
+        let fp1 = node_fingerprint(&n1);
+        let profiles = vec![make_profile("p1", vec![n1])];
+        let mut default_setup = make_setup("s-def");
+        default_setup.default = true;
+        let adv_setup = make_setup("s-adv");
+        let settings = AppSettings::default();
+
+        let seeded = seed_graph_from_legacy(
+            &[default_setup.clone(), adv_setup.clone()],
+            &[],
+            &profiles,
+            &settings,
+        );
+        assert!(seeded.nodes.iter().any(|n| matches!(
+            &n.data,
+            GraphNodeData::Setup { setup_id, .. } if setup_id == "s-adv"
+        )));
+        assert!(!seeded.nodes.iter().any(|n| matches!(
+            &n.data,
+            GraphNodeData::Setup { setup_id, .. } if setup_id == "s-def"
+        )));
+
+        let graph = RoutingGraph {
+            version: 1,
+            nodes: vec![
+                GraphNode {
+                    id: "setup1".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Setup {
+                        setup_id: "s-def".into(),
+                        label: None,
+                        listen_host: None,
+                        mixed_port: None,
+                        http_port: None,
+                    },
+                },
+                GraphNode {
+                    id: "srv1".into(),
+                    x: 200.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Server {
+                        profile_id: "p1".into(),
+                        fingerprint: fp1,
+                        label: None,
+                    },
+                },
+            ],
+            edges: vec![GraphEdge {
+                id: "e1".into(),
+                source: "setup1".into(),
+                source_handle: "out".into(),
+                target: "srv1".into(),
+                target_handle: "in".into(),
+                kind: GraphEdgeKind::Traffic,
+            }],
+        };
+
+        assert!(compile_graph_to_singbox(&graph, &default_setup, &profiles, &[], &settings)
+            .unwrap()
+            .is_none());
+        assert!(compile_graph_to_xray(&graph, &default_setup, &profiles, &[], &settings)
+            .unwrap()
+            .is_none());
     }
 }

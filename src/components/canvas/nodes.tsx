@@ -15,7 +15,6 @@ import {
   Server,
   Shield,
   Square,
-  Star,
 } from "lucide-react";
 import { cn } from "cn";
 import { ProtocolBadge } from "@/components/ProtocolBadge";
@@ -177,7 +176,6 @@ export const SetupNode = memo(function SetupNode({
     setupsById,
     onConnectSetup,
     onDisconnectSetup,
-    onSetDefaultSetup,
     onCopyEndpoint,
   } = useCanvasContext();
   const d = data as Extract<GraphNodeData, { kind: "setup" }>;
@@ -228,27 +226,7 @@ export const SetupNode = memo(function SetupNode({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSetDefaultSetup(setup.id);
-                }}
-                className={cn(
-                  "nodrag inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors",
-                  setup.default
-                    ? "bg-primary-soft text-primary-soft-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                )}
-              >
-                <Star
-                  className={cn("size-3", setup.default && "fill-current")}
-                  strokeWidth={1.5}
-                />
-                {setup.default ? "Default" : "Set default"}
-              </button>
-
+            <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={isBusy}

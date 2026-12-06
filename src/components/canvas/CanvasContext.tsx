@@ -19,7 +19,6 @@ export interface CanvasContextValue {
   onPatchNodeData: (nodeId: string, data: GraphNodeData) => void;
   onConnectSetup: (setupId: string) => void;
   onDisconnectSetup: (setupId: string) => void;
-  onSetDefaultSetup: (setupId: string) => void;
   onCopyEndpoint: (endpoint: string) => void;
 }
 

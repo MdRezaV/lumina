@@ -169,8 +169,10 @@ fn effective_settings(
     let default_chain = ChainConfig::default();
     let chain = group.map(|g| &g.chain).unwrap_or(&default_chain);
     apply_chain_to_settings(&mut settings, chain);
-    settings.proxy_listen_host = if base.allow_lan {
-        setup.listen_host.clone()
+    settings.proxy_listen_host = if !setup.listen_host.trim().is_empty() {
+        setup.listen_host.trim().to_string()
+    } else if base.allow_lan {
+        "0.0.0.0".to_string()
     } else {
         "127.0.0.1".to_string()
     };
@@ -236,9 +238,38 @@ impl LuminaRuntime {
             }
         }
 
+        let default_setup_ids: HashSet<String> = setups
+            .iter()
+            .filter(|s| s.default)
+            .map(|s| s.id.clone())
+            .collect();
+        let has_advanced_setups = setups.iter().any(|s| !s.default);
+
         let graph = match storage.load_graph() {
-            Some(g) if !(g.nodes.is_empty() && !setups.is_empty()) => g,
-            _ => {
+            Some(mut g) => {
+                let removed_node_ids: HashSet<String> = g
+                    .nodes
+                    .iter()
+                    .filter(|n| matches!(&n.data, GraphNodeData::Setup { setup_id, .. } if default_setup_ids.contains(setup_id)))
+                    .map(|n| n.id.clone())
+                    .collect();
+                if !removed_node_ids.is_empty() {
+                    g.nodes.retain(|n| !removed_node_ids.contains(&n.id));
+                    g.edges.retain(|e| {
+                        !removed_node_ids.contains(&e.source)
+                            && !removed_node_ids.contains(&e.target)
+                    });
+                    let _ = storage.save_graph(&g);
+                }
+                if g.nodes.is_empty() && has_advanced_setups {
+                    let seeded = seed_graph_from_legacy(&setups, &groups, &profiles, &settings);
+                    let _ = storage.save_graph(&seeded);
+                    seeded
+                } else {
+                    g
+                }
+            }
+            None => {
                 let seeded = seed_graph_from_legacy(&setups, &groups, &profiles, &settings);
                 let _ = storage.save_graph(&seeded);
                 seeded
@@ -2145,13 +2176,33 @@ impl LuminaRuntime {
 
     pub async fn save_graph(
         &self,
-        graph: RoutingGraph,
+        mut graph: RoutingGraph,
         apply: bool,
     ) -> Result<GraphSaveResult, String> {
         let setups = self.setups.lock().await.clone();
         let profiles = self.profiles.lock().await.clone();
         let mut groups = self.groups.lock().await.clone();
         let settings = self.settings.lock().await.clone();
+
+        // Default setup lives exclusively on the Home page, never on the Setups canvas.
+        let default_setup_ids: HashSet<String> = setups
+            .iter()
+            .filter(|s| s.default)
+            .map(|s| s.id.clone())
+            .collect();
+        let removed_default_nodes: HashSet<String> = graph
+            .nodes
+            .iter()
+            .filter(|n| matches!(&n.data, GraphNodeData::Setup { setup_id, .. } if default_setup_ids.contains(setup_id)))
+            .map(|n| n.id.clone())
+            .collect();
+        if !removed_default_nodes.is_empty() {
+            graph.nodes.retain(|n| !removed_default_nodes.contains(&n.id));
+            graph.edges.retain(|e| {
+                !removed_default_nodes.contains(&e.source)
+                    && !removed_default_nodes.contains(&e.target)
+            });
+        }
 
         let diagnostics = validate_graph(&graph, &setups, &profiles, &groups, &settings);
 
@@ -2213,17 +2264,15 @@ impl LuminaRuntime {
             .collect();
 
         let mut setups = setups;
-        if !referenced_setup_ids.is_empty() {
-            let orphan_ids: Vec<String> = setups
-                .iter()
-                .filter(|s| !referenced_setup_ids.contains(&s.id))
-                .map(|s| s.id.clone())
-                .collect();
-            for orphan_id in orphan_ids {
-                let _ = self.delete_setup(orphan_id).await;
-            }
-            setups = self.setups.lock().await.clone();
+        let orphan_ids: Vec<String> = setups
+            .iter()
+            .filter(|s| !s.default && !referenced_setup_ids.contains(&s.id))
+            .map(|s| s.id.clone())
+            .collect();
+        for orphan_id in orphan_ids {
+            let _ = self.delete_setup(orphan_id).await;
         }
+        setups = self.setups.lock().await.clone();
 
         let has_errors = diagnostics.iter().any(|d| d.severity == "error");
         if !has_errors {
@@ -2924,6 +2973,10 @@ impl LuminaRuntime {
             }
         }
 
+        let endpoint_changed = existing.listen_host != setup.listen_host
+            || existing.mixed_port != setup.mixed_port
+            || existing.http_port != setup.http_port;
+
         let index = setups
             .iter()
             .position(|s| s.id == setup.id)
@@ -2932,6 +2985,19 @@ impl LuminaRuntime {
         let snapshot = setups.clone();
         drop(setups);
         self.storage.save_setups(&snapshot)?;
+
+        if setup.default && endpoint_changed {
+            let mut settings_guard = self.settings.lock().await;
+            settings_guard.mixed_port = setup.mixed_port;
+            settings_guard.http_port = setup.http_port;
+            let settings_snapshot = settings_guard.clone();
+            drop(settings_guard);
+            self.storage.save_settings(&settings_snapshot)?;
+        }
+
+        if endpoint_changed {
+            self.reconnect_connected_setups(vec![setup.id.clone()]).await;
+        }
 
         self.setup_view(&setup.id)
             .await
@@ -4386,25 +4452,26 @@ mod tests {
     async fn save_graph_deletes_orphaned_setups_not_on_canvas() {
         let dir = temp_dir("orphan-setups");
         let rt = LuminaRuntime::init(dir.clone()).unwrap();
-        let extra = rt.create_setup("Extra".into(), None, None).await.unwrap();
-        assert_eq!(rt.setup_list().await.len(), 2);
+        let extra1 = rt.create_setup("Extra 1".into(), None, None).await.unwrap();
+        let extra2 = rt.create_setup("Extra 2".into(), None, None).await.unwrap();
+        assert_eq!(rt.setup_list().await.len(), 3);
 
         let default_setup = rt.default_setup().await.unwrap();
         let graph = RoutingGraph {
             version: 1,
             nodes: vec![crate::graph::GraphNode {
-                id: format!("setup-{}", default_setup.id),
+                id: format!("setup-{}", extra1.setup.id),
                 x: 60.0,
                 y: 60.0,
                 width: None,
                 height: None,
                 parent_id: None,
                 data: GraphNodeData::Setup {
-                    setup_id: default_setup.id.clone(),
-                    label: Some(default_setup.name.clone()),
-                    listen_host: Some(default_setup.listen_host.clone()),
-                    mixed_port: Some(default_setup.mixed_port),
-                    http_port: Some(default_setup.http_port),
+                    setup_id: extra1.setup.id.clone(),
+                    label: Some(extra1.setup.name.clone()),
+                    listen_host: Some(extra1.setup.listen_host.clone()),
+                    mixed_port: Some(extra1.setup.mixed_port),
+                    http_port: Some(extra1.setup.http_port),
                 },
             }],
             edges: vec![],
@@ -4413,8 +4480,21 @@ mod tests {
         let res = rt.save_graph(graph, false).await.unwrap();
         assert!(res.diagnostics.is_empty());
         let remaining = rt.setup_list().await;
-        assert_eq!(remaining.len(), 1);
-        assert!(!remaining.iter().any(|s| s.id == extra.setup.id));
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().any(|s| s.id == default_setup.id));
+        assert!(remaining.iter().any(|s| s.id == extra1.setup.id));
+        assert!(!remaining.iter().any(|s| s.id == extra2.setup.id));
+
+        // Saving an empty canvas removes all non-default setups while preserving default_setup.
+        let empty_graph = RoutingGraph {
+            version: 1,
+            nodes: vec![],
+            edges: vec![],
+        };
+        rt.save_graph(empty_graph, false).await.unwrap();
+        let remaining_after_clear = rt.setup_list().await;
+        assert_eq!(remaining_after_clear.len(), 1);
+        assert!(remaining_after_clear.iter().any(|s| s.id == default_setup.id));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

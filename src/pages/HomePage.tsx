@@ -11,9 +11,7 @@ import {
   Plus,
   Power,
   RefreshCw,
-  ShieldCheck,
   Trash2,
-  Unlock,
   Waypoints,
 } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
@@ -31,6 +29,7 @@ import {
   CardHeader,
   CardTitle,
 } from "../components/ui/card"
+import { Input } from "../components/ui/input"
 import { Label } from "../components/ui/label"
 import { SelectField } from "../components/SelectField"
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group"
@@ -45,7 +44,7 @@ import {
 } from "../lib/format";
 import { useLuminaStats } from "../store/liveStore";
 import { useLumina } from "../store/useLuminaStore";
-import type { ChainStatus, Profile, ProxyMode } from "../types/lumina";
+import type { Profile, ProxyMode } from "../types/lumina";
 
 const PROXY_MODES: {
   id: ProxyMode;
@@ -106,7 +105,7 @@ export function HomePage() {
     testNodeLatency,
     updateProfileSubscription,
     saveSettings,
-    saveGroupChain,
+    updateSetup,
     downloadCore,
     setAddModalOpen,
     setActiveTab,
@@ -120,8 +119,31 @@ export function HomePage() {
   const [pinging, setPinging] = useState(false);
   const [updatingSub, setUpdatingSub] = useState(false);
   const [copiedPort, setCopiedPort] = useState<string | null>(null);
+  const [listenHost, setListenHost] = useState(
+    defaultSetup?.listenHost ?? "127.0.0.1"
+  );
+  const [mixedPort, setMixedPort] = useState(
+    String(defaultSetup?.mixedPort ?? settings.mixedPort)
+  );
+  const [httpPort, setHttpPort] = useState(
+    String(defaultSetup?.httpPort ?? settings.httpPort)
+  );
+  const [savingEndpoint, setSavingEndpoint] = useState(false);
   // The mark that shows the copied port fades on its own.
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setListenHost(defaultSetup?.listenHost ?? "127.0.0.1");
+    setMixedPort(String(defaultSetup?.mixedPort ?? settings.mixedPort));
+    setHttpPort(String(defaultSetup?.httpPort ?? settings.httpPort));
+  }, [
+    defaultSetup?.id,
+    defaultSetup?.listenHost,
+    defaultSetup?.mixedPort,
+    defaultSetup?.httpPort,
+    settings.mixedPort,
+    settings.httpPort,
+  ]);
 
   useEffect(
     () => () => {
@@ -184,40 +206,48 @@ export function HomePage() {
     }
   };
 
-  const handleQuickChain = async (target: ChainStatus) => {
-    if (!activeGroup) {
-      showToast("Select an active group first to configure chain hops", "info");
+  const trimmedHost = listenHost.trim();
+  const parsedMixedPort = Number(mixedPort);
+  const parsedHttpPort = Number(httpPort);
+  const validEndpoint =
+    Boolean(defaultSetup) &&
+    trimmedHost.length > 0 &&
+    Number.isInteger(parsedMixedPort) &&
+    parsedMixedPort >= 1 &&
+    parsedMixedPort <= 65535 &&
+    Number.isInteger(parsedHttpPort) &&
+    parsedHttpPort >= 1 &&
+    parsedHttpPort <= 65535 &&
+    parsedMixedPort !== parsedHttpPort;
+  const endpointDirty =
+    Boolean(defaultSetup) &&
+    (trimmedHost !== defaultSetup!.listenHost ||
+      parsedMixedPort !== defaultSetup!.mixedPort ||
+      parsedHttpPort !== defaultSetup!.httpPort);
+
+  const handleSaveEndpoint = async () => {
+    if (!defaultSetup || !validEndpoint || !endpointDirty || savingEndpoint) {
       return;
     }
-    const current = activeGroup.group.chain.status;
-    const next = current === target ? "none" : target;
-    const needsWarp =
-      (next === "extraSecurity" &&
-        activeGroup.group.chain.extraSecurityMode === "warp") ||
-      (next === "unblocker" && activeGroup.group.chain.unblockerMode === "warp");
-
-    if (next !== "none" && needsWarp && !settings.warpConfig) {
-      await saveGroupChain(activeGroup.group.id, {
-        ...activeGroup.group.chain,
-        status: next,
-      });
-      setActiveTab("setups");
-      showToast("Register a free WARP account in Setups to activate this hop", "info");
-      return;
-    }
-
+    setSavingEndpoint(true);
     try {
-      await saveGroupChain(activeGroup.group.id, {
-        ...activeGroup.group.chain,
-        status: next,
+      await updateSetup({
+        ...defaultSetup,
+        listenHost: trimmedHost,
+        mixedPort: parsedMixedPort,
+        httpPort: parsedHttpPort,
       });
+      showToast("Local endpoint updated", "success");
     } catch (err) {
       showToast(String(err), "error");
+    } finally {
+      setSavingEndpoint(false);
     }
   };
 
   const copyEndpoint = (label: string, port: number) => {
-    const addr = `127.0.0.1:${port}`;
+    const host = defaultSetup?.listenHost || "127.0.0.1";
+    const addr = `${host}:${port}`;
     navigator.clipboard.writeText(addr);
     setCopiedPort(label);
     if (copiedTimerRef.current !== null) {
@@ -446,113 +476,123 @@ export function HomePage() {
 
               <Card className="h-full gap-0 shadow-none">
                 <CardHeader className="pb-3">
-                  <CardTitle className="text-sm">Chain hops</CardTitle>
+                  <CardTitle className="text-sm">Local endpoints</CardTitle>
                   <CardDescription className="text-[13px]">
-                    {activeGroup
-                      ? `Extra hops for ${activeGroup.group.name}.`
-                      : "Select an active group to use chain hops."}
+                    Listen address and ports for the default connection.
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="flex flex-col gap-2">
-                  {(
-                    [
-                      {
-                        id: "extraSecurity" as const,
-                        label: "Extra security",
-                        hint: "Adds an encrypted hop before the tunnel",
-                        icon: ShieldCheck,
-                        mode: activeGroup?.group.chain.extraSecurityMode ?? "warp",
-                        activeClass:
-                          "border-success/40 bg-success-soft text-success",
-                      },
-                      {
-                        id: "unblocker" as const,
-                        label: "Unblocker",
-                        hint: "Reaches what the main tunnel cannot",
-                        icon: Unlock,
-                        mode: activeGroup?.group.chain.unblockerMode ?? "warp",
-                        activeClass:
-                          "border-warning/40 bg-warning-soft text-warning",
-                      },
-                    ] as const
-                  ).map((item) => {
-                    const active = activeGroup?.group.chain.status === item.id;
-                    const Icon = item.icon;
-                    return (
+                <CardContent className="flex flex-col gap-3">
+                  <div className="flex flex-wrap gap-2">
+                    {(
+                      [
+                        {
+                          id: "socks",
+                          label: "SOCKS",
+                          port: defaultSetup?.mixedPort ?? settings.mixedPort,
+                        },
+                        {
+                          id: "http",
+                          label: "HTTP",
+                          port: defaultSetup?.httpPort ?? settings.httpPort,
+                        },
+                      ] as const
+                    ).map((endpoint) => (
                       <button
-                        key={item.id}
+                        key={endpoint.id}
                         type="button"
-                        disabled={!activeGroup}
-                        aria-pressed={active}
-                        onClick={() => handleQuickChain(item.id)}
-                        className={`flex items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                          active
-                            ? item.activeClass
-                            : "border-hairline text-muted-foreground hover:border-hairline-strong hover:text-foreground"
-                        }`}
+                        onClick={() => copyEndpoint(endpoint.id, endpoint.port)}
+                        className="flex items-center gap-2 rounded-lg border border-hairline bg-field px-3 py-1.5 font-mono text-xs tabular-nums transition-colors hover:border-hairline-strong"
                       >
-                        <span className="grid size-7 shrink-0 place-items-center rounded-md bg-current/10">
-                          <Icon className="size-4" strokeWidth={1.8} aria-hidden="true" />
+                        <span className="text-muted-foreground">{endpoint.label}</span>
+                        <span>
+                          {(defaultSetup?.listenHost || "127.0.0.1")}:{endpoint.port}
                         </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-[13px] font-medium leading-tight">
-                            {item.label}
-                          </span>
-                          <span className="mt-0.5 block text-[11px] leading-snug">
-                            {item.hint}
-                          </span>
-                        </span>
-                        <span className="mt-0.5 shrink-0 font-mono text-[11px] uppercase">
-                          {item.mode}
-                        </span>
+                        {copiedPort === endpoint.id ? (
+                          <Check className="size-3.5 text-success" strokeWidth={2} aria-hidden="true" />
+                        ) : (
+                          <Copy className="size-3.5 text-muted-foreground" strokeWidth={1.6} aria-hidden="true" />
+                        )}
                       </button>
-                    );
-                  })}
+                    ))}
+                  </div>
+
+                  <div className="space-y-2 border-t border-hairline pt-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <Label htmlFor="home-listen-host" className="text-xs">
+                          Listen IP
+                        </Label>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setListenHost("127.0.0.1")}
+                            className="rounded border border-hairline px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                          >
+                            127.0.0.1
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setListenHost("0.0.0.0")}
+                            className="rounded border border-hairline px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                          >
+                            0.0.0.0
+                          </button>
+                        </div>
+                      </div>
+                      <Input
+                        id="home-listen-host"
+                        className="h-8 font-mono text-xs"
+                        value={listenHost}
+                        placeholder="127.0.0.1"
+                        onChange={(e) => setListenHost(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="home-mixed-port" className="text-xs">
+                          SOCKS port
+                        </Label>
+                        <Input
+                          id="home-mixed-port"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          className="h-8 font-mono text-xs tabular-nums"
+                          value={mixedPort}
+                          onChange={(e) => setMixedPort(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="home-http-port" className="text-xs">
+                          HTTP port
+                        </Label>
+                        <Input
+                          id="home-http-port"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          className="h-8 font-mono text-xs tabular-nums"
+                          value={httpPort}
+                          onChange={(e) => setHttpPort(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end pt-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={!validEndpoint || !endpointDirty || savingEndpoint}
+                        onClick={() => void handleSaveEndpoint()}
+                      >
+                        {savingEndpoint ? "Saving..." : "Save endpoint"}
+                      </Button>
+                    </div>
+                  </div>
                 </CardContent>
               </Card>
             </div>
-
-            {/* ------------------------------------- local endpoints */}
-            <Card className="gap-0 shadow-none">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-sm">Local endpoints</CardTitle>
-                <CardDescription className="text-[13px]">
-                  Point another app at these ports to send its traffic through
-                  the tunnel.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="flex flex-wrap gap-2">
-                {(
-                  [
-                    {
-                      id: "socks",
-                      label: "SOCKS",
-                      port: defaultSetup?.mixedPort ?? settings.mixedPort,
-                    },
-                    {
-                      id: "http",
-                      label: "HTTP",
-                      port: defaultSetup?.httpPort ?? settings.httpPort,
-                    },
-                  ] as const
-                ).map((endpoint) => (
-                  <button
-                    key={endpoint.id}
-                    type="button"
-                    onClick={() => copyEndpoint(endpoint.id, endpoint.port)}
-                    className="flex items-center gap-2 rounded-lg border border-hairline bg-field px-3 py-1.5 font-mono text-xs tabular-nums transition-colors hover:border-hairline-strong"
-                  >
-                    <span className="text-muted-foreground">{endpoint.label}</span>
-                    <span>:{endpoint.port}</span>
-                    {copiedPort === endpoint.id ? (
-                      <Check className="size-3.5 text-success" strokeWidth={2} aria-hidden="true" />
-                    ) : (
-                      <Copy className="size-3.5 text-muted-foreground" strokeWidth={1.6} aria-hidden="true" />
-                    )}
-                  </button>
-                ))}
-              </CardContent>
-            </Card>
 
             {/* ------------------------------------------ other setups */}
             {otherSetups.length > 0 && (

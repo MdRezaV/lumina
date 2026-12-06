@@ -119,9 +119,13 @@ function CanvasWorkspace() {
     deleteSetup,
     connectSetup,
     disconnectSetup,
-    setDefaultSetup,
     showToast,
   } = useLumina();
+
+  const advancedSetups = useMemo(
+    () => setups.filter((s) => !s.default),
+    [setups]
+  );
 
   const reactFlow = useReactFlow<CanvasFlowNode, CanvasFlowEdge>();
   const [nodes, setNodes, onNodesChange] = useNodesState<CanvasFlowNode>(
@@ -242,7 +246,6 @@ function CanvasWorkspace() {
       onPatchNodeData,
       onConnectSetup: (id) => void connectSetup(id),
       onDisconnectSetup: (id) => void disconnectSetup(id),
-      onSetDefaultSetup: (id) => void setDefaultSetup(id),
       onCopyEndpoint,
     };
   }, [
@@ -254,7 +257,6 @@ function CanvasWorkspace() {
     onPatchNodeData,
     connectSetup,
     disconnectSetup,
-    setDefaultSetup,
     onCopyEndpoint,
   ]);
 
@@ -262,7 +264,7 @@ function CanvasWorkspace() {
     async (kind: BlockKind): Promise<GraphNodeData> => {
       switch (kind) {
         case "setup": {
-          const idx = setups.length + 1;
+          const idx = advancedSetups.length + 1;
           const created = await api.createSetup(`Input ${idx}`);
           await refreshSetups();
           return {
@@ -324,7 +326,7 @@ function CanvasWorkspace() {
           };
       }
     },
-    [setups.length, refreshSetups, profiles, groups.length]
+    [advancedSetups.length, refreshSetups, profiles, groups.length]
   );
 
   const addBlock = useCallback(
@@ -445,7 +447,7 @@ function CanvasWorkspace() {
         }
       }
       for (const sid of toDelete) {
-        if (setups.some((s) => s.id === sid)) {
+        if (setups.some((s) => s.id === sid && !s.default)) {
           void deleteSetup(sid).catch((err) => showToast(String(err), "error"));
         }
       }
@@ -795,15 +797,15 @@ function CanvasWorkspace() {
               {showMiniMap ? <MiniMap pannable zoomable /> : null}
             </ReactFlow>
 
-            {nodes.length === 0 && setups.length > 0 ? (
+            {nodes.length === 0 && advancedSetups.length > 0 ? (
               <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
                 <div className="pointer-events-auto max-w-sm space-y-3 rounded-xl border border-hairline bg-card p-5 text-center">
                   <div className="font-heading text-sm font-medium text-foreground">
                     Your setups are not on the canvas yet
                   </div>
                   <p className="text-xs leading-relaxed text-muted-foreground">
-                    Load your {setups.length} existing setup(s) onto the node
-                    canvas to wire or remove them.
+                    Load your {advancedSetups.length} existing setup(s) onto the
+                    node canvas to wire or remove them.
                   </p>
                   <Button
                     size="sm"

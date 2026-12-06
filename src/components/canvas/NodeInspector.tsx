@@ -7,7 +7,6 @@ import {
   RefreshCw,
   Shield,
   Square,
-  Star,
   Trash2,
   Unlink,
   X,
@@ -569,10 +568,10 @@ function SetupInspector({
     deleteSetup,
     connectSetup,
     disconnectSetup,
-    setDefaultSetup,
     showToast,
   } = useLumina();
-  const setup = setups.find((s) => s.id === data.setupId);
+  const advancedSetups = setups.filter((s) => !s.default);
+  const setup = advancedSetups.find((s) => s.id === data.setupId);
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
   const [exported, setExported] = useState<string | null>(null);
@@ -636,7 +635,7 @@ function SetupInspector({
               <SelectValue placeholder="Choose an input setup" />
             </SelectTrigger>
             <SelectContent>
-              {setups.map((s) => (
+              {advancedSetups.map((s) => (
                 <SelectItem key={s.id} value={s.id}>
                   {s.name} ({s.listenHost}:{s.mixedPort})
                 </SelectItem>
@@ -647,12 +646,8 @@ function SetupInspector({
             type="button"
             size="icon-sm"
             variant="outline"
-            disabled={setups.length <= 1 || !setup}
-            title={
-              setups.length <= 1
-                ? "At least one input endpoint is required"
-                : "Delete this input endpoint"
-            }
+            disabled={!setup}
+            title="Delete this input endpoint"
             aria-label="Delete input endpoint"
             onClick={async () => {
               if (!setup) return;
@@ -750,22 +745,7 @@ function SetupInspector({
 
       {setup ? (
         <div className="space-y-2 rounded-lg border border-hairline bg-muted/40 p-3 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-muted-foreground">System proxy</span>
-            <Button
-              size="sm"
-              variant={setup.default ? "secondary" : "outline"}
-              className="h-7 px-2 text-[11px]"
-              disabled={setup.default}
-              onClick={() => void setDefaultSetup(setup.id)}
-            >
-              <Star
-                className={`mr-1 size-3 ${setup.default ? "fill-current text-primary-strong" : ""}`}
-              />
-              {setup.default ? "Default" : "Make default"}
-            </Button>
-          </div>
-          <div className="flex gap-2 pt-1">
+          <div className="flex gap-2">
             <Button
               size="sm"
               variant={setup.status === "connected" ? "destructive" : "default"}
