@@ -54,7 +54,7 @@ function SocketRow({
       ) : null}
       <span
         className={cn(
-          "truncate font-medium",
+          "truncate font-medium leading-normal",
           left?.kind === "traffic"
             ? "text-primary-strong"
             : "text-muted-foreground"
@@ -64,7 +64,7 @@ function SocketRow({
       </span>
       <span
         className={cn(
-          "truncate font-medium",
+          "truncate font-medium leading-normal",
           right?.kind === "traffic"
             ? "text-primary-strong"
             : "text-muted-foreground"
@@ -134,10 +134,10 @@ function NodeShell({
             <Icon className="size-4" strokeWidth={1.6} />
           </span>
           <div className="min-w-0">
-            <div className="truncate font-heading text-[13px] font-semibold leading-tight tracking-tight">
+            <div className="truncate font-heading text-[13px] font-semibold leading-normal tracking-tight">
               {title}
             </div>
-            <div className="mt-0.5 text-[11px] text-muted-foreground">
+            <div className="text-[11px] leading-normal text-muted-foreground">
               {roleLabel}
             </div>
           </div>
@@ -573,7 +573,7 @@ export const FrameNode = memo(function FrameNode({
         handleClassName="size-2.5 rounded-sm bg-primary-strong border border-card"
       />
       <div className="flex items-center justify-between border-b border-hairline/60 px-4 py-2">
-        <span className="font-heading text-[12px] font-semibold tracking-tight text-foreground">
+        <span className="font-heading text-[12px] font-semibold leading-normal tracking-tight text-foreground">
           {d.label || "Frame"}
         </span>
         {d.note ? (
