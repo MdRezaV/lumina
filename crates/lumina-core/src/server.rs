@@ -481,6 +481,29 @@ async fn handle_command(
         "get_groups" => {
             serde_json::to_value(rt.group_views().await).map_err(|e| e.to_string())
         }
+        "get_graph" => {
+            let graph = rt.get_graph().await;
+            serde_json::to_value(graph).map_err(|e| e.to_string())
+        }
+        "save_graph" => {
+            let graph: Result<crate::graph::RoutingGraph, String> = args
+                .get("graph")
+                .cloned()
+                .ok_or_else(|| "Missing argument: graph".to_string())
+                .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()));
+            let apply = args.get("apply").and_then(|v| v.as_bool()).unwrap_or(false);
+            match graph {
+                Ok(g) => rt
+                    .save_graph(g, apply)
+                    .await
+                    .and_then(|res| serde_json::to_value(res).map_err(|e| e.to_string())),
+                Err(e) => Err(e),
+            }
+        }
+        "reset_graph" => rt
+            .reset_graph()
+            .await
+            .and_then(|res| serde_json::to_value(res).map_err(|e| e.to_string())),
         "create_group" => {
             let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let kind = args

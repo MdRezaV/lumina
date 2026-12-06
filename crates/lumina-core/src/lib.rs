@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config_gen;
 pub mod core_manager;
+pub mod graph;
 pub mod groups;
 pub mod latency;
 pub mod models;

@@ -108,6 +108,16 @@ impl Storage {
     pub fn save_groups(&self, groups: &[ProxyGroup]) -> Result<(), String> {
         self.write_json_atomic("groups.json", groups)
     }
+
+    pub fn load_graph(&self) -> Option<crate::graph::RoutingGraph> {
+        let path = self.base_dir.join("graph.json");
+        let content = fs::read_to_string(&path).ok()?;
+        serde_json::from_str(&content).ok()
+    }
+
+    pub fn save_graph(&self, graph: &crate::graph::RoutingGraph) -> Result<(), String> {
+        self.write_json_atomic("graph.json", graph)
+    }
 }
 
 /// Groups used to hold a list of servers; they now follow subscriptions. The

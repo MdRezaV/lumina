@@ -24,7 +24,7 @@ fn is_private_host(host: &str) -> bool {
     false
 }
 
-fn xray_log_level_str(level: &CoreLogLevel) -> &'static str {
+pub(crate) fn xray_log_level_str(level: &CoreLogLevel) -> &'static str {
     match level {
         CoreLogLevel::Trace | CoreLogLevel::Debug => "debug",
         CoreLogLevel::Info => "info",
@@ -33,7 +33,7 @@ fn xray_log_level_str(level: &CoreLogLevel) -> &'static str {
     }
 }
 
-fn xray_dns_query_strategy(mode: &Ipv6Mode) -> &'static str {
+pub(crate) fn xray_dns_query_strategy(mode: &Ipv6Mode) -> &'static str {
     match mode {
         Ipv6Mode::Disable => "UseIPv4",
         Ipv6Mode::Ipv6Only => "UseIPv6",
@@ -41,7 +41,7 @@ fn xray_dns_query_strategy(mode: &Ipv6Mode) -> &'static str {
     }
 }
 
-fn is_xray_supported(node: &ProxyNode) -> bool {
+pub(crate) fn is_xray_supported(node: &ProxyNode) -> bool {
     !matches!(node.protocol, ProxyProtocol::Hysteria2 | ProxyProtocol::Tuic)
 }
 
@@ -162,7 +162,7 @@ fn build_xray_stream_settings(
     stream
 }
 
-fn build_xray_node_outbound(
+pub(crate) fn build_xray_node_outbound(
     tag: &str,
     node: &ProxyNode,
     settings: &AppSettings,
@@ -302,7 +302,7 @@ fn build_xray_node_outbound(
     Ok(out)
 }
 
-fn build_xray_warp_outbound(tag: &str, warp: &WarpConfig, dialer_proxy: Option<&str>) -> Value {
+pub(crate) fn build_xray_warp_outbound(tag: &str, warp: &WarpConfig, dialer_proxy: Option<&str>) -> Value {
     let mut obj = json!({
         "tag": tag,
         "protocol": "wireguard",
@@ -359,7 +359,7 @@ fn resolve_chain_profile_node<'a>(
         .or_else(|| p.nodes.first())
 }
 
-fn format_xray_dns_server(raw: &str) -> Value {
+pub(crate) fn format_xray_dns_server(raw: &str) -> Value {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("local") {
         json!("localhost")

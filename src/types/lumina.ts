@@ -335,15 +335,15 @@ export interface BootstrapState {
   activeGroupId?: string | null;
   /** Every setup of the machine. */
   setups?: SetupView[];
+  graph?: RoutingGraph;
 }
 
 export type NavTab =
   | "home"
   | "proxies"
-  | "groups"
+  | "canvas"
   | "setups"
   | "profiles"
-  | "chain"
   | "routing"
   | "logs"
   | "settings";
@@ -425,5 +425,106 @@ export interface GroupView {
   isActive: boolean;
   /** The server the group points at is not in the running configuration. */
   needsReconnect: boolean;
+}
+
+export type SubscriptionSelectionMode = "auto" | "active";
+
+export interface GraphBranch {
+  id: string;
+  label: string;
+}
+
+export interface GraphRouteRule {
+  id: string;
+  enabled: boolean;
+  matchType: RuleMatchType;
+  value: string;
+  target: string;
+  note?: string | null;
+}
+
+export type GraphNodeData =
+  | {
+      kind: "setup";
+      setupId: string;
+      label?: string | null;
+    }
+  | {
+      kind: "group";
+      groupId?: string | null;
+      name: string;
+      groupKind: GroupKind;
+      activeFingerprint?: string | null;
+    }
+  | {
+      kind: "subscription";
+      profileId: string;
+      selectionMode: SubscriptionSelectionMode;
+    }
+  | {
+      kind: "server";
+      profileId: string;
+      fingerprint: string;
+      label?: string | null;
+    }
+  | {
+      kind: "warp";
+      label?: string | null;
+      endpointHost?: string | null;
+      endpointPort?: number | null;
+      mtu?: number | null;
+    }
+  | {
+      kind: "router";
+      label?: string | null;
+      regionPreset: RegionPreset;
+      bypassLan: boolean;
+      rules: GraphRouteRule[];
+      branches: GraphBranch[];
+    }
+  | {
+      kind: "frame";
+      label: string;
+      note?: string | null;
+      tone?: string | null;
+    };
+
+export interface GraphNode {
+  id: string;
+  x: number;
+  y: number;
+  width?: number | null;
+  height?: number | null;
+  parentId?: string | null;
+  data: GraphNodeData;
+}
+
+export type GraphEdgeKind = "traffic" | "member";
+
+export interface GraphEdge {
+  id: string;
+  source: string;
+  sourceHandle: string;
+  target: string;
+  targetHandle: string;
+  kind: GraphEdgeKind;
+}
+
+export interface RoutingGraph {
+  version: number;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
+export interface GraphDiagnostic {
+  severity: "error" | "warning" | string;
+  nodeId?: string | null;
+  edgeId?: string | null;
+  message: string;
+}
+
+export interface GraphSaveResult {
+  graph: RoutingGraph;
+  diagnostics: GraphDiagnostic[];
 }
 

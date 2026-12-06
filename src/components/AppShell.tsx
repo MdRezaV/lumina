@@ -2,9 +2,7 @@ import type { ReactNode } from "react"
 import {
   Gauge,
   Server,
-  Layers,
   FolderSync,
-  GitBranch,
   Route,
   ScrollText,
   Settings2,
@@ -13,6 +11,7 @@ import {
   MoreHorizontal,
   Menu,
   Network,
+  Workflow,
   type LucideIcon,
 } from "lucide-react"
 import { cn } from "cn"
@@ -35,6 +34,7 @@ import { Button } from "@/components/ui/button"
 import { LuminaMark } from "@/components/LuminaMark"
 import { StatusChip, StatusDot } from "@/components/Status"
 import { formatBytes, formatDuration, formatSpeed } from "@/lib/format"
+import { useLuminaStats } from "@/store/liveStore"
 import { useLumina } from "@/store/useLuminaStore"
 import type { NavTab } from "@/types/lumina"
 
@@ -50,7 +50,7 @@ const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
     items: [
       { id: "home", label: "Home", icon: Gauge },
       { id: "proxies", label: "Proxies", icon: Server },
-      { id: "groups", label: "Groups", icon: Layers },
+      { id: "canvas", label: "Canvas", icon: Workflow },
       { id: "setups", label: "Setups", icon: Network },
     ],
   },
@@ -58,7 +58,6 @@ const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
     label: "Library",
     items: [
       { id: "profiles", label: "Profiles", icon: FolderSync },
-      { id: "chain", label: "Connection chain", icon: GitBranch },
     ],
   },
   {
@@ -74,7 +73,7 @@ const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
 const BOTTOM_NAV: NavEntry[] = [
   { id: "home", label: "Home", icon: Gauge },
   { id: "proxies", label: "Proxies", icon: Server },
-  { id: "groups", label: "Groups", icon: Layers },
+  { id: "canvas", label: "Canvas", icon: Workflow },
   { id: "profiles", label: "Profiles", icon: FolderSync },
 ]
 
@@ -139,8 +138,8 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 function TunnelSummary() {
-  const { connection, stats, settings, speedTestProgress, setActiveTab } =
-    useLumina();
+  const { connection, settings, speedTestProgress, setActiveTab } = useLumina();
+  const stats = useLuminaStats();
 
   return (
     <div className="rounded-xl border border-hairline bg-panel p-3">
@@ -201,7 +200,8 @@ function TunnelSummary() {
 }
 
 function MobileTopBar() {
-  const { connection, stats, setActiveTab } = useLumina();
+  const { connection, setActiveTab } = useLumina();
+  const stats = useLuminaStats();
   const { toggleSidebar } = useSidebar();
   const running = connection.status === "connected";
 

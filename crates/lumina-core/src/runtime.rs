@@ -37,6 +37,10 @@ use crate::parser::{
 use crate::service;
 use crate::storage::Storage;
 use crate::system_proxy::{apply_system_proxy, clear_system_proxy, system_proxy_matches};
+use crate::graph::{
+    compile_graph_to_singbox, compile_graph_to_xray, seed_graph_from_legacy, validate_graph,
+    GraphEdgeKind, GraphNodeData, GraphSaveResult, RoutingGraph,
+};
 use crate::warp::register_warp;
 use crate::xray_config::generate_xray_config;
 
@@ -56,6 +60,7 @@ pub struct LuminaRuntime {
     pub group_running: Arc<Mutex<HashSet<String>>>,
     /// The setups that are up.
     pub connected_setups: Arc<Mutex<HashSet<String>>>,
+    pub graph: Arc<Mutex<RoutingGraph>>,
 }
 
 /// Fill in the missing country codes and give every server its own id.
@@ -230,6 +235,15 @@ impl LuminaRuntime {
             }
         }
 
+        let graph = match storage.load_graph() {
+            Some(g) => g,
+            None => {
+                let seeded = seed_graph_from_legacy(&setups, &groups, &profiles, &settings);
+                let _ = storage.save_graph(&seeded);
+                seeded
+            }
+        };
+
         Ok(Self {
             storage,
             profiles: Arc::new(Mutex::new(profiles)),
@@ -243,6 +257,7 @@ impl LuminaRuntime {
             groups: Arc::new(Mutex::new(groups)),
             group_running: Arc::new(Mutex::new(HashSet::new())),
             connected_setups: Arc::new(Mutex::new(connected)),
+            graph: Arc::new(Mutex::new(graph)),
         })
     }
 
@@ -623,6 +638,7 @@ impl LuminaRuntime {
         logs.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
         logs.truncate(600);
         let core_info = query_core_info(&self.app_data_dir(), &settings);
+        let graph = self.graph.lock().await.clone();
 
         Ok(BootstrapState {
             profiles,
@@ -635,6 +651,7 @@ impl LuminaRuntime {
             groups,
             active_group_id: default.as_ref().and_then(|s| s.group_id.clone()),
             setups,
+            graph,
         })
     }
 
@@ -2121,6 +2138,106 @@ impl LuminaRuntime {
 
     /// Brings one setup up. It runs its own core, on its own ports, with its
     /// own rules and its own chain.
+    pub async fn get_graph(&self) -> RoutingGraph {
+        self.graph.lock().await.clone()
+    }
+
+    pub async fn save_graph(
+        &self,
+        graph: RoutingGraph,
+        apply: bool,
+    ) -> Result<GraphSaveResult, String> {
+        let setups = self.setups.lock().await.clone();
+        let profiles = self.profiles.lock().await.clone();
+        let mut groups = self.groups.lock().await.clone();
+        let settings = self.settings.lock().await.clone();
+
+        let diagnostics = validate_graph(&graph, &setups, &profiles, &groups, &settings);
+
+        // Sync directly wired Subscription -> Group (members) edges back to ProxyGroup.profile_ids
+        let mut group_changed = false;
+        for node in &graph.nodes {
+            if let GraphNodeData::Group {
+                group_id: Some(gid),
+                name,
+                group_kind,
+                ..
+            } = &node.data
+            {
+                if let Some(bg) = groups.iter_mut().find(|g| &g.id == gid) {
+                    let mut wired_profiles: Vec<String> = Vec::new();
+                    for edge in graph
+                        .edges
+                        .iter()
+                        .filter(|e| e.kind == GraphEdgeKind::Member && e.target == node.id)
+                    {
+                        if let Some(src) = graph.nodes.iter().find(|n| n.id == edge.source) {
+                            if let GraphNodeData::Subscription { profile_id, .. } = &src.data {
+                                if profiles.iter().any(|p| &p.id == profile_id)
+                                    && !wired_profiles.contains(profile_id)
+                                {
+                                    wired_profiles.push(profile_id.clone());
+                                }
+                            }
+                        }
+                    }
+                    if !wired_profiles.is_empty() && bg.profile_ids != wired_profiles {
+                        bg.profile_ids = wired_profiles;
+                        group_changed = true;
+                    }
+                    if &bg.name != name && !name.trim().is_empty() {
+                        bg.name = name.clone();
+                        group_changed = true;
+                    }
+                    if &bg.kind != group_kind {
+                        bg.kind = group_kind.clone();
+                        group_changed = true;
+                    }
+                }
+            }
+        }
+        if group_changed {
+            self.store_groups(groups.clone()).await?;
+        }
+
+        self.storage.save_graph(&graph)?;
+        {
+            let mut guard = self.graph.lock().await;
+            *guard = graph.clone();
+        }
+
+        if apply {
+            let mut to_reconnect = Vec::new();
+            for setup in &setups {
+                let has_error = diagnostics.iter().any(|d| d.severity == "error");
+                if has_error {
+                    continue;
+                }
+                let is_wired = graph.nodes.iter().any(|n| {
+                    matches!(&n.data, GraphNodeData::Setup { setup_id, .. } if setup_id == &setup.id)
+                        && graph.edges.iter().any(|e| {
+                            e.kind == GraphEdgeKind::Traffic && e.source == n.id
+                        })
+                });
+                if is_wired {
+                    to_reconnect.push(setup.id.clone());
+                }
+            }
+            self.reconnect_connected_setups(to_reconnect).await;
+        }
+
+        Ok(GraphSaveResult { graph, diagnostics })
+    }
+
+    pub async fn reset_graph(&self) -> Result<GraphSaveResult, String> {
+        let setups = self.setups.lock().await.clone();
+        let groups = self.groups.lock().await.clone();
+        let profiles = self.profiles.lock().await.clone();
+        let settings = self.settings.lock().await.clone();
+        let graph = seed_graph_from_legacy(&setups, &groups, &profiles, &settings);
+        self.save_graph(graph, false).await
+    }
+
     pub async fn connect_setup(&self, setup_id: &str) -> Result<(), String> {
         let setup = self
             .setup_by_id(setup_id)
@@ -2130,18 +2247,11 @@ impl LuminaRuntime {
         let group_id = setup.group_id.clone();
         let profile_id = setup.profile_id.clone();
 
-        let (profile, all_profiles) = {
+        let (maybe_profile, all_profiles) = {
             let profiles = self.profiles.lock().await;
             let p = match profile_id.as_ref() {
-                Some(id) => profiles
-                    .iter()
-                    .find(|p| &p.id == id)
-                    .cloned()
-                    .ok_or_else(|| "The subscription of this setup was not found.".to_string())?,
-                None => profiles
-                    .first()
-                    .cloned()
-                    .ok_or_else(|| "No subscription selected. Add or select a profile first.".to_string())?,
+                Some(id) => profiles.iter().find(|p| &p.id == id).cloned(),
+                None => profiles.first().cloned(),
             };
             (p, profiles.clone())
         };
@@ -2156,83 +2266,115 @@ impl LuminaRuntime {
                 .cloned()
         });
 
-        if profile.nodes.is_empty() && active_plan.is_none() {
-            return Err("The subscription of this setup has no proxy nodes.".to_string());
-        }
+        let base_settings = self.settings.lock().await.clone();
+        let settings = effective_settings(&base_settings, &setup, active_group, setup.default);
+        let graph = self.graph.lock().await.clone();
 
-        // The server a group points at: the picked one, the fastest, or the first.
-        let group_node = match (active_group, &active_plan) {
-            (Some(group), Some(plan)) => group_primary_node(&plan.members, group),
-            _ => None,
-        };
-
-        let (node_id, node_name) = match &active_plan {
-            Some(plan) => (
-                group_node.as_ref().map(|n| n.id.clone()),
-                group_node
-                    .as_ref()
-                    .map(|n| n.name.clone())
-                    .or_else(|| Some(plan.name.clone())),
-            ),
-            None => {
-                let active_node = profile
-                    .active_node_id
-                    .as_ref()
-                    .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
-                    .or_else(|| profile.nodes.first());
-                (
-                    active_node.map(|n| n.id.clone()),
-                    active_node.map(|n| n.name.clone()),
-                )
+        let graph_compiled = match settings.core_type {
+            CoreType::SingBox => {
+                compile_graph_to_singbox(&graph, &setup, &all_profiles, &groups, &settings)?
+            }
+            CoreType::Xray | CoreType::PattCore => {
+                compile_graph_to_xray(&graph, &setup, &all_profiles, &groups, &settings)?
             }
         };
 
-        let base_settings = self.settings.lock().await.clone();
-        let settings = effective_settings(&base_settings, &setup, active_group, setup.default);
-        let rules = setup.rules.clone();
-        // Xray has no selector: a group becomes a balancer, and Xray sends
-        // the traffic to the fastest server that answers.
-        let xray_group = active_group.map(|group| XrayGroupPlan {
-            id: group.id.clone(),
-            kind: group.kind.clone(),
-            members: group_servers(group, &all_profiles)
-                .all
-                .into_iter()
-                .map(|(_, node)| node)
-                .collect(),
-            active_node: group_node.clone(),
-        });
-        let config = match settings.core_type {
-            CoreType::SingBox => generate_singbox_config(
-                &profile,
-                &all_profiles,
-                &settings,
-                &rules,
-                &plans,
-                group_id.as_deref(),
-            ),
-            CoreType::Xray | CoreType::PattCore => generate_xray_config(
-                &profile,
-                &all_profiles,
-                &settings,
-                &rules,
-                group_node.as_ref(),
-                xray_group.as_ref(),
-                &plans,
-                group_id.as_deref(),
-            )?,
-        };
+        let (config, configured_nodes, resolved_profile_id, node_id, node_name) =
+            if let Some((cfg, nodes)) = graph_compiled {
+                let group_node = match (active_group, &active_plan) {
+                    (Some(group), Some(plan)) => group_primary_node(&plan.members, group),
+                    _ => None,
+                };
+                let (nid, nname) = if let Some(gn) = group_node {
+                    (Some(gn.id), Some(gn.name))
+                } else {
+                    (None, Some(setup.name.clone()))
+                };
+                (
+                    cfg,
+                    nodes,
+                    profile_id.unwrap_or_default(),
+                    nid,
+                    nname,
+                )
+            } else {
+                let profile = maybe_profile.ok_or_else(|| {
+                    "No subscription selected. Add or select a profile first.".to_string()
+                })?;
 
-        // The servers the running configuration knows: a group can only be
-        // pointed at one of them.
-        let mut configured_nodes: HashSet<String> = profile
-            .nodes
-            .iter()
-            .map(|node| node.id.clone())
-            .collect();
-        for plan in &plans {
-            configured_nodes.extend(plan.members.iter().map(|node| node.id.clone()));
-        }
+                if profile.nodes.is_empty() && active_plan.is_none() {
+                    return Err("The subscription of this setup has no proxy nodes.".to_string());
+                }
+
+                // The server a group points at: the picked one, the fastest, or the first.
+                let group_node = match (active_group, &active_plan) {
+                    (Some(group), Some(plan)) => group_primary_node(&plan.members, group),
+                    _ => None,
+                };
+
+                let (node_id, node_name) = match &active_plan {
+                    Some(plan) => (
+                        group_node.as_ref().map(|n| n.id.clone()),
+                        group_node
+                            .as_ref()
+                            .map(|n| n.name.clone())
+                            .or_else(|| Some(plan.name.clone())),
+                    ),
+                    None => {
+                        let active_node = profile
+                            .active_node_id
+                            .as_ref()
+                            .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
+                            .or_else(|| profile.nodes.first());
+                        (
+                            active_node.map(|n| n.id.clone()),
+                            active_node.map(|n| n.name.clone()),
+                        )
+                    }
+                };
+
+                let rules = setup.rules.clone();
+                let xray_group = active_group.map(|group| XrayGroupPlan {
+                    id: group.id.clone(),
+                    kind: group.kind.clone(),
+                    members: group_servers(group, &all_profiles)
+                        .all
+                        .into_iter()
+                        .map(|(_, node)| node)
+                        .collect(),
+                    active_node: group_node.clone(),
+                });
+                let config = match settings.core_type {
+                    CoreType::SingBox => generate_singbox_config(
+                        &profile,
+                        &all_profiles,
+                        &settings,
+                        &rules,
+                        &plans,
+                        group_id.as_deref(),
+                    ),
+                    CoreType::Xray | CoreType::PattCore => generate_xray_config(
+                        &profile,
+                        &all_profiles,
+                        &settings,
+                        &rules,
+                        group_node.as_ref(),
+                        xray_group.as_ref(),
+                        &plans,
+                        group_id.as_deref(),
+                    )?,
+                };
+
+                let mut configured_nodes: HashSet<String> = profile
+                    .nodes
+                    .iter()
+                    .map(|node| node.id.clone())
+                    .collect();
+                for plan in &plans {
+                    configured_nodes.extend(plan.members.iter().map(|node| node.id.clone()));
+                }
+                (config, configured_nodes, profile.id, node_id, node_name)
+            };
 
         let core = self.core_for(setup_id).await;
         start_core(
@@ -2241,7 +2383,7 @@ impl LuminaRuntime {
             &self.app_data_dir(),
             &settings,
             config,
-            profile.id,
+            resolved_profile_id,
             node_id,
             node_name,
             Some(setup_id.to_string()),
@@ -2417,6 +2559,27 @@ impl LuminaRuntime {
             .await
             .ok_or_else(|| "Setup not found.".to_string())?;
         let profiles = self.profiles.lock().await.clone();
+        let base_settings = self.settings.lock().await.clone();
+        let groups = self.groups.lock().await.clone();
+        let active_group_id = setup.group_id.clone();
+        let active_group = active_group_id
+            .as_ref()
+            .and_then(|gid| groups.iter().find(|g| &g.id == gid));
+        let settings = effective_settings(&base_settings, &setup, active_group, setup.default);
+        let graph = self.graph.lock().await.clone();
+        let graph_compiled = match settings.core_type {
+            CoreType::SingBox => {
+                compile_graph_to_singbox(&graph, &setup, &profiles, &groups, &settings)?
+            }
+            CoreType::Xray | CoreType::PattCore => {
+                compile_graph_to_xray(&graph, &setup, &profiles, &groups, &settings)?
+            }
+        };
+        if let Some((cfg, _)) = graph_compiled {
+            return serde_json::to_string_pretty(&cfg)
+                .map_err(|e| format!("Serialization failed: {e}"));
+        }
+
         let profile = match setup.profile_id.as_ref() {
             Some(id) => profiles
                 .iter()
@@ -2428,13 +2591,6 @@ impl LuminaRuntime {
                 .cloned()
                 .ok_or_else(|| "No subscription selected.".to_string())?,
         };
-        let base_settings = self.settings.lock().await.clone();
-        let groups = self.groups.lock().await.clone();
-        let active_group_id = setup.group_id.clone();
-        let active_group = active_group_id
-            .as_ref()
-            .and_then(|gid| groups.iter().find(|g| &g.id == gid));
-        let settings = effective_settings(&base_settings, &setup, active_group, setup.default);
         let rules = setup.rules.clone();
         let plans = build_group_plans(&groups, &profiles);
         let group_node = active_group_id

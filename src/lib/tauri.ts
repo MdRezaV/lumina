@@ -11,10 +11,12 @@ import type {
   GroupAutoPolicy,
   GroupKind,
   GroupView,
+  GraphSaveResult,
   LatencyTestResult,
   LogEntry,
   Profile,
   RouteRule,
+  RoutingGraph,
   ServiceStatus,
   Setup,
   SetupView,
@@ -35,7 +37,7 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-export function getServerUrl(): string {
+function readServerUrl(): string {
   if (typeof window === "undefined") return DEFAULT_SERVER_URL;
   const saved = window.localStorage.getItem(SERVER_URL_KEY);
   if (saved && saved.trim()) return saved.replace(/\/+$/, "");
@@ -45,11 +47,25 @@ export function getServerUrl(): string {
   return DEFAULT_SERVER_URL;
 }
 
+/**
+ * The address of the service. Every request asks for it, so the value is
+ * kept in memory instead of reading the storage again and again.
+ */
+let cachedServerUrl: string | null = null;
+
+export function getServerUrl(): string {
+  if (cachedServerUrl === null) {
+    cachedServerUrl = readServerUrl();
+  }
+  return cachedServerUrl;
+}
+
 export function setServerUrl(url: string): string {
   const normalized = (url.trim() || DEFAULT_SERVER_URL).replace(/\/+$/, "");
   if (typeof window !== "undefined") {
     window.localStorage.setItem(SERVER_URL_KEY, normalized);
   }
+  cachedServerUrl = normalized;
   reconnectEventStream();
   return normalized;
 }
@@ -62,6 +78,15 @@ export function getAuthToken(): string | null {
   );
 }
 
+/**
+ * The service refused the token. The event feed stays closed until the
+ * login changes, so a dead token cannot start a reconnect loop.
+ */
+let authUnavailable = false;
+
+/** What the service answered the last time it was asked about the login. */
+let authRequired = false;
+
 export function setAuthToken(token: string | null, remember: boolean): void {
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(TOKEN_LOCAL_KEY);
@@ -72,6 +97,9 @@ export function setAuthToken(token: string | null, remember: boolean): void {
     } else {
       window.sessionStorage.setItem(TOKEN_SESSION_KEY, token);
     }
+    // A token that comes back means the service trusts us again, so the
+    // event feed may run once more.
+    authUnavailable = false;
   }
   reconnectEventStream();
 }
@@ -145,6 +173,9 @@ async function requestJson<T>(
   }
 
   if (res.status === 401 && !path.startsWith("/api/auth/")) {
+    if (authRequired) {
+      authUnavailable = true;
+    }
     setAuthToken(null, false);
     notifyUnauthorized();
   }
@@ -167,7 +198,17 @@ function callCommand<T>(cmd: string, args: Record<string, unknown> = {}): Promis
 }
 
 export const authApi = {
-  status: () => requestJson<AuthStatus>("/api/auth/status"),
+  status: async () => {
+    const st = await requestJson<AuthStatus>("/api/auth/status");
+    authRequired = st.authRequired;
+    if (!authRequired) {
+      // Without a login there is nothing that can refuse the feed, so the
+      // event stream may run again.
+      authUnavailable = false;
+      reconnectEventStream();
+    }
+    return st;
+  },
   login: async (username: string, password: string, remember: boolean) => {
     const data = await requestJson<{
       token: string;
@@ -374,6 +415,10 @@ export const api = {
     }),
   runGroupPolicy: (groupId: string, refresh = true) =>
     callCommand<string>("run_group_policy", { groupId, refresh }),
+  getGraph: () => callCommand<RoutingGraph>("get_graph"),
+  saveGraph: (graph: RoutingGraph, apply = false) =>
+    callCommand<GraphSaveResult>("save_graph", { graph, apply }),
+  resetGraph: () => callCommand<GraphSaveResult>("reset_graph"),
 };
 
 // Shared SSE client for /api/events
@@ -387,6 +432,12 @@ const eventListeners: Record<EventName, Set<(payload: unknown) => void>> = {
 
 let eventSource: EventSource | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempts = 0;
+
+/** The first wait after a broken connection. */
+const RECONNECT_BASE_MS = 1000;
+/** The longest wait between two tries. */
+const RECONNECT_MAX_MS = 30000;
 
 function hasAnyEventListeners(): boolean {
   return (
@@ -410,15 +461,34 @@ function closeEventStream() {
 
 export function reconnectEventStream() {
   closeEventStream();
-  if (hasAnyEventListeners()) {
+  if (hasAnyEventListeners() && !authUnavailable) {
     ensureEventStream();
   }
 }
 
+/**
+ * The wait before the next try. It grows with every failed attempt and
+ * carries a bit of noise, so many windows do not come back at the same
+ * moment.
+ */
+function reconnectDelay(): number {
+  const base = Math.min(
+    RECONNECT_MAX_MS,
+    RECONNECT_BASE_MS * 2 ** reconnectAttempts,
+  );
+  reconnectAttempts += 1;
+  const jittered = base * (0.75 + Math.random() * 0.5);
+  return Math.round(Math.min(RECONNECT_MAX_MS, jittered));
+}
+
 function ensureEventStream() {
   if (typeof window === "undefined" || eventSource) return;
-  const baseUrl = getServerUrl();
+  if (authUnavailable) return;
   const token = getAuthToken();
+  // A service that wants a login and does not have one would refuse the
+  // feed again and again.
+  if (authRequired && !token) return;
+  const baseUrl = getServerUrl();
   const url = token
     ? `${baseUrl}/api/events?token=${encodeURIComponent(token)}`
     : `${baseUrl}/api/events`;
@@ -444,16 +514,21 @@ function ensureEventStream() {
   attach("log");
   attach("speed-progress");
 
+  // A connection that works starts the waiting over.
+  es.onopen = () => {
+    reconnectAttempts = 0;
+  };
+
   es.onerror = () => {
     if (eventSource === es) {
       es.close();
       eventSource = null;
     }
-    if (!reconnectTimer && hasAnyEventListeners()) {
+    if (!reconnectTimer && hasAnyEventListeners() && !authUnavailable) {
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
         ensureEventStream();
-      }, 2500);
+      }, reconnectDelay());
     }
   };
 }

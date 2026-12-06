@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
+@import "@xyflow/react/dist/style.css";
 
 @custom-variant dark (&:is(.dark *, .black *));
 
@@ -432,4 +433,96 @@ html.black {
 /* Inside a card the outline would be clipped by the card's overflow. */
 .focus-ring-inset:focus-visible {
   outline-offset: -3px;
+}
+
+/* ==========================================================================
+   Routing Canvas (React Flow)
+   ========================================================================== */
+
+.react-flow {
+  background-color: var(--app-canvas);
+  color: var(--foreground);
+}
+
+.react-flow__background {
+  background-color: var(--app-canvas);
+}
+
+.react-flow__controls {
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 2px 8px var(--app-overlay);
+  overflow: hidden;
+}
+
+.react-flow__controls-button {
+  background-color: var(--card);
+  border-bottom: 1px solid var(--border);
+  color: var(--foreground);
+  fill: var(--foreground);
+}
+
+.react-flow__controls-button:hover {
+  background-color: var(--accent);
+}
+
+.react-flow__minimap {
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.react-flow__node {
+  border-radius: var(--radius);
+}
+
+.react-flow__handle.lumina-handle-traffic {
+  width: 11px;
+  height: 11px;
+  background-color: var(--primary-strong);
+  border: 2px solid var(--card);
+  transition: transform 0.12s ease;
+}
+
+.react-flow__handle.lumina-handle-traffic:hover {
+  transform: scale(1.25);
+}
+
+.react-flow__handle.lumina-handle-member {
+  width: 11px;
+  height: 11px;
+  background-color: var(--chart-2);
+  border: 2px solid var(--card);
+  transition: transform 0.12s ease;
+}
+
+.react-flow__handle.lumina-handle-member:hover {
+  transform: scale(1.25);
+}
+
+.react-flow__edge.lumina-edge-traffic path.react-flow__edge-path {
+  stroke: var(--primary-strong);
+  stroke-width: 2;
+}
+
+.react-flow__edge.lumina-edge-traffic.selected path.react-flow__edge-path {
+  stroke: var(--ring);
+  stroke-width: 3;
+}
+
+.react-flow__edge.lumina-edge-member path.react-flow__edge-path {
+  stroke: var(--chart-2);
+  stroke-width: 1.75;
+  stroke-dasharray: 5 4;
+}
+
+.react-flow__edge.lumina-edge-member.selected path.react-flow__edge-path {
+  stroke: var(--chart-2);
+  stroke-width: 2.75;
+}
+
+.react-flow__connection-path {
+  stroke: var(--primary-strong);
+  stroke-width: 2;
 }

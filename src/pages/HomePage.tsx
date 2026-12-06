@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   AlertTriangle,
   Check,
@@ -42,6 +42,7 @@ import {
   latencyTone,
   CONNECTION_COPY,
 } from "../lib/format";
+import { useLuminaStats } from "../store/liveStore";
 import { useLumina } from "../store/useLuminaStore";
 import type { ChainStatus, Profile, ProxyMode } from "../types/lumina";
 
@@ -95,7 +96,6 @@ export function HomePage() {
     resolvedAutoNode,
     resolvedAutoNodeName,
     settings,
-    stats,
     coreInfo,
     setups,
     defaultSetup,
@@ -113,10 +113,23 @@ export function HomePage() {
     disconnectSetup,
     showToast,
   } = useLumina();
+  const stats = useLuminaStats();
 
   const [pinging, setPinging] = useState(false);
   const [updatingSub, setUpdatingSub] = useState(false);
   const [copiedPort, setCopiedPort] = useState<string | null>(null);
+  // The mark that shows the copied port fades on its own.
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    },
+    []
+  );
 
   const sub = activeProfile?.subscriptionInfo;
   const usedBytes = (sub?.upload ?? 0) + (sub?.download ?? 0);
@@ -186,8 +199,8 @@ export function HomePage() {
         ...activeGroup.group.chain,
         status: next,
       });
-      setActiveTab("chain");
-      showToast("Register a free WARP account in Chain to activate this hop", "info");
+      setActiveTab("canvas");
+      showToast("Register a free WARP account in Canvas to activate this hop", "info");
       return;
     }
 
@@ -205,7 +218,13 @@ export function HomePage() {
     const addr = `127.0.0.1:${port}`;
     navigator.clipboard.writeText(addr);
     setCopiedPort(label);
-    setTimeout(() => setCopiedPort(null), 1500);
+    if (copiedTimerRef.current !== null) {
+      clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = setTimeout(() => {
+      copiedTimerRef.current = null;
+      setCopiedPort(null);
+    }, 1500);
   };
 
   const groupMember = activeGroup?.servers.find((s) => s.active) ?? null;

@@ -10,8 +10,7 @@ import { Input } from "./components/ui/input"
 import { Label } from "./components/ui/label"
 import { Toaster } from "./components/ui/sonner"
 import { localService } from "./lib/tauri"
-import { ChainPage } from "./pages/ChainPage"
-import { GroupsPage } from "./pages/GroupsPage"
+import { CanvasPage } from "./pages/CanvasPage"
 import { HomePage } from "./pages/HomePage"
 import { LoginPage } from "./pages/LoginPage"
 import { LogsPage } from "./pages/LogsPage"
@@ -170,10 +169,9 @@ function LuminaShell() {
     <AppShell>
       {activeTab === "home" && <HomePage />}
       {activeTab === "proxies" && <ProxiesPage />}
-      {activeTab === "groups" && <GroupsPage />}
+      {activeTab === "canvas" && <CanvasPage />}
       {activeTab === "setups" && <SetupsPage />}
       {activeTab === "profiles" && <ProfilesPage />}
-      {activeTab === "chain" && <ChainPage />}
       {activeTab === "routing" && <RoutingPage />}
       {activeTab === "logs" && <LogsPage />}
       {activeTab === "settings" && <SettingsPage />}

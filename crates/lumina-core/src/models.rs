@@ -1056,6 +1056,8 @@ pub struct BootstrapState {
     /// Every setup of the machine, with what its core is doing.
     #[serde(default)]
     pub setups: Vec<SetupView>,
+    #[serde(default)]
+    pub graph: crate::graph::RoutingGraph,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

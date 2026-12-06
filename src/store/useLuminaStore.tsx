@@ -32,12 +32,14 @@ import type {
   GroupAutoPolicy,
   GroupKind,
   GroupView,
+  GraphDiagnostic,
+  GraphSaveResult,
   LatencyTestResult,
-  LogEntry,
   NavTab,
   Profile,
   ProxyNode,
   RouteRule,
+  RoutingGraph,
   ServiceStatus,
   Setup,
   SetupView,
@@ -45,9 +47,14 @@ import type {
   SpeedTestNodeResult,
   SpeedTestProgress,
   ThemeMode,
-  TrafficStats,
   WarpConfig,
 } from "../types/lumina";
+import {
+  clearLogBuffer,
+  pushLog,
+  replaceLogs,
+  setLiveStats,
+} from "./liveStore";
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "dark",
@@ -122,10 +129,9 @@ const DEFAULT_SETTINGS: AppSettings = {
 const VALID_TABS: NavTab[] = [
   "home",
   "proxies",
-  "groups",
+  "canvas",
   "setups",
   "profiles",
-  "chain",
   "routing",
   "logs",
   "settings",
@@ -193,12 +199,10 @@ interface LuminaContextValue {
   activeGroupId: string | null;
   activeGroup: GroupView | null;
   connection: ConnectionSnapshot;
-  stats: TrafficStats;
   resolvedAutoNode: ActiveAutoNode | null;
   resolvedAutoNodeName: string | null;
   pingingAll: boolean;
   speedTestProgress: SpeedTestProgress | null;
-  logs: LogEntry[];
   coreInfo: CoreInfo;
   toast: { message: string; kind: "info" | "error" | "success" } | null;
   showToast: (message: string, kind?: "info" | "error" | "success") => void;
@@ -272,6 +276,10 @@ interface LuminaContextValue {
   clearLogs: () => Promise<void>;
   downloadCore: (coreType?: CoreType, tag?: string) => Promise<void>;
   registerWarpAccount: () => Promise<WarpConfig>;
+  graph: RoutingGraph;
+  graphDiagnostics: GraphDiagnostic[];
+  saveGraph: (graph: RoutingGraph, apply?: boolean) => Promise<GraphSaveResult>;
+  resetGraph: () => Promise<GraphSaveResult>;
   addModalOpen: boolean;
   setAddModalOpen: (open: boolean) => void;
   serverUrl: string;
@@ -313,7 +321,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTabState] = useState<NavTab>(() => {
     if (typeof window === "undefined") return "home";
-    const saved = window.localStorage.getItem("lumina.activeTab") as NavTab | null;
+    const raw = window.localStorage.getItem("lumina.activeTab");
+    if (raw === "groups" || raw === "chain") return "canvas";
+    const saved = raw as NavTab | null;
     return saved && VALID_TABS.includes(saved) ? saved : "home";
   });
   const setActiveTab = useCallback((tab: NavTab) => {
@@ -331,17 +341,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const defaultSetupIdRef = useRef<string | null>(null);
   const [groups, setGroups] = useState<GroupView[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [graph, setGraph] = useState<RoutingGraph>({ version: 1, nodes: [], edges: [] });
+  const [graphDiagnostics, setGraphDiagnostics] = useState<GraphDiagnostic[]>([]);
   const [connection, setConnection] = useState<ConnectionSnapshot>({
     status: "disconnected",
   });
-  const [stats, setStats] = useState<TrafficStats>({
-    upSpeed: 0,
-    downSpeed: 0,
-    totalUp: 0,
-    totalDown: 0,
-    uptimeSecs: 0,
-  });
-  const [logs, setLogs] = useState<LogEntry[]>([]);
   const [coreInfo, setCoreInfo] = useState<CoreInfo>({
     activeCore: "singBox",
     installed: false,
@@ -366,12 +370,30 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
 
   const dismissToast = useCallback(() => setToast(null), []);
 
+  // The toast hides itself. The timer is kept so a second toast does not
+  // leave the first one running, and so nothing fires after unmount.
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const showToast = useCallback(
     (message: string, kind: "info" | "error" | "success" = "info") => {
       setToast({ message, kind });
-      setTimeout(() => {
+      if (toastTimerRef.current !== null) {
+        clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = setTimeout(() => {
+        toastTimerRef.current = null;
         setToast((cur) => (cur?.message === message ? null : cur));
       }, 3800);
+    },
+    []
+  );
+
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current !== null) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
     },
     []
   );
@@ -411,9 +433,12 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       setSetups(data.setups ?? []);
       setGroups(data.groups ?? []);
       setActiveGroupId(data.activeGroupId ?? null);
+      if (data.graph) {
+        setGraph(data.graph);
+      }
       setConnection(data.connection);
       setCoreInfo(data.coreInfo);
-      setLogs(data.logs);
+      replaceLogs(data.logs);
       applyThemeClass(mergedSettings.theme);
       setServiceReachable(true);
     } catch (err) {
@@ -617,19 +642,28 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         const setupId = snap.setupId ?? null;
         if (setupId) {
           // Every setup has its own state. The one that is not the default
-          // only shows up in its own card.
-          setSetups((prev) =>
-            prev.map((s) =>
-              s.id === setupId
-                ? {
-                    ...s,
-                    status: snap.status,
-                    activeNodeName: snap.activeNodeName ?? s.activeNodeName,
-                    activeGroupName: snap.activeGroupName ?? s.activeGroupName,
-                  }
-                : s
-            )
-          );
+          // only shows up in its own card. The list keeps its identity when
+          // the event changed nothing, so the pages that watch it do not
+          // run again for an event that was about another setup.
+          setSetups((prev) => {
+            const index = prev.findIndex((s) => s.id === setupId);
+            if (index === -1) return prev;
+            const current = prev[index];
+            const status = snap.status;
+            const activeNodeName = snap.activeNodeName ?? current.activeNodeName;
+            const activeGroupName =
+              snap.activeGroupName ?? current.activeGroupName;
+            if (
+              current.status === status &&
+              current.activeNodeName === activeNodeName &&
+              current.activeGroupName === activeGroupName
+            ) {
+              return prev;
+            }
+            const next = [...prev];
+            next[index] = { ...current, status, activeNodeName, activeGroupName };
+            return next;
+          });
         }
         if (!setupId || setupId === defaultSetupIdRef.current) {
           setConnection(snap);
@@ -651,10 +685,10 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
           speedWindow.current.reduce((sum, sample) => sum + sample.down, 0) /
             count,
         );
-        setStats({ ...s, upSpeed, downSpeed });
+        setLiveStats({ ...s, upSpeed, downSpeed });
       }),
       onLogEvent((entry) => {
-        setLogs((prev) => [...prev.slice(-599), entry]);
+        pushLog(entry);
       }),
       onSpeedProgressEvent((prog) => {
         setSpeedTestProgress(prog.running ? prog : null);
@@ -1372,7 +1406,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
 
   const clearLogs = useCallback(async () => {
     await api.clearLogs();
-    setLogs([]);
+    clearLogBuffer();
   }, []);
 
   const downloadCore = useCallback(
@@ -1412,90 +1446,201 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     return warpCfg;
   }, [showToast]);
 
-  const value: LuminaContextValue = {
-    loading,
-    activeTab,
-    setActiveTab,
-    profiles,
-    activeProfileId,
-    activeProfile,
-    activeNode,
-    settings,
-    rules,
-    setups,
-    defaultSetup,
-    groups,
-    activeGroupId,
-    activeGroup,
-    connection,
-    stats,
-    resolvedAutoNode,
-    resolvedAutoNodeName,
-    pingingAll,
-    speedTestProgress,
-    logs,
-    coreInfo,
-    toast,
-    showToast,
-    dismissToast,
-    previewTheme: applyThemeClass,
-    refreshBootstrap,
-    toggleConnect,
-    addProfileFromContent,
-    addProfileFromUrl,
-    updateProfileSubscription,
-    updateProfileMeta,
-    deleteProfile,
-    setActiveProfile,
-    selectProxyNode,
-    testNodeLatency,
-    testAllLatencies,
-    testNodeSpeed,
-    startSpeedTest,
-    cancelSpeedTest,
-    saveSettings,
-    saveRouteRules,
-    refreshSetups,
-    createSetup,
-    updateSetup,
-    deleteSetup,
-    setDefaultSetup,
-    connectSetup,
-    disconnectSetup,
-    createGroup,
-    updateGroup,
-    deleteGroup,
-    setGroupProfiles,
-    selectGroupMember,
-    setActiveGroup,
-    saveGroupPolicy,
-    saveGroupChain,
-    runGroupPolicy,
-    startGroupSpeedTest,
-    clearLogs,
-    downloadCore,
-    registerWarpAccount,
-    addModalOpen,
-    setAddModalOpen,
-    serverUrl,
-    serviceReachable,
-    authStatus,
-    serviceStatus,
-    appAutostart,
-    updateServerUrl,
-    checkConnectionAndAuth,
-    login,
-    logout,
-    setAuthPassword,
-    changeAuthPassword,
-    disableAuth,
-    refreshServiceStatus,
-    toggleStartOnBoot,
-    toggleAppAutostart,
-    startLocalService,
-    stopLocalService,
-    restartLocalService,
-  };
+  const saveGraph = useCallback(
+    async (nextGraph: RoutingGraph, apply = false) => {
+      const res = await api.saveGraph(nextGraph, apply);
+      setGraph(res.graph);
+      setGraphDiagnostics(res.diagnostics);
+      const updatedGroups = await api.getGroups().catch(() => null);
+      if (updatedGroups) {
+        setGroups(updatedGroups);
+      }
+      return res;
+    },
+    []
+  );
+
+  const resetGraph = useCallback(async () => {
+    const res = await api.resetGraph();
+    setGraph(res.graph);
+    setGraphDiagnostics(res.diagnostics);
+    return res;
+  }, []);
+
+  // The value of the context only changes when something in it changes, so
+  // a consumer only re-renders when the part it reads moved.
+  const value = useMemo<LuminaContextValue>(
+    () => ({
+      loading,
+      activeTab,
+      setActiveTab,
+      profiles,
+      activeProfileId,
+      activeProfile,
+      activeNode,
+      settings,
+      rules,
+      setups,
+      defaultSetup,
+      groups,
+      activeGroupId,
+      activeGroup,
+      connection,
+      resolvedAutoNode,
+      resolvedAutoNodeName,
+      pingingAll,
+      speedTestProgress,
+      coreInfo,
+      toast,
+      showToast,
+      dismissToast,
+      previewTheme: applyThemeClass,
+      refreshBootstrap,
+      toggleConnect,
+      addProfileFromContent,
+      addProfileFromUrl,
+      updateProfileSubscription,
+      updateProfileMeta,
+      deleteProfile,
+      setActiveProfile,
+      selectProxyNode,
+      testNodeLatency,
+      testAllLatencies,
+      testNodeSpeed,
+      startSpeedTest,
+      cancelSpeedTest,
+      saveSettings,
+      saveRouteRules,
+      refreshSetups,
+      createSetup,
+      updateSetup,
+      deleteSetup,
+      setDefaultSetup,
+      connectSetup,
+      disconnectSetup,
+      createGroup,
+      updateGroup,
+      deleteGroup,
+      setGroupProfiles,
+      selectGroupMember,
+      setActiveGroup,
+      saveGroupPolicy,
+      saveGroupChain,
+      runGroupPolicy,
+      startGroupSpeedTest,
+      clearLogs,
+      downloadCore,
+      registerWarpAccount,
+      graph,
+      graphDiagnostics,
+      saveGraph,
+      resetGraph,
+      addModalOpen,
+      setAddModalOpen,
+      serverUrl,
+      serviceReachable,
+      authStatus,
+      serviceStatus,
+      appAutostart,
+      updateServerUrl,
+      checkConnectionAndAuth,
+      login,
+      logout,
+      setAuthPassword,
+      changeAuthPassword,
+      disableAuth,
+      refreshServiceStatus,
+      toggleStartOnBoot,
+      toggleAppAutostart,
+      startLocalService,
+      stopLocalService,
+      restartLocalService,
+    }),
+    [
+      loading,
+      activeTab,
+      setActiveTab,
+      profiles,
+      activeProfileId,
+      activeProfile,
+      activeNode,
+      settings,
+      rules,
+      setups,
+      defaultSetup,
+      groups,
+      activeGroupId,
+      activeGroup,
+      connection,
+      resolvedAutoNode,
+      resolvedAutoNodeName,
+      pingingAll,
+      speedTestProgress,
+      coreInfo,
+      toast,
+      showToast,
+      dismissToast,
+      refreshBootstrap,
+      toggleConnect,
+      addProfileFromContent,
+      addProfileFromUrl,
+      updateProfileSubscription,
+      updateProfileMeta,
+      deleteProfile,
+      setActiveProfile,
+      selectProxyNode,
+      testNodeLatency,
+      testAllLatencies,
+      testNodeSpeed,
+      startSpeedTest,
+      cancelSpeedTest,
+      saveSettings,
+      saveRouteRules,
+      refreshSetups,
+      createSetup,
+      updateSetup,
+      deleteSetup,
+      setDefaultSetup,
+      connectSetup,
+      disconnectSetup,
+      createGroup,
+      updateGroup,
+      deleteGroup,
+      setGroupProfiles,
+      selectGroupMember,
+      setActiveGroup,
+      saveGroupPolicy,
+      saveGroupChain,
+      runGroupPolicy,
+      startGroupSpeedTest,
+      clearLogs,
+      downloadCore,
+      registerWarpAccount,
+      graph,
+      graphDiagnostics,
+      saveGraph,
+      resetGraph,
+      addModalOpen,
+      serverUrl,
+      serviceReachable,
+      authStatus,
+      serviceStatus,
+      appAutostart,
+      updateServerUrl,
+      checkConnectionAndAuth,
+      login,
+      logout,
+      setAuthPassword,
+      changeAuthPassword,
+      disableAuth,
+      refreshServiceStatus,
+      toggleStartOnBoot,
+      toggleAppAutostart,
+      startLocalService,
+      stopLocalService,
+      restartLocalService,
+    ]
+  );
 
   return (
     <LuminaContext.Provider value={value}>{children}</LuminaContext.Provider>

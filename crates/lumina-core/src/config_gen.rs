@@ -7,7 +7,7 @@ use crate::models::{
     RuleMatchType, TunStack, WarpConfig,
 };
 
-fn ipv6_strategy_str(mode: &Ipv6Mode) -> &'static str {
+pub(crate) fn ipv6_strategy_str(mode: &Ipv6Mode) -> &'static str {
     match mode {
         Ipv6Mode::Disable => "ipv4_only",
         Ipv6Mode::PreferIpv4 => "prefer_ipv4",
@@ -16,7 +16,7 @@ fn ipv6_strategy_str(mode: &Ipv6Mode) -> &'static str {
     }
 }
 
-fn core_log_level_str(level: &CoreLogLevel) -> &'static str {
+pub(crate) fn core_log_level_str(level: &CoreLogLevel) -> &'static str {
     match level {
         CoreLogLevel::Trace => "trace",
         CoreLogLevel::Debug => "debug",
@@ -34,7 +34,7 @@ fn mux_protocol_str(proto: &MuxProtocol) -> &'static str {
     }
 }
 
-fn tun_stack_str(stack: &TunStack) -> &'static str {
+pub(crate) fn tun_stack_str(stack: &TunStack) -> &'static str {
     match stack {
         TunStack::System => "system",
         TunStack::Gvisor => "gvisor",
@@ -129,7 +129,7 @@ fn build_tls(node: &ProxyNode, settings: &AppSettings) -> Option<Value> {
     Some(tls)
 }
 
-fn build_node_outbound(node: &ProxyNode, settings: &AppSettings) -> Value {
+pub(crate) fn build_node_outbound(node: &ProxyNode, settings: &AppSettings) -> Value {
     let tag = node_tag(node);
     let mut out = match node.protocol {
         ProxyProtocol::Vless => {
@@ -266,7 +266,7 @@ fn build_node_outbound(node: &ProxyNode, settings: &AppSettings) -> Value {
     out
 }
 
-fn build_dns_server(tag: &str, raw: &str, detour: Option<&str>) -> Value {
+pub(crate) fn build_dns_server(tag: &str, raw: &str, detour: Option<&str>) -> Value {
     let trimmed = raw.trim();
     let mut obj = if trimmed.eq_ignore_ascii_case("local") {
         json!({
@@ -331,7 +331,7 @@ fn build_dns_server(tag: &str, raw: &str, detour: Option<&str>) -> Value {
     obj
 }
 
-fn build_warp_endpoint(tag: &str, warp: &WarpConfig, detour: Option<&str>) -> Value {
+pub(crate) fn build_warp_endpoint(tag: &str, warp: &WarpConfig, detour: Option<&str>) -> Value {
     let mut peer = json!({
         "address": warp.endpoint_host,
         "port": warp.endpoint_port,
