@@ -2200,10 +2200,32 @@ impl LuminaRuntime {
             self.store_groups(groups.clone()).await?;
         }
 
-        // Sync Input (Setup) node IP, ports, and name back to setups.json when valid
+        // Sync Input (Setup) node IP, ports, and name back to setups.json when valid,
+        // and delete any orphaned setups that are no longer present on the canvas.
         let has_errors = diagnostics.iter().any(|d| d.severity == "error");
         let mut setups = setups;
         if !has_errors {
+            let referenced_setup_ids: HashSet<String> = graph
+                .nodes
+                .iter()
+                .filter_map(|n| match &n.data {
+                    GraphNodeData::Setup { setup_id, .. } => Some(setup_id.clone()),
+                    _ => None,
+                })
+                .collect();
+
+            if !referenced_setup_ids.is_empty() {
+                let orphan_ids: Vec<String> = setups
+                    .iter()
+                    .filter(|s| !referenced_setup_ids.contains(&s.id))
+                    .map(|s| s.id.clone())
+                    .collect();
+                for orphan_id in orphan_ids {
+                    let _ = self.delete_setup(orphan_id).await;
+                }
+                setups = self.setups.lock().await.clone();
+            }
+
             let mut setup_changed = false;
             for node in &graph.nodes {
                 if let GraphNodeData::Setup {
@@ -4313,6 +4335,43 @@ mod tests {
         }
         let due = rt.due_group_runs().await;
         assert!(due.contains(&(hop_gid, false)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn save_graph_deletes_orphaned_setups_not_on_canvas() {
+        let dir = temp_dir("orphan-setups");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        let extra = rt.create_setup("Extra".into(), None, None).await.unwrap();
+        assert_eq!(rt.setup_list().await.len(), 2);
+
+        let default_setup = rt.default_setup().await.unwrap();
+        let graph = RoutingGraph {
+            version: 1,
+            nodes: vec![crate::graph::GraphNode {
+                id: format!("setup-{}", default_setup.id),
+                x: 60.0,
+                y: 60.0,
+                width: None,
+                height: None,
+                parent_id: None,
+                data: GraphNodeData::Setup {
+                    setup_id: default_setup.id.clone(),
+                    label: Some(default_setup.name.clone()),
+                    listen_host: Some(default_setup.listen_host.clone()),
+                    mixed_port: Some(default_setup.mixed_port),
+                    http_port: Some(default_setup.http_port),
+                },
+            }],
+            edges: vec![],
+        };
+
+        let res = rt.save_graph(graph, false).await.unwrap();
+        assert!(res.diagnostics.is_empty());
+        let remaining = rt.setup_list().await;
+        assert_eq!(remaining.len(), 1);
+        assert!(!remaining.iter().any(|s| s.id == extra.setup.id));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

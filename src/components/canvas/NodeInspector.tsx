@@ -303,6 +303,7 @@ export function NodeInspector({
             <SetupInspector
               data={d}
               onChange={(next) => onUpdateData(node.id, next)}
+              onDeleteNode={() => onDelete(node.id)}
             />
           )}
           {d.kind === "group" && (
@@ -536,13 +537,16 @@ function SocketsSection({
 function SetupInspector({
   data,
   onChange,
+  onDeleteNode,
 }: {
   data: Extract<GraphNodeData, { kind: "setup" }>;
   onChange: (next: GraphNodeData) => void;
+  onDeleteNode: () => void;
 }) {
   const {
     setups,
     refreshSetups,
+    deleteSetup,
     connectSetup,
     disconnectSetup,
     setDefaultSetup,
@@ -593,31 +597,57 @@ function SetupInspector({
     <div className="space-y-4">
       <div className="space-y-1.5">
         <Label>Input endpoint (Setup)</Label>
-        <Select
-          value={data.setupId}
-          onValueChange={(val) => {
-            const target = setups.find((s) => s.id === val);
-            onChange({
-              ...data,
-              setupId: val,
-              label: target?.name ?? data.label,
-              listenHost: target?.listenHost ?? data.listenHost,
-              mixedPort: target?.mixedPort ?? data.mixedPort,
-              httpPort: target?.httpPort ?? data.httpPort,
-            });
-          }}
-        >
-          <SelectTrigger>
-            <SelectValue placeholder="Choose an input setup" />
-          </SelectTrigger>
-          <SelectContent>
-            {setups.map((s) => (
-              <SelectItem key={s.id} value={s.id}>
-                {s.name} ({s.listenHost}:{s.mixedPort})
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <div className="flex items-center gap-1.5">
+          <Select
+            value={data.setupId}
+            onValueChange={(val) => {
+              const target = setups.find((s) => s.id === val);
+              onChange({
+                ...data,
+                setupId: val,
+                label: target?.name ?? data.label,
+                listenHost: target?.listenHost ?? data.listenHost,
+                mixedPort: target?.mixedPort ?? data.mixedPort,
+                httpPort: target?.httpPort ?? data.httpPort,
+              });
+            }}
+          >
+            <SelectTrigger className="min-w-0 flex-1">
+              <SelectValue placeholder="Choose an input setup" />
+            </SelectTrigger>
+            <SelectContent>
+              {setups.map((s) => (
+                <SelectItem key={s.id} value={s.id}>
+                  {s.name} ({s.listenHost}:{s.mixedPort})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="outline"
+            disabled={setups.length <= 1 || !setup}
+            title={
+              setups.length <= 1
+                ? "At least one input endpoint is required"
+                : "Delete this input endpoint"
+            }
+            aria-label="Delete input endpoint"
+            onClick={async () => {
+              if (!setup) return;
+              try {
+                await deleteSetup(setup.id);
+                onDeleteNode();
+              } catch (err) {
+                showToast(String(err), "error");
+              }
+            }}
+            className="shrink-0 text-muted-foreground hover:text-danger"
+          >
+            <Trash2 className="size-3.5" />
+          </Button>
+        </div>
       </div>
 
       <div className="space-y-1.5">
