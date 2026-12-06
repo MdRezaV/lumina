@@ -251,7 +251,7 @@ interface LuminaContextValue {
     name: string,
     kind: GroupKind,
     profileIds?: string[]
-  ) => Promise<void>;
+  ) => Promise<GroupView>;
   updateGroup: (
     groupId: string,
     patch: { name?: string; kind?: GroupKind; enabled?: boolean }
@@ -1316,6 +1316,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       const view = await api.createGroup(name, kind, profileIds);
       setGroups((prev) => [...prev, view]);
       showToast(`Created group "${view.group.name}"`, "success");
+      return view;
     },
     [showToast]
   );

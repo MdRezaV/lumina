@@ -145,6 +145,8 @@ pub enum GroupPick {
     Latency,
     /// The server that downloads the fastest.
     Speed,
+    /// The server that uploads the fastest.
+    UploadSpeed,
 }
 
 impl GroupPick {
@@ -152,12 +154,14 @@ impl GroupPick {
         match self {
             GroupPick::Latency => "latency",
             GroupPick::Speed => "speed",
+            GroupPick::UploadSpeed => "uploadSpeed",
         }
     }
 
     pub fn from_str(value: &str) -> GroupPick {
         match value.trim().to_ascii_lowercase().as_str() {
             "speed" => GroupPick::Speed,
+            "uploadspeed" | "upload_speed" | "upload" => GroupPick::UploadSpeed,
             _ => GroupPick::Latency,
         }
     }

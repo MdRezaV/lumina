@@ -285,6 +285,13 @@ export const GroupNode = memo(function GroupNode({
   const kind = gv?.group.kind ?? d.groupKind;
   const kindLabel =
     kind === "urlTest" ? "Fastest" : kind === "fallback" ? "Fallback" : "Select";
+  const pick = gv?.group.auto.pick ?? "latency";
+  const pickLabel =
+    pick === "speed"
+      ? "Best ↓ speed"
+      : pick === "uploadSpeed"
+        ? "Best ↑ speed"
+        : "Lowest ping";
   const activeServer = gv?.servers.find((s) => s.active);
 
   return (
@@ -302,16 +309,29 @@ export const GroupNode = memo(function GroupNode({
             <span className="truncate font-medium text-foreground">
               {activeServer ? activeServer.name : "No active server"}
             </span>
-            {activeServer?.latencyMs != null ? (
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-success">
-                {activeServer.latencyMs}ms
-              </span>
-            ) : null}
+            <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
+              {pick === "speed" && activeServer?.speedMbps != null ? (
+                <span className="text-success">
+                  ↓{activeServer.speedMbps.toFixed(1)}
+                </span>
+              ) : pick === "uploadSpeed" && activeServer?.uploadMbps != null ? (
+                <span className="text-success">
+                  ↑{activeServer.uploadMbps.toFixed(1)}
+                </span>
+              ) : null}
+              {activeServer?.latencyMs != null ? (
+                <span className="text-success">{activeServer.latencyMs}ms</span>
+              ) : null}
+            </div>
           </div>
-          <div className="flex items-center justify-between text-[11px] tabular-nums text-muted-foreground">
-            <span>{gv ? `${gv.servers.length} servers` : "Canvas group"}</span>
+          <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground">
+            <span>
+              {gv ? `${gv.servers.length} servers` : "Canvas group"} · {pickLabel}
+            </span>
             {gv?.group.auto.enabled ? (
-              <span className="text-primary-strong">Auto-managed</span>
+              <span className="shrink-0 text-primary-strong">
+                {gv.group.auto.testMinutes}m
+              </span>
             ) : null}
           </div>
         </>
@@ -342,6 +362,16 @@ export const SubscriptionNode = memo(function SubscriptionNode({
   const profile = profilesById.get(d.profileId);
   const { hasError, hasWarning } = useNodeDiagFlags(id);
 
+  const resolvedNode = profile
+    ? (d.activeNodeId
+        ? profile.nodes.find((n) => n.id === d.activeNodeId)
+        : undefined) ??
+      (profile.activeNodeId
+        ? profile.nodes.find((n) => n.id === profile.activeNodeId)
+        : undefined) ??
+      profile.nodes[0]
+    : undefined;
+
   return (
     <NodeShell
       selected={selected}
@@ -354,13 +384,29 @@ export const SubscriptionNode = memo(function SubscriptionNode({
         <PillBadge>{d.selectionMode === "active" ? "Active" : "Auto"}</PillBadge>
       }
       body={
-        <div className="flex items-center justify-between text-[11px] tabular-nums text-muted-foreground">
-          <span>
-            {profile ? `${profile.nodes.length} configs` : "Profile missing"}
-          </span>
-          <span>
-            {d.selectionMode === "active" ? "Active node" : "Fastest URL-test"}
-          </span>
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate font-medium text-foreground">
+              {resolvedNode
+                ? resolvedNode.name
+                : profile
+                  ? "No servers"
+                  : "Profile missing"}
+            </span>
+            {resolvedNode?.latencyMs != null ? (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-success">
+                {resolvedNode.latencyMs}ms
+              </span>
+            ) : null}
+          </div>
+          <div className="flex items-center justify-between text-[11px] tabular-nums text-muted-foreground">
+            <span>
+              {profile ? `${profile.nodes.length} configs` : "Missing"}
+            </span>
+            <span>
+              {d.selectionMode === "active" ? "Pinned server" : "Fastest URL-test"}
+            </span>
+          </div>
         </div>
       }
       sockets={

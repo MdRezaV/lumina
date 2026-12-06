@@ -115,6 +115,7 @@ function CanvasWorkspace() {
     profiles,
     groups,
     settings,
+    createGroup,
     refreshSetups,
     deleteSetup,
     connectSetup,
@@ -276,19 +277,22 @@ function CanvasWorkspace() {
             httpPort: created.httpPort,
           };
         }
-        case "group":
+        case "group": {
+          const created = await createGroup(`Group ${groups.length + 1}`, "urlTest", []);
           return {
             kind: "group",
-            groupId: null,
-            name: `Group ${groups.length + 1}`,
-            groupKind: "urlTest",
-            activeFingerprint: null,
+            groupId: created.group.id,
+            name: created.group.name,
+            groupKind: created.group.kind,
+            activeFingerprint: created.group.activeFingerprint ?? null,
           };
+        }
         case "subscription":
           return {
             kind: "subscription",
             profileId: profiles[0]?.id ?? "",
             selectionMode: "auto",
+            activeNodeId: profiles[0]?.activeNodeId ?? null,
           };
         case "server": {
           const p = profiles[0];
@@ -326,7 +330,7 @@ function CanvasWorkspace() {
           };
       }
     },
-    [advancedSetups.length, refreshSetups, profiles, groups.length]
+    [advancedSetups.length, createGroup, refreshSetups, profiles, groups.length]
   );
 
   const addBlock = useCallback(

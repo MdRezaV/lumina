@@ -349,7 +349,7 @@ export type NavTab =
 
 export type GroupKind = "select" | "urlTest" | "fallback";
 
-export type GroupPick = "latency" | "speed";
+export type GroupPick = "latency" | "speed" | "uploadSpeed";
 
 export interface GroupAutoPolicy {
   enabled: boolean;
@@ -462,6 +462,7 @@ export type GraphNodeData =
       kind: "subscription";
       profileId: string;
       selectionMode: SubscriptionSelectionMode;
+      activeNodeId?: string | null;
     }
   | {
       kind: "server";

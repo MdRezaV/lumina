@@ -11,8 +11,8 @@ use crate::groups::{
     group_chosen_node, group_kept_servers, group_servers, group_tag, node_fingerprint,
 };
 use crate::models::{
-    AppSettings, ChainMode, ChainStatus, GroupKind, Ipv6Mode, Profile, ProxyGroup, ProxyMode,
-    ProxyNode, RegionPreset, RuleAction, RuleMatchType, Setup, WarpConfig,
+    AppSettings, ChainMode, ChainStatus, GroupKind, GroupPick, Ipv6Mode, Profile, ProxyGroup,
+    ProxyMode, ProxyNode, RegionPreset, RuleAction, RuleMatchType, Setup, WarpConfig,
 };
 use crate::xray_config::{
     build_xray_node_outbound, build_xray_warp_outbound, format_xray_dns_server, is_xray_supported,
@@ -122,6 +122,12 @@ pub enum GraphNodeData {
         profile_id: String,
         #[serde(rename = "selectionMode", default)]
         selection_mode: SubscriptionSelectionMode,
+        #[serde(
+            rename = "activeNodeId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        active_node_id: Option<String>,
     },
     Server {
         #[serde(rename = "profileId")]
@@ -684,6 +690,7 @@ pub fn seed_graph_from_legacy(
                 data: GraphNodeData::Subscription {
                     profile_id: profile_id.to_string(),
                     selection_mode: SubscriptionSelectionMode::Auto,
+                    active_node_id: None,
                 },
             });
             sub_nodes_by_profile.insert(profile_id.to_string(), nid.clone());
@@ -1056,11 +1063,20 @@ fn resolve_server_node<'a>(
 fn resolve_subscription_active<'a>(
     profiles: &'a [Profile],
     profile_id: &str,
+    override_node_id: Option<&str>,
 ) -> Option<&'a ProxyNode> {
     let p = profiles.iter().find(|p| p.id == profile_id)?;
-    p.active_node_id
-        .as_ref()
-        .and_then(|nid| p.nodes.iter().find(|n| &n.id == nid))
+    override_node_id
+        .and_then(|nid| {
+            p.nodes
+                .iter()
+                .find(|n| n.id == nid || node_fingerprint(n) == nid)
+        })
+        .or_else(|| {
+            p.active_node_id
+                .as_ref()
+                .and_then(|nid| p.nodes.iter().find(|n| &n.id == nid))
+        })
         .or_else(|| p.nodes.first())
 }
 
@@ -1197,6 +1213,7 @@ impl<'a> SingboxCompiler<'a> {
                 GraphNodeData::Subscription {
                     profile_id,
                     selection_mode,
+                    active_node_id,
                 } => {
                     let profile = self
                         .all_profiles
@@ -1208,10 +1225,14 @@ impl<'a> SingboxCompiler<'a> {
                     }
                     match selection_mode {
                         SubscriptionSelectionMode::Active => {
-                            let active = resolve_subscription_active(self.all_profiles, profile_id)
-                                .ok_or_else(|| {
-                                    format!("Subscription '{}' has no active server.", profile.name)
-                                })?;
+                            let active = resolve_subscription_active(
+                                self.all_profiles,
+                                profile_id,
+                                active_node_id.as_deref(),
+                            )
+                            .ok_or_else(|| {
+                                format!("Subscription '{}' has no active server.", profile.name)
+                            })?;
                             let base_tag = if upstream_detour.is_none() {
                                 node_tag(active)
                             } else {
@@ -1402,7 +1423,9 @@ impl<'a> SingboxCompiler<'a> {
         };
         let tag = self.unique_tag(&preferred_group_tag);
 
-        let managed = backing_group.map(|g| g.auto.enabled).unwrap_or(false);
+        let managed = backing_group
+            .map(|g| g.auto.enabled || g.auto.pick != GroupPick::Latency)
+            .unwrap_or(false);
         match effective_kind {
             GroupKind::UrlTest if !managed => {
                 self.outbounds.push(json!({
@@ -1415,15 +1438,13 @@ impl<'a> SingboxCompiler<'a> {
                 }));
             }
             _ => {
-                let chosen_tag = effective_fp
-                    .and_then(|fp| fp_to_tag.get(fp).cloned())
-                    .or_else(|| {
-                        backing_group.and_then(|bg| {
-                            let servers = group_servers(bg, self.all_profiles);
-                            group_chosen_node(bg, &servers.all)
-                                .and_then(|n| fp_to_tag.get(&node_fingerprint(&n)).cloned())
-                        })
+                let chosen_tag = backing_group
+                    .and_then(|bg| {
+                        let servers = group_servers(bg, self.all_profiles);
+                        group_chosen_node(bg, &servers.all)
+                            .and_then(|n| fp_to_tag.get(&node_fingerprint(&n)).cloned())
                     })
+                    .or_else(|| effective_fp.and_then(|fp| fp_to_tag.get(fp).cloned()))
                     .unwrap_or_else(|| member_tags[0].clone());
                 self.outbounds.push(json!({
                     "type": "selector",
@@ -1846,9 +1867,17 @@ impl<'a> XrayCompiler<'a> {
                 self.outbounds.push(ob);
                 t
             }
-            GraphNodeData::Subscription { profile_id, .. } => {
-                let pnode = resolve_subscription_active(self.all_profiles, profile_id)
-                    .ok_or_else(|| "Subscription has no servers.".to_string())?;
+            GraphNodeData::Subscription {
+                profile_id,
+                active_node_id,
+                ..
+            } => {
+                let pnode = resolve_subscription_active(
+                    self.all_profiles,
+                    profile_id,
+                    active_node_id.as_deref(),
+                )
+                .ok_or_else(|| "Subscription has no servers.".to_string())?;
                 if !is_xray_supported(pnode) {
                     return Err(format!(
                         "Node '{}' uses {:?}, which is not supported by Xray core.",
@@ -2414,6 +2443,7 @@ mod tests {
                     data: GraphNodeData::Subscription {
                         profile_id: "p1".into(),
                         selection_mode: SubscriptionSelectionMode::Auto,
+                        active_node_id: None,
                     },
                 },
                 GraphNode {
@@ -2426,6 +2456,7 @@ mod tests {
                     data: GraphNodeData::Subscription {
                         profile_id: "p2".into(),
                         selection_mode: SubscriptionSelectionMode::Auto,
+                        active_node_id: None,
                     },
                 },
                 GraphNode {
@@ -2578,6 +2609,7 @@ mod tests {
                     data: GraphNodeData::Subscription {
                         profile_id: "p1".into(),
                         selection_mode: SubscriptionSelectionMode::Auto,
+                        active_node_id: None,
                     },
                 },
                 GraphNode {
@@ -3227,5 +3259,70 @@ mod tests {
         assert!(compile_graph_to_xray(&graph, &default_setup, &profiles, &[], &settings)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn subscription_node_active_node_id_override_compiles_selected_server() {
+        let n1 = make_node("n1", "First", "first.example.com", 443);
+        let n2 = make_node("n2", "Second", "second.example.com", 443);
+        let profiles = vec![make_profile("p1", vec![n1, n2])];
+        let setup = make_setup("s1");
+        let settings = AppSettings::default();
+
+        let graph = RoutingGraph {
+            version: 1,
+            nodes: vec![
+                GraphNode {
+                    id: "setup1".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Setup {
+                        setup_id: "s1".into(),
+                        label: None,
+                        listen_host: None,
+                        mixed_port: None,
+                        http_port: None,
+                    },
+                },
+                GraphNode {
+                    id: "sub1".into(),
+                    x: 200.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Subscription {
+                        profile_id: "p1".into(),
+                        selection_mode: SubscriptionSelectionMode::Active,
+                        active_node_id: Some("n2".into()),
+                    },
+                },
+            ],
+            edges: vec![GraphEdge {
+                id: "e1".into(),
+                source: "setup1".into(),
+                source_handle: "out".into(),
+                target: "sub1".into(),
+                target_handle: "in".into(),
+                kind: GraphEdgeKind::Traffic,
+            }],
+        };
+
+        let (cfg, configured) =
+            compile_graph_to_singbox(&graph, &setup, &profiles, &[], &settings)
+                .unwrap()
+                .unwrap();
+        assert!(configured.contains("n2"));
+        assert!(!configured.contains("n1"));
+        let vless = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["type"] == "vless")
+            .unwrap();
+        assert_eq!(vless["server"], "second.example.com");
     }
 }

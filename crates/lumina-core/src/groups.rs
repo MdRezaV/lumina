@@ -162,6 +162,18 @@ pub fn rank_servers(
                 })
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         }),
+        GroupPick::UploadSpeed => ranked.sort_by(|(_, a), (_, b)| {
+            b.upload_mbps
+                .unwrap_or(0.0)
+                .partial_cmp(&a.upload_mbps.unwrap_or(0.0))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    a.latency_ms
+                        .unwrap_or(u32::MAX)
+                        .cmp(&b.latency_ms.unwrap_or(u32::MAX))
+                })
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }),
     }
     ranked
 }
@@ -755,5 +767,38 @@ mod tests {
         let (picked, total) = pick_test_servers(&servers, 9, true);
         assert_eq!(picked.len(), 4);
         assert_eq!(total, 4);
+    }
+
+    #[test]
+    fn upload_speed_pick_prefers_fastest_upload() {
+        let mut slow = node("slow", "slow.example.com", 443);
+        slow.latency_ms = Some(40);
+        slow.speed_mbps = Some(100.0);
+        slow.upload_mbps = Some(12.0);
+
+        let mut fast_up = node("fast", "fast.example.com", 443);
+        fast_up.latency_ms = Some(120);
+        fast_up.speed_mbps = Some(30.0);
+        fast_up.upload_mbps = Some(95.0);
+
+        let group = group_with(GroupKind::UrlTest, GroupPick::UploadSpeed);
+        let servers = vec![
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: node_fingerprint(&slow),
+                },
+                slow,
+            ),
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: node_fingerprint(&fast_up),
+                },
+                fast_up,
+            ),
+        ];
+        let chosen = group_chosen_node(&group, &servers).unwrap();
+        assert_eq!(chosen.id, "fast");
     }
 }

@@ -1,7 +1,9 @@
 import { useState } from "react";
 import {
+  Activity,
   Copy,
   FileCode2,
+  Gauge,
   Play,
   Plus,
   RefreshCw,
@@ -38,8 +40,10 @@ import type {
   GraphRouteRule,
   GroupAutoPolicy,
   GroupKind,
+  GroupPick,
   RegionPreset,
   RuleMatchType,
+  SpeedTestDirection,
   SubscriptionSelectionMode,
 } from "@/types/lumina";
 import type { CanvasFlowEdge, CanvasFlowNode } from "./layout";
@@ -719,9 +723,11 @@ function GroupInspector({
 }) {
   const {
     groups,
+    createGroup,
     updateGroup,
     saveGroupPolicy,
     runGroupPolicy,
+    startGroupSpeedTest,
     selectGroupMember,
     showToast,
   } = useLumina();
@@ -729,8 +735,33 @@ function GroupInspector({
     ? groups.find((g) => g.group.id === data.groupId)
     : undefined;
   const [running, setRunning] = useState(false);
+  const [speedRunning, setSpeedRunning] = useState(false);
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [memberFilter, setMemberFilter] = useState("");
 
   const policy: GroupAutoPolicy | undefined = gv?.group.auto;
+
+  const handleEnableManaged = async () => {
+    setCreatingGroup(true);
+    try {
+      const created = await createGroup(
+        data.name.trim() || "Group",
+        data.groupKind,
+        []
+      );
+      onChange({
+        ...data,
+        groupId: created.group.id,
+        name: created.group.name,
+        groupKind: created.group.kind,
+        activeFingerprint: created.group.activeFingerprint ?? null,
+      });
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      setCreatingGroup(false);
+    }
+  };
 
   const handleKindChange = async (kind: GroupKind) => {
     onChange({ ...data, groupKind: kind });
@@ -744,11 +775,26 @@ function GroupInspector({
     await saveGroupPolicy(gv.group.id, { ...policy, ...patch });
   };
 
-  const handleRunTest = async () => {
+  const handlePickChange = async (pick: GroupPick) => {
+    if (!gv || !policy) return;
+    let speedTestDirection = policy.speedTestDirection;
+    if (pick === "speed" && speedTestDirection === "upload") {
+      speedTestDirection = "both";
+    } else if (pick === "uploadSpeed" && speedTestDirection === "download") {
+      speedTestDirection = "upload";
+    }
+    await saveGroupPolicy(gv.group.id, {
+      ...policy,
+      pick,
+      speedTestDirection,
+    });
+  };
+
+  const handleRunTest = async (refresh: boolean) => {
     if (!gv) return;
     setRunning(true);
     try {
-      const msg = await runGroupPolicy(gv.group.id, false);
+      const msg = await runGroupPolicy(gv.group.id, refresh);
       showToast(msg, "info");
     } catch (err) {
       showToast(String(err), "error");
@@ -756,6 +802,34 @@ function GroupInspector({
       setRunning(false);
     }
   };
+
+  const handleRunSpeedTest = async () => {
+    if (!gv || !policy) return;
+    setSpeedRunning(true);
+    try {
+      await startGroupSpeedTest(
+        gv.group.id,
+        policy.speedTestDirection,
+        policy.speedTestSizeMb,
+        policy.speedTestLimit
+      );
+      showToast("Group speed test started", "info");
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      setSpeedRunning(false);
+    }
+  };
+
+  const filteredServers = (gv?.servers ?? []).filter((s) => {
+    const q = memberFilter.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      s.name.toLowerCase().includes(q) ||
+      s.protocol.toLowerCase().includes(q) ||
+      (s.countryCode ?? "").toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="space-y-4">
@@ -782,58 +856,76 @@ function GroupInspector({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="urlTest">Fastest (URL-test)</SelectItem>
+            <SelectItem value="urlTest">Auto best (URL-test)</SelectItem>
             <SelectItem value="fallback">Fallback</SelectItem>
             <SelectItem value="select">Manual select</SelectItem>
           </SelectContent>
         </Select>
       </div>
 
-      {gv && (gv.group.kind === "select" || data.groupKind === "select") && gv.servers.length > 0 ? (
-        <div className="space-y-1.5">
-          <Label>Active server</Label>
-          <Select
-            value={gv.group.activeFingerprint ?? ""}
-            onValueChange={(fp) => {
-              onChange({ ...data, activeFingerprint: fp });
-              void selectGroupMember(gv.group.id, fp);
-            }}
-          >
-            <SelectTrigger>
-              <SelectValue placeholder="Pick server" />
-            </SelectTrigger>
-            <SelectContent>
-              {gv.servers.map((s) => (
-                <SelectItem key={s.fingerprint} value={s.fingerprint}>
-                  {s.name}
-                  {s.latencyMs != null ? ` (${s.latencyMs}ms)` : ""}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      ) : null}
-
       {gv && policy ? (
-        <div className="space-y-3 border-t border-hairline pt-3">
-          <div className="flex items-center justify-between">
-            <Label>Auto-management</Label>
-            <Switch
-              checked={policy.enabled}
-              onCheckedChange={(enabled) => void handlePolicyPatch({ enabled })}
-            />
+        <>
+          <div className="space-y-1.5">
+            <Label>Rank / Pick by</Label>
+            <Select
+              value={policy.pick}
+              onValueChange={(v) => void handlePickChange(v as GroupPick)}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="latency">Lowest latency (ping)</SelectItem>
+                <SelectItem value="speed">Highest download speed</SelectItem>
+                <SelectItem value="uploadSpeed">Highest upload speed</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
-          {policy.enabled ? (
+          <div className="space-y-3 border-t border-hairline pt-3">
+            <div className="flex items-center justify-between">
+              <Label>Auto-management</Label>
+              <Switch
+                checked={policy.enabled}
+                onCheckedChange={(enabled) =>
+                  void handlePolicyPatch({ enabled })
+                }
+              />
+            </div>
+
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
                 <Label className="text-[11px]">Test interval (m)</Label>
                 <Input
                   type="number"
+                  min={5}
+                  max={1440}
+                  className="font-mono tabular-nums"
                   value={policy.testMinutes}
                   onChange={(e) =>
                     void handlePolicyPatch({
-                      testMinutes: Math.max(5, Number(e.target.value) || 60),
+                      testMinutes: Math.max(
+                        5,
+                        Math.min(1440, Number(e.target.value) || 60)
+                      ),
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px]">Sub refresh (h)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  max={168}
+                  className="font-mono tabular-nums"
+                  value={policy.updateHours}
+                  onChange={(e) =>
+                    void handlePolicyPatch({
+                      updateHours: Math.max(
+                        0,
+                        Math.min(168, Number(e.target.value) || 0)
+                      ),
                     })
                   }
                 />
@@ -842,35 +934,278 @@ function GroupInspector({
                 <Label className="text-[11px]">Max latency (ms)</Label>
                 <Input
                   type="number"
+                  min={0}
+                  max={10000}
+                  className="font-mono tabular-nums"
                   value={policy.maxLatencyMs}
                   onChange={(e) =>
                     void handlePolicyPatch({
-                      maxLatencyMs: Math.max(0, Number(e.target.value) || 0),
+                      maxLatencyMs: Math.max(
+                        0,
+                        Math.min(10000, Number(e.target.value) || 0)
+                      ),
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px]">Max kept servers</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  max={500}
+                  className="font-mono tabular-nums"
+                  value={policy.maxMembers}
+                  onChange={(e) =>
+                    void handlePolicyPatch({
+                      maxMembers: Math.max(
+                        0,
+                        Math.min(500, Number(e.target.value) || 0)
+                      ),
+                    })
+                  }
+                />
+              </div>
+              <div className="col-span-2 space-y-1">
+                <Label className="text-[11px]">
+                  Test sample limit (0 = all)
+                </Label>
+                <Input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  className="font-mono tabular-nums"
+                  value={policy.testLimit}
+                  onChange={(e) =>
+                    void handlePolicyPatch({
+                      testLimit: Math.max(
+                        0,
+                        Math.min(1000, Number(e.target.value) || 0)
+                      ),
                     })
                   }
                 />
               </div>
             </div>
-          ) : null}
 
+            <div className="flex items-center justify-between">
+              <Label className="text-xs text-muted-foreground">
+                Randomize test order
+              </Label>
+              <Switch
+                checked={policy.testRandom}
+                onCheckedChange={(testRandom) =>
+                  void handlePolicyPatch({ testRandom })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="space-y-3 border-t border-hairline pt-3">
+            <div className="flex items-center justify-between">
+              <Label>Scheduled speed tests</Label>
+              <Switch
+                checked={policy.speedTestEnabled}
+                onCheckedChange={(speedTestEnabled) =>
+                  void handlePolicyPatch({ speedTestEnabled })
+                }
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-[11px]">Direction</Label>
+              <Select
+                value={policy.speedTestDirection}
+                onValueChange={(v) =>
+                  void handlePolicyPatch({
+                    speedTestDirection: v as SpeedTestDirection,
+                  })
+                }
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="download">Download</SelectItem>
+                  <SelectItem value="upload">Upload</SelectItem>
+                  <SelectItem value="both">Both (download + upload)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div className="space-y-1">
+                <Label className="text-[11px]">Interval (h)</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={168}
+                  className="font-mono tabular-nums"
+                  value={policy.speedTestIntervalHours}
+                  onChange={(e) =>
+                    void handlePolicyPatch({
+                      speedTestIntervalHours: Math.max(
+                        1,
+                        Math.min(168, Number(e.target.value) || 6)
+                      ),
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px]">Size (MB)</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={50}
+                  className="font-mono tabular-nums"
+                  value={policy.speedTestSizeMb}
+                  onChange={(e) =>
+                    void handlePolicyPatch({
+                      speedTestSizeMb: Math.max(
+                        1,
+                        Math.min(50, Number(e.target.value) || 5)
+                      ),
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px]">Limit</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  className="font-mono tabular-nums"
+                  value={policy.speedTestLimit}
+                  onChange={(e) =>
+                    void handlePolicyPatch({
+                      speedTestLimit: Math.max(
+                        0,
+                        Math.min(100, Number(e.target.value) || 0)
+                      ),
+                    })
+                  }
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2 border-t border-hairline pt-3">
+            {gv.group.lastSummary || gv.running ? (
+              <div className="rounded-lg border border-hairline bg-muted/40 px-2.5 py-2 text-[11px] text-muted-foreground">
+                {gv.running ? "Running health test..." : gv.group.lastSummary}
+              </div>
+            ) : null}
+
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={running}
+                onClick={() => void handleRunTest(false)}
+              >
+                <Activity className="mr-1.5 size-3.5" strokeWidth={1.5} />
+                Ping test
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={running}
+                onClick={() => void handleRunTest(true)}
+              >
+                <RefreshCw
+                  className={`mr-1.5 size-3.5 ${running ? "animate-spin" : ""}`}
+                  strokeWidth={1.5}
+                />
+                Refresh + ping
+              </Button>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              className="w-full"
+              disabled={speedRunning || gv.servers.length === 0}
+              onClick={() => void handleRunSpeedTest()}
+            >
+              <Gauge className="mr-1.5 size-3.5" strokeWidth={1.5} />
+              Run speed test now
+            </Button>
+          </div>
+
+          <div className="space-y-2 border-t border-hairline pt-3">
+            <div className="flex items-center justify-between">
+              <Label>Members ({gv.servers.length})</Label>
+            </div>
+            <Input
+              placeholder="Filter members"
+              value={memberFilter}
+              onChange={(e) => setMemberFilter(e.target.value)}
+            />
+            <div className="max-h-56 space-y-1 overflow-y-auto rounded-md border border-hairline p-1.5">
+              {filteredServers.map((s) => (
+                <button
+                  key={s.fingerprint}
+                  type="button"
+                  onClick={() => {
+                    onChange({ ...data, activeFingerprint: s.fingerprint });
+                    void selectGroupMember(gv.group.id, s.fingerprint);
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors ${
+                    s.active
+                      ? "bg-primary-soft text-primary-soft-foreground"
+                      : "hover:bg-accent"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium">{s.name}</div>
+                    <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                      <span>{s.protocol}</span>
+                      {s.countryCode ? <span>· {s.countryCode}</span> : null}
+                      {!s.inGroup ? <span>· filtered</span> : null}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right font-mono text-[10px] tabular-nums text-muted-foreground">
+                    {s.latencyMs != null ? (
+                      <div className="text-success">{s.latencyMs}ms</div>
+                    ) : null}
+                    {s.speedMbps != null || s.uploadMbps != null ? (
+                      <div>
+                        {s.speedMbps != null ? `↓${s.speedMbps.toFixed(1)}` : ""}
+                        {s.speedMbps != null && s.uploadMbps != null ? " " : ""}
+                        {s.uploadMbps != null
+                          ? `↑${s.uploadMbps.toFixed(1)}`
+                          : ""}
+                      </div>
+                    ) : null}
+                  </div>
+                </button>
+              ))}
+              {filteredServers.length === 0 ? (
+                <div className="py-3 text-center text-xs text-muted-foreground">
+                  {gv.servers.length === 0
+                    ? "Wire Profiles or Servers into members"
+                    : "No matching members"}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="space-y-2 rounded-lg border border-hairline bg-muted/40 p-3 text-xs">
+          <p className="text-muted-foreground">
+            Attach a managed group to unlock speed ranking, scheduled tests, and
+            server filtering.
+          </p>
           <Button
             size="sm"
-            variant="outline"
             className="w-full"
-            disabled={running}
-            onClick={handleRunTest}
+            disabled={creatingGroup}
+            onClick={() => void handleEnableManaged()}
           >
-            <RefreshCw
-              className={`mr-1.5 size-3.5 ${running ? "animate-spin" : ""}`}
-            />
-            Run health test now
+            {creatingGroup ? "Enabling..." : "Enable managed group"}
           </Button>
         </div>
-      ) : (
-        <p className="text-xs text-muted-foreground">
-          Wire Subscriptions, Servers, or child Groups into this block&apos;s{" "}
-          <span className="font-mono">members</span> socket.
-        </p>
       )}
     </div>
   );
@@ -883,28 +1218,111 @@ function SubscriptionInspector({
   data: Extract<GraphNodeData, { kind: "subscription" }>;
   onChange: (next: GraphNodeData) => void;
 }) {
-  const { profiles } = useLumina();
+  const {
+    profiles,
+    settings,
+    pingingAll,
+    speedTestProgress,
+    updateProfileSubscription,
+    selectProxyNode,
+    testAllLatencies,
+    startSpeedTest,
+    showToast,
+  } = useLumina();
+  const [filter, setFilter] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+
+  const profile = profiles.find((p) => p.id === data.profileId);
+  const resolvedActiveId =
+    data.activeNodeId ?? profile?.activeNodeId ?? profile?.nodes[0]?.id ?? "";
+  const resolvedActiveNode = profile?.nodes.find(
+    (n) => n.id === resolvedActiveId
+  );
+  const healthyCount =
+    profile?.nodes.filter((n) => n.latencyMs != null && n.latencyMs > 0)
+      .length ?? 0;
+
+  const filteredNodes = (profile?.nodes ?? []).filter((n) => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      n.name.toLowerCase().includes(q) ||
+      n.server.toLowerCase().includes(q) ||
+      n.protocol.toLowerCase().includes(q)
+    );
+  });
+
+  const handleRefresh = async () => {
+    if (!profile?.url || refreshing) return;
+    setRefreshing(true);
+    try {
+      await updateProfileSubscription(profile.id);
+      showToast("Profile updated", "success");
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
       <div className="space-y-1.5">
-        <Label>Subscription</Label>
-        <Select
-          value={data.profileId}
-          onValueChange={(val) => onChange({ ...data, profileId: val })}
-        >
-          <SelectTrigger>
-            <SelectValue placeholder="Choose subscription" />
-          </SelectTrigger>
-          <SelectContent>
-            {profiles.map((p) => (
-              <SelectItem key={p.id} value={p.id}>
-                {p.name} ({p.nodes.length})
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <Label>Profile</Label>
+        <div className="flex items-center gap-1.5">
+          <Select
+            value={data.profileId}
+            onValueChange={(val) => {
+              const target = profiles.find((p) => p.id === val);
+              onChange({
+                ...data,
+                profileId: val,
+                activeNodeId:
+                  target?.activeNodeId ?? target?.nodes[0]?.id ?? null,
+              });
+            }}
+          >
+            <SelectTrigger className="min-w-0 flex-1">
+              <SelectValue placeholder="Choose profile" />
+            </SelectTrigger>
+            <SelectContent>
+              {profiles.map((p) => (
+                <SelectItem key={p.id} value={p.id}>
+                  {p.name} ({p.nodes.length})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {profile?.url ? (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="outline"
+              disabled={refreshing}
+              title="Refresh subscription"
+              aria-label="Refresh subscription"
+              onClick={() => void handleRefresh()}
+            >
+              <RefreshCw
+                className={`size-3.5 ${refreshing ? "animate-spin" : ""}`}
+                strokeWidth={1.5}
+              />
+            </Button>
+          ) : null}
+        </div>
       </div>
+
+      {profile ? (
+        <div className="space-y-1 rounded-lg border border-hairline bg-muted/40 px-3 py-2 text-[11px]">
+          <div className="flex items-center justify-between text-muted-foreground">
+            <span>{profile.nodes.length} servers</span>
+            <span>{healthyCount} tested</span>
+          </div>
+          <div className="truncate font-medium text-foreground">
+            Active: {resolvedActiveNode?.name ?? "None"}
+          </div>
+        </div>
+      ) : null}
 
       <div className="space-y-1.5">
         <Label>When used as traffic hop</Label>
@@ -926,6 +1344,106 @@ function SubscriptionInspector({
           </SelectContent>
         </Select>
       </div>
+
+      {profile ? (
+        <>
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={pingingAll || profile.nodes.length === 0}
+              onClick={() => void testAllLatencies(profile.id)}
+            >
+              <Activity className="mr-1.5 size-3.5" strokeWidth={1.5} />
+              {pingingAll ? "Pinging..." : "Ping all"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={
+                Boolean(speedTestProgress?.running) ||
+                profile.nodes.length === 0
+              }
+              onClick={() =>
+                void startSpeedTest(
+                  profile.id,
+                  [],
+                  settings.speedTestDirection,
+                  settings.speedTestSizeMb,
+                  settings.speedTestLimit
+                )
+              }
+            >
+              <Gauge className="mr-1.5 size-3.5" strokeWidth={1.5} />
+              {speedTestProgress?.running ? "Testing..." : "Speed test"}
+            </Button>
+          </div>
+
+          <div className="space-y-1.5 border-t border-hairline pt-3">
+            <Label>Active server</Label>
+            <Input
+              placeholder="Filter servers"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+            <div className="max-h-60 space-y-1 overflow-y-auto rounded-md border border-hairline p-1.5">
+              {filteredNodes.map((n) => {
+                const active = n.id === resolvedActiveId;
+                return (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => {
+                      onChange({
+                        ...data,
+                        activeNodeId: n.id,
+                        selectionMode: "active",
+                      });
+                      void selectProxyNode(profile.id, n.id);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors ${
+                      active
+                        ? "bg-primary-soft text-primary-soft-foreground"
+                        : "hover:bg-accent"
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium">{n.name}</div>
+                      <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                        <span>{n.protocol}</span>
+                        {n.countryCode ? <span>· {n.countryCode}</span> : null}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right font-mono text-[10px] tabular-nums text-muted-foreground">
+                      {n.latencyMs != null ? (
+                        <div className="text-success">{n.latencyMs}ms</div>
+                      ) : null}
+                      {n.speedMbps != null || n.uploadMbps != null ? (
+                        <div>
+                          {n.speedMbps != null
+                            ? `↓${n.speedMbps.toFixed(1)}`
+                            : ""}
+                          {n.speedMbps != null && n.uploadMbps != null
+                            ? " "
+                            : ""}
+                          {n.uploadMbps != null
+                            ? `↑${n.uploadMbps.toFixed(1)}`
+                            : ""}
+                        </div>
+                      ) : null}
+                    </div>
+                  </button>
+                );
+              })}
+              {filteredNodes.length === 0 ? (
+                <div className="py-3 text-center text-xs text-muted-foreground">
+                  No matching servers
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }
