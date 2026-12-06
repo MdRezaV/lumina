@@ -795,6 +795,28 @@ function CanvasWorkspace() {
               {showMiniMap ? <MiniMap pannable zoomable /> : null}
             </ReactFlow>
 
+            {nodes.length === 0 && setups.length > 0 ? (
+              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
+                <div className="pointer-events-auto max-w-sm space-y-3 rounded-xl border border-hairline bg-card p-5 text-center">
+                  <div className="font-heading text-sm font-medium text-foreground">
+                    Your setups are not on the canvas yet
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    Load your {setups.length} existing setup(s) onto the node
+                    canvas to wire or remove them.
+                  </p>
+                  <Button
+                    size="sm"
+                    onClick={() => void handleReset()}
+                    disabled={saving}
+                  >
+                    <RotateCcw className="mr-2 size-4" strokeWidth={1.5} />
+                    Load setups onto canvas
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+
             {/* Bottom-right compact utility pill */}
             <div className="absolute right-4 bottom-4 z-10 flex items-center gap-1 rounded-lg border border-hairline bg-card p-1">
               <Button

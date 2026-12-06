@@ -12,6 +12,7 @@ import {
   Power,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   Unlock,
   Waypoints,
 } from "lucide-react"
@@ -111,6 +112,7 @@ export function HomePage() {
     setActiveTab,
     connectSetup,
     disconnectSetup,
+    deleteSetup,
     showToast,
   } = useLumina();
   const stats = useLuminaStats();
@@ -601,6 +603,21 @@ export function HomePage() {
                               <Play data-icon="inline-start" />
                             )}
                             {running ? "Stop" : "Start"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={`Delete ${setup.name}`}
+                            title={`Delete ${setup.name}`}
+                            onClick={() =>
+                              void deleteSetup(setup.id).catch((err) =>
+                                showToast(String(err), "error")
+                              )
+                            }
+                            className="text-muted-foreground hover:text-danger"
+                          >
+                            <Trash2 className="size-4" strokeWidth={1.5} />
                           </Button>
                         </div>
                       </div>

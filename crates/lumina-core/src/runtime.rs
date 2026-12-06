@@ -236,8 +236,8 @@ impl LuminaRuntime {
         }
 
         let graph = match storage.load_graph() {
-            Some(g) => g,
-            None => {
+            Some(g) if !(g.nodes.is_empty() && !setups.is_empty()) => g,
+            _ => {
                 let seeded = seed_graph_from_legacy(&setups, &groups, &profiles, &settings);
                 let _ = storage.save_graph(&seeded);
                 seeded
@@ -2539,6 +2539,8 @@ impl LuminaRuntime {
         self.storage.save_groups(&groups)?;
         let setups = self.setups.lock().await.clone();
         self.storage.save_setups(&setups)?;
+        let graph = self.graph.lock().await.clone();
+        self.storage.save_graph(&graph)?;
         self.persist_state().await
     }
 
