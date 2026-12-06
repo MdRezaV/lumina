@@ -355,6 +355,18 @@ function CanvasWorkspace() {
         setSelectedNodeId(id);
         setDirty(true);
         setContextMenu(null);
+        requestAnimationFrame(() => {
+          const nodesLayer = paneRef.current?.querySelector(
+            ".react-flow__nodes"
+          ) as HTMLElement | null;
+          if (nodesLayer) {
+            nodesLayer.style.willChange = "transform";
+            void nodesLayer.offsetHeight;
+            requestAnimationFrame(() => {
+              nodesLayer.style.willChange = "auto";
+            });
+          }
+        });
       } catch (err) {
         showToast(String(err), "error");
       }
@@ -735,7 +747,6 @@ function CanvasWorkspace() {
               }}
               onNodeDragStop={handleNodeDragStop}
               onMoveEnd={handleMoveEnd}
-              onlyRenderVisibleElements
               fitView
               fitViewOptions={FIT_VIEW_OPTIONS}
               minZoom={0.5}

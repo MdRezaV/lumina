@@ -133,8 +133,8 @@ function NodeShell({
           >
             <Icon className="size-4" strokeWidth={1.6} />
           </span>
-          <div className="min-w-0">
-            <div className="truncate font-heading text-[13px] font-semibold leading-normal tracking-tight">
+          <div className="min-w-0 flex-1">
+            <div className="break-words font-heading text-[13px] font-semibold leading-normal tracking-tight">
               {title}
             </div>
             <div className="text-[11px] leading-normal text-muted-foreground">
