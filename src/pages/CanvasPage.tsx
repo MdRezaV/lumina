@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addEdge,
-  Background,
-  BackgroundVariant,
   Controls,
   MiniMap,
   ReactFlow,
@@ -299,7 +297,7 @@ function CanvasWorkspace() {
         const data = await createBlockData(kind);
         const newNode: CanvasFlowNode = {
           id,
-          type: kind,
+          type: `lumina_${kind}`,
           position: {
             x: Math.round(flowPos.x / 16) * 16,
             y: Math.round(flowPos.y / 16) * 16,
@@ -327,10 +325,13 @@ function CanvasWorkspace() {
       if (!conn.source || !conn.target || conn.source === conn.target) {
         return false;
       }
-      const src = nodes.find((n) => n.id === conn.source);
-      const dst = nodes.find((n) => n.id === conn.target);
+      const curNodes = reactFlow.getNodes();
+      const src = curNodes.find((n) => n.id === conn.source);
+      const dst = curNodes.find((n) => n.id === conn.target);
       if (!src || !dst) return false;
-      if (src.type === "frame" || dst.type === "frame") return false;
+      const srcKind = src.data.kind;
+      const dstKind = dst.data.kind;
+      if (srcKind === "frame" || dstKind === "frame") return false;
 
       const isMember =
         conn.sourceHandle === "pool" || conn.targetHandle === "members";
@@ -338,15 +339,15 @@ function CanvasWorkspace() {
         return (
           conn.sourceHandle === "pool" &&
           conn.targetHandle === "members" &&
-          dst.type === "group" &&
-          src.type !== "setup" &&
-          src.type !== "router"
+          dstKind === "group" &&
+          srcKind !== "setup" &&
+          srcKind !== "router"
         );
       }
 
-      return conn.targetHandle === "in" && dst.type !== "setup";
+      return conn.targetHandle === "in" && dstKind !== "setup";
     },
-    [nodes]
+    [reactFlow]
   );
 
   const onConnect = useCallback(
@@ -376,7 +377,11 @@ function CanvasWorkspace() {
     async (apply = true) => {
       setSaving(true);
       try {
-        const nextGraph = fromFlowState(nodes, edges, graph.version || 1);
+        const nextGraph = fromFlowState(
+          reactFlow.getNodes(),
+          reactFlow.getEdges(),
+          graph.version || 1
+        );
         const res = await saveGraph(nextGraph, apply);
         setDirty(false);
         const errCount = res.diagnostics.filter(
@@ -399,7 +404,7 @@ function CanvasWorkspace() {
         setSaving(false);
       }
     },
-    [nodes, edges, graph.version, saveGraph, showToast]
+    [reactFlow, graph.version, saveGraph, showToast]
   );
 
   const handleReset = useCallback(async () => {
@@ -420,10 +425,10 @@ function CanvasWorkspace() {
   }, [resetGraph, setNodes, setEdges, showToast]);
 
   const handleAutoLayout = useCallback(() => {
-    setNodes((nds) => autoLayoutNodes(nds, edges));
+    setNodes((nds) => autoLayoutNodes(nds, reactFlow.getEdges()));
     setDirty(true);
     setTimeout(() => void reactFlow.fitView(FIT_VIEW_OPTIONS), 30);
-  }, [edges, reactFlow, setNodes]);
+  }, [reactFlow, setNodes]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -462,16 +467,17 @@ function CanvasWorkspace() {
   const handleNodeDragStop = useCallback(
     (_: unknown, dragged: CanvasFlowNode) => {
       setDirty(true);
-      if (dragged.type === "frame") return;
+      if (dragged.data.kind === "frame") return;
 
+      const curNodes = reactFlow.getNodes();
       const parent = dragged.parentId
-        ? nodes.find((n) => n.id === dragged.parentId)
+        ? curNodes.find((n) => n.id === dragged.parentId)
         : undefined;
       const absX = dragged.position.x + (parent?.position.x ?? 0);
       const absY = dragged.position.y + (parent?.position.y ?? 0);
 
-      const targetFrame = nodes.find((n) => {
-        if (n.type !== "frame" || n.id === dragged.id) return false;
+      const targetFrame = curNodes.find((n) => {
+        if (n.data.kind !== "frame" || n.id === dragged.id) return false;
         const w =
           typeof n.measured?.width === "number"
             ? n.measured.width
@@ -521,7 +527,7 @@ function CanvasWorkspace() {
         );
       }
     },
-    [nodes, setNodes]
+    [reactFlow, setNodes]
   );
 
   const errorCount = graphDiagnostics.filter(
@@ -564,6 +570,7 @@ function CanvasWorkspace() {
               setContextMenu({ screenX: e.clientX, screenY: e.clientY });
             }}
             onNodeDragStop={handleNodeDragStop}
+            onlyRenderVisibleElements
             fitView
             fitViewOptions={FIT_VIEW_OPTIONS}
             snapToGrid
@@ -571,7 +578,6 @@ function CanvasWorkspace() {
             deleteKeyCode={DELETE_KEYS}
             proOptions={PRO_OPTIONS}
           >
-            <Background variant={BackgroundVariant.Dots} gap={16} size={1.2} />
             <Controls />
             {showMiniMap ? <MiniMap pannable zoomable /> : null}
           </ReactFlow>
@@ -797,9 +803,9 @@ function CanvasWorkspace() {
               setDirty(true);
             }}
             onDuplicate={(nid) => {
-              const orig = nodes.find((n) => n.id === nid);
+              const orig = reactFlow.getNodes().find((n) => n.id === nid);
               if (!orig) return;
-              const copyId = `${orig.type}-${Date.now().toString(36)}`;
+              const copyId = `${orig.data.kind}-${Date.now().toString(36)}`;
               const copy: CanvasFlowNode = {
                 ...orig,
                 id: copyId,

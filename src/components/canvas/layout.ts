@@ -20,7 +20,7 @@ export function toFlowNodes(nodes: GraphNode[]): CanvasFlowNode[] {
 
   return sorted.map((n) => ({
     id: n.id,
-    type: n.data.kind,
+    type: `lumina_${n.data.kind}`,
     position: { x: n.x, y: n.y },
     data: { ...n.data },
     parentId: n.parentId ?? undefined,
@@ -28,7 +28,7 @@ export function toFlowNodes(nodes: GraphNode[]): CanvasFlowNode[] {
       ? {
           style: {
             width: n.width ?? 640,
-            height: n.height ?? 300,
+            height: n.height ?? 320,
           },
           zIndex: -1,
         }
@@ -57,22 +57,21 @@ export function fromFlowState(
   version = 1
 ): RoutingGraph {
   const graphNodes: GraphNode[] = nodes.map((n) => {
-    const width =
-      n.type === "frame"
-        ? (typeof n.measured?.width === "number"
-            ? n.measured.width
-            : typeof n.style?.width === "number"
-              ? n.style.width
-              : undefined)
-        : undefined;
-    const height =
-      n.type === "frame"
-        ? (typeof n.measured?.height === "number"
-            ? n.measured.height
-            : typeof n.style?.height === "number"
-              ? n.style.height
-              : undefined)
-        : undefined;
+    const isFrame = n.type === "lumina_frame" || n.data.kind === "frame";
+    const width = isFrame
+      ? (typeof n.measured?.width === "number"
+          ? n.measured.width
+          : typeof n.style?.width === "number"
+            ? n.style.width
+            : undefined)
+      : undefined;
+    const height = isFrame
+      ? (typeof n.measured?.height === "number"
+          ? n.measured.height
+          : typeof n.style?.height === "number"
+            ? n.style.height
+            : undefined)
+      : undefined;
 
     return {
       id: n.id,
@@ -109,8 +108,12 @@ export function autoLayoutNodes(
   nodes: CanvasFlowNode[],
   edges: CanvasFlowEdge[]
 ): CanvasFlowNode[] {
-  const workNodes = nodes.filter((n) => n.type !== "frame");
-  const frames = nodes.filter((n) => n.type === "frame");
+  const workNodes = nodes.filter(
+    (n) => n.type !== "lumina_frame" && n.data.kind !== "frame"
+  );
+  const frames = nodes.filter(
+    (n) => n.type === "lumina_frame" || n.data.kind === "frame"
+  );
 
   const inDegree = new Map<string, number>();
   const adj = new Map<string, string[]>();

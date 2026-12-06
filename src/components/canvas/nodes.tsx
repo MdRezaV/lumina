@@ -20,7 +20,73 @@ import {
 import { cn } from "cn";
 import { ProtocolBadge } from "@/components/ProtocolBadge";
 import { useCanvasContext } from "./CanvasContext";
-import type { GraphNodeData, SubscriptionSelectionMode } from "@/types/lumina";
+import type { GraphNodeData } from "@/types/lumina";
+
+interface SocketSpec {
+  id: string;
+  label: string;
+  kind: "traffic" | "member";
+  title?: string;
+}
+
+function SocketRow({
+  left,
+  right,
+}: {
+  left?: SocketSpec;
+  right?: SocketSpec;
+}) {
+  return (
+    <div className="relative flex h-6 items-center justify-between px-3 text-[10px]">
+      {left ? (
+        <Handle
+          id={left.id}
+          type="target"
+          position={Position.Left}
+          className={
+            left.kind === "member"
+              ? "lumina-handle-member"
+              : "lumina-handle-traffic"
+          }
+          title={left.title ?? left.label}
+        />
+      ) : null}
+      <span
+        className={cn(
+          "truncate font-medium",
+          left?.kind === "traffic"
+            ? "text-primary-strong"
+            : "text-muted-foreground"
+        )}
+      >
+        {left?.label ?? ""}
+      </span>
+      <span
+        className={cn(
+          "truncate font-medium",
+          right?.kind === "traffic"
+            ? "text-primary-strong"
+            : "text-muted-foreground"
+        )}
+      >
+        {right?.label ?? ""}
+      </span>
+      {right ? (
+        <Handle
+          id={right.id}
+          type="source"
+          position={Position.Right}
+          className={
+            right.kind === "member"
+              ? "lumina-handle-member"
+              : "lumina-handle-traffic"
+          }
+          title={right.title ?? right.label}
+        />
+      ) : null}
+    </div>
+  );
+}
 
 function NodeShell({
   selected,
@@ -32,7 +98,8 @@ function NodeShell({
   title,
   badge,
   headerAction,
-  children,
+  body,
+  sockets,
 }: {
   selected?: boolean;
   hasError?: boolean;
@@ -43,12 +110,13 @@ function NodeShell({
   title: string;
   badge?: string;
   headerAction?: React.ReactNode;
-  children: React.ReactNode;
+  body: React.ReactNode;
+  sockets: React.ReactNode;
 }) {
   return (
     <div
       className={cn(
-        "w-[252px] rounded-lg border bg-card text-card-foreground shadow-sm",
+        "w-[252px] rounded-lg border bg-card text-card-foreground",
         accentClass,
         selected ? "border-ring ring-1 ring-ring" : "border-hairline",
         hasError && "border-danger ring-1 ring-danger",
@@ -79,7 +147,8 @@ function NodeShell({
           {headerAction}
         </div>
       </div>
-      <div className="space-y-2 px-3 py-2.5 text-[11px]">{children}</div>
+      <div className="space-y-1.5 px-3 py-2 text-[11px]">{body}</div>
+      <div className="border-t border-hairline py-1">{sockets}</div>
     </div>
   );
 }
@@ -99,7 +168,6 @@ export const SetupNode = memo(function SetupNode({
 }: NodeProps) {
   const {
     setupsById,
-    onPatchNodeData,
     onConnectSetup,
     onDisconnectSetup,
     onSetDefaultSetup,
@@ -118,107 +186,60 @@ export const SetupNode = memo(function SetupNode({
   const httpPort = d.httpPort ?? setup?.httpPort ?? 10809;
 
   return (
-    <div className="relative">
-      <NodeShell
-        selected={selected}
-        hasError={hasError}
-        hasWarning={hasWarning}
-        accentClass="lumina-node-accent-input"
-        icon={Network}
-        roleLabel="Input"
-        title={d.label || setup?.name || "Input"}
-        badge={setup?.default ? "Default" : undefined}
-        headerAction={
-          setup ? (
-            <button
-              type="button"
-              title={
-                setup.default
-                  ? "Default system proxy"
-                  : "Set as default system proxy"
-              }
-              onClick={(e) => {
-                e.stopPropagation();
-                onSetDefaultSetup(setup.id);
-              }}
-              className={cn(
-                "nodrag rounded p-1 transition-colors hover:bg-accent",
-                setup.default ? "text-primary-strong" : "text-muted-foreground"
-              )}
-            >
-              <Star
-                className={cn("size-3.5", setup.default && "fill-current")}
-              />
-            </button>
-          ) : null
-        }
-      >
-        {setup ? (
+    <NodeShell
+      selected={selected}
+      hasError={hasError}
+      hasWarning={hasWarning}
+      accentClass="lumina-node-accent-input"
+      icon={Network}
+      roleLabel="Input"
+      title={d.label || setup?.name || "Input"}
+      badge={setup?.default ? "Default" : undefined}
+      headerAction={
+        setup ? (
+          <button
+            type="button"
+            title={
+              setup.default
+                ? "Default system proxy"
+                : "Set as default system proxy"
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              onSetDefaultSetup(setup.id);
+            }}
+            className={cn(
+              "nodrag rounded p-1 hover:bg-accent",
+              setup.default ? "text-primary-strong" : "text-muted-foreground"
+            )}
+          >
+            <Star className={cn("size-3.5", setup.default && "fill-current")} />
+          </button>
+        ) : null
+      }
+      body={
+        setup ? (
           <>
-            <div className="nodrag nowheel space-y-1.5">
-              <div className="flex items-center gap-1.5">
-                <label className="w-12 shrink-0 text-[10px] text-muted-foreground">
-                  Listen IP
-                </label>
-                <input
-                  type="text"
-                  value={listenHost}
-                  onChange={(e) =>
-                    onPatchNodeData(id, { ...d, listenHost: e.target.value })
-                  }
-                  placeholder="127.0.0.1"
-                  className="h-6 min-w-0 flex-1 rounded border border-hairline bg-muted/50 px-1.5 font-mono text-[11px] text-foreground focus:border-ring focus:outline-none"
-                />
-                <button
-                  type="button"
-                  title="Copy SOCKS endpoint"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCopyEndpoint(`${listenHost}:${mixedPort}`);
-                  }}
-                  className="rounded border border-hairline p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-                >
-                  <Copy className="size-3" />
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <div className="flex items-center gap-1">
-                  <span className="text-[10px] text-muted-foreground">SOCKS</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={65535}
-                    value={mixedPort}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      onPatchNodeData(id, {
-                        ...d,
-                        mixedPort: Number.isFinite(val) && val > 0 ? val : null,
-                      });
-                    }}
-                    className="h-6 w-full min-w-0 rounded border border-hairline bg-muted/50 px-1.5 font-mono text-[11px] text-foreground focus:border-ring focus:outline-none"
-                  />
-                </div>
-                <div className="flex items-center gap-1">
-                  <span className="text-[10px] text-muted-foreground">HTTP</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={65535}
-                    value={httpPort}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      onPatchNodeData(id, {
-                        ...d,
-                        httpPort: Number.isFinite(val) && val > 0 ? val : null,
-                      });
-                    }}
-                    className="h-6 w-full min-w-0 rounded border border-hairline bg-muted/50 px-1.5 font-mono text-[11px] text-foreground focus:border-ring focus:outline-none"
-                  />
-                </div>
-              </div>
+            <div className="flex items-center justify-between gap-2 rounded border border-hairline bg-muted/40 px-2 py-1">
+              <span className="truncate font-mono text-[11px] text-foreground">
+                {listenHost}
+              </span>
+              <button
+                type="button"
+                title="Copy SOCKS endpoint"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCopyEndpoint(`${listenHost}:${mixedPort}`);
+                }}
+                className="nodrag shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <Copy className="size-3" />
+              </button>
             </div>
-
+            <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+              <span>SOCKS :{mixedPort}</span>
+              <span>HTTP :{httpPort}</span>
+            </div>
             <div className="flex items-center justify-between gap-2 pt-0.5">
               <span
                 className={cn(
@@ -246,7 +267,7 @@ export const SetupNode = memo(function SetupNode({
                   }
                 }}
                 className={cn(
-                  "nodrag inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium transition-colors",
+                  "nodrag inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium",
                   isUp
                     ? "border-danger/30 bg-danger-soft text-danger hover:bg-danger/20"
                     : "border-hairline bg-muted/70 text-foreground hover:bg-accent"
@@ -265,24 +286,17 @@ export const SetupNode = memo(function SetupNode({
                 )}
               </button>
             </div>
-
-            <div className="flex items-center justify-end border-t border-hairline pt-1.5 text-[10px] font-medium text-primary-strong">
-              <span>Traffic Out</span>
-            </div>
           </>
         ) : (
           <div className="text-danger">Setup not found</div>
-        )}
-      </NodeShell>
-      <Handle
-        id="out"
-        type="source"
-        position={Position.Right}
-        style={{ top: "89%" }}
-        className="lumina-handle-traffic"
-        title="Traffic Out"
-      />
-    </div>
+        )
+      }
+      sockets={
+        <SocketRow
+          right={{ id: "out", label: "Traffic Out", kind: "traffic" }}
+        />
+      }
+    />
   );
 });
 
@@ -302,77 +316,48 @@ export const GroupNode = memo(function GroupNode({
   const activeServer = gv?.servers.find((s) => s.active);
 
   return (
-    <div className="relative">
-      <Handle
-        id="in"
-        type="target"
-        position={Position.Left}
-        style={{ top: "73%" }}
-        className="lumina-handle-traffic"
-        title="Traffic In"
-      />
-      <Handle
-        id="members"
-        type="target"
-        position={Position.Left}
-        style={{ top: "89%" }}
-        className="lumina-handle-member"
-        title="Members (Profiles / Servers / Groups)"
-      />
-      <NodeShell
-        selected={selected}
-        hasError={hasError}
-        hasWarning={hasWarning}
-        accentClass="lumina-node-accent-exit"
-        icon={Layers}
-        roleLabel="Exit · Group"
-        title={gv?.group.name || d.name || "Group"}
-        badge={kindLabel}
-      >
-        <div className="flex items-center justify-between text-muted-foreground">
-          <span className="truncate">
-            {activeServer ? activeServer.name : "No active server"}
-          </span>
-          {activeServer?.latencyMs != null ? (
-            <span className="shrink-0 font-mono text-success">
-              {activeServer.latencyMs}ms
+    <NodeShell
+      selected={selected}
+      hasError={hasError}
+      hasWarning={hasWarning}
+      accentClass="lumina-node-accent-exit"
+      icon={Layers}
+      roleLabel="Exit · Group"
+      title={gv?.group.name || d.name || "Group"}
+      badge={kindLabel}
+      body={
+        <>
+          <div className="flex items-center justify-between gap-2 text-muted-foreground">
+            <span className="truncate">
+              {activeServer ? activeServer.name : "No active server"}
             </span>
-          ) : null}
-        </div>
-        <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-          <span>{gv ? `${gv.servers.length} servers` : "Canvas group"}</span>
-          {gv?.group.auto.enabled ? (
-            <span className="text-primary-strong">Auto-managed</span>
-          ) : null}
-        </div>
-        <div className="space-y-1 border-t border-hairline pt-1.5 text-[10px]">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-primary-strong">In</span>
-            <span className="text-primary-strong">Chain</span>
+            {activeServer?.latencyMs != null ? (
+              <span className="shrink-0 font-mono text-success">
+                {activeServer.latencyMs}ms
+              </span>
+            ) : null}
           </div>
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span>Members</span>
-            <span>Pool</span>
+          <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+            <span>{gv ? `${gv.servers.length} servers` : "Canvas group"}</span>
+            {gv?.group.auto.enabled ? (
+              <span className="text-primary-strong">Auto-managed</span>
+            ) : null}
           </div>
-        </div>
-      </NodeShell>
-      <Handle
-        id="next"
-        type="source"
-        position={Position.Right}
-        style={{ top: "73%" }}
-        className="lumina-handle-traffic"
-        title="Chain to next hop"
-      />
-      <Handle
-        id="pool"
-        type="source"
-        position={Position.Right}
-        style={{ top: "89%" }}
-        className="lumina-handle-member"
-        title="Feed as member into parent Group"
-      />
-    </div>
+        </>
+      }
+      sockets={
+        <>
+          <SocketRow
+            left={{ id: "in", label: "In", kind: "traffic" }}
+            right={{ id: "next", label: "Chain", kind: "traffic" }}
+          />
+          <SocketRow
+            left={{ id: "members", label: "Members", kind: "member" }}
+            right={{ id: "pool", label: "Pool", kind: "member" }}
+          />
+        </>
+      }
+    />
   );
 });
 
@@ -381,87 +366,41 @@ export const SubscriptionNode = memo(function SubscriptionNode({
   data,
   selected,
 }: NodeProps) {
-  const { profilesById, profilesList, onPatchNodeData } = useCanvasContext();
+  const { profilesById } = useCanvasContext();
   const d = data as Extract<GraphNodeData, { kind: "subscription" }>;
   const profile = profilesById.get(d.profileId);
   const { hasError, hasWarning } = useNodeDiagFlags(id);
 
   return (
-    <div className="relative">
-      <Handle
-        id="in"
-        type="target"
-        position={Position.Left}
-        style={{ top: "73%" }}
-        className="lumina-handle-traffic"
-        title="Traffic In"
-      />
-      <NodeShell
-        selected={selected}
-        hasError={hasError}
-        hasWarning={hasWarning}
-        accentClass="lumina-node-accent-exit"
-        icon={FolderSync}
-        roleLabel="Exit · Profile"
-        title={profile?.name ?? "Select Profile"}
-        badge={d.selectionMode === "active" ? "Active" : "Auto"}
-      >
-        <div className="nodrag nowheel flex items-center gap-1.5">
-          <select
-            value={d.profileId}
-            onChange={(e) =>
-              onPatchNodeData(id, { ...d, profileId: e.target.value })
-            }
-            className="h-6 min-w-0 flex-1 rounded border border-hairline bg-muted/50 px-1.5 text-[11px] text-foreground focus:border-ring focus:outline-none"
-          >
-            {profilesList.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.nodes.length})
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={() =>
-              onPatchNodeData(id, {
-                ...d,
-                selectionMode: (d.selectionMode === "auto"
-                  ? "active"
-                  : "auto") as SubscriptionSelectionMode,
-              })
-            }
-            className="h-6 shrink-0 rounded border border-hairline bg-muted/50 px-1.5 text-[10px] font-medium hover:bg-accent"
-          >
-            {d.selectionMode === "auto" ? "Auto" : "Active"}
-          </button>
+    <NodeShell
+      selected={selected}
+      hasError={hasError}
+      hasWarning={hasWarning}
+      accentClass="lumina-node-accent-exit"
+      icon={FolderSync}
+      roleLabel="Exit · Profile"
+      title={profile?.name ?? "Select Profile"}
+      badge={d.selectionMode === "active" ? "Active" : "Auto"}
+      body={
+        <div className="flex items-center justify-between text-muted-foreground">
+          <span>
+            {profile ? `${profile.nodes.length} configs` : "Profile missing"}
+          </span>
+          <span className="font-mono text-[10px]">
+            {d.selectionMode === "active" ? "Active node" : "Fastest URL-test"}
+          </span>
         </div>
-        <div className="space-y-1 border-t border-hairline pt-1.5 text-[10px]">
-          <div className="flex items-center justify-between text-primary-strong">
-            <span>In</span>
-            <span>Chain</span>
-          </div>
-          <div className="flex items-center justify-end text-muted-foreground">
-            <span>Pool</span>
-          </div>
-        </div>
-      </NodeShell>
-      <Handle
-        id="next"
-        type="source"
-        position={Position.Right}
-        style={{ top: "73%" }}
-        className="lumina-handle-traffic"
-        title="Chain to next hop"
-      />
-      <Handle
-        id="pool"
-        type="source"
-        position={Position.Right}
-        style={{ top: "89%" }}
-        className="lumina-handle-member"
-        title="Feed into Group"
-      />
-    </div>
+      }
+      sockets={
+        <>
+          <SocketRow
+            left={{ id: "in", label: "In", kind: "traffic" }}
+            right={{ id: "next", label: "Chain", kind: "traffic" }}
+          />
+          <SocketRow right={{ id: "pool", label: "Pool", kind: "member" }} />
+        </>
+      }
+    />
   );
 });
 
@@ -479,26 +418,17 @@ export const ServerNode = memo(function ServerNode({
   const { hasError, hasWarning } = useNodeDiagFlags(id);
 
   return (
-    <div className="relative">
-      <Handle
-        id="in"
-        type="target"
-        position={Position.Left}
-        style={{ top: "73%" }}
-        className="lumina-handle-traffic"
-        title="Traffic In"
-      />
-      <NodeShell
-        selected={selected}
-        hasError={hasError}
-        hasWarning={hasWarning}
-        accentClass="lumina-node-accent-exit"
-        icon={Server}
-        roleLabel="Exit · Config"
-        title={d.label || node?.name || "Single Config"}
-        badge={node?.countryCode ?? undefined}
-      >
-        {node ? (
+    <NodeShell
+      selected={selected}
+      hasError={hasError}
+      hasWarning={hasWarning}
+      accentClass="lumina-node-accent-exit"
+      icon={Server}
+      roleLabel="Exit · Config"
+      title={d.label || node?.name || "Single Config"}
+      badge={node?.countryCode ?? undefined}
+      body={
+        node ? (
           <div className="flex items-center justify-between gap-2">
             <ProtocolBadge protocol={node.protocol} />
             <span className="truncate font-mono text-[10px] text-muted-foreground">
@@ -507,34 +437,18 @@ export const ServerNode = memo(function ServerNode({
           </div>
         ) : (
           <div className="text-muted-foreground">Pick config in inspector</div>
-        )}
-        <div className="space-y-1 border-t border-hairline pt-1.5 text-[10px]">
-          <div className="flex items-center justify-between text-primary-strong">
-            <span>In</span>
-            <span>Chain</span>
-          </div>
-          <div className="flex items-center justify-end text-muted-foreground">
-            <span>Pool</span>
-          </div>
-        </div>
-      </NodeShell>
-      <Handle
-        id="next"
-        type="source"
-        position={Position.Right}
-        style={{ top: "73%" }}
-        className="lumina-handle-traffic"
-        title="Chain to next hop"
-      />
-      <Handle
-        id="pool"
-        type="source"
-        position={Position.Right}
-        style={{ top: "89%" }}
-        className="lumina-handle-member"
-        title="Feed into Group"
-      />
-    </div>
+        )
+      }
+      sockets={
+        <>
+          <SocketRow
+            left={{ id: "in", label: "In", kind: "traffic" }}
+            right={{ id: "next", label: "Chain", kind: "traffic" }}
+          />
+          <SocketRow right={{ id: "pool", label: "Pool", kind: "member" }} />
+        </>
+      }
+    />
   );
 });
 
@@ -550,25 +464,16 @@ export const WarpNode = memo(function WarpNode({
   const port = d.endpointPort || defaultWarpPort;
 
   return (
-    <div className="relative">
-      <Handle
-        id="in"
-        type="target"
-        position={Position.Left}
-        style={{ top: "73%" }}
-        className="lumina-handle-traffic"
-        title="Traffic In"
-      />
-      <NodeShell
-        selected={selected}
-        hasError={hasError}
-        hasWarning={hasWarning}
-        accentClass="lumina-node-accent-exit"
-        icon={Shield}
-        roleLabel="Exit · WARP"
-        title={d.label || "Cloudflare WARP"}
-        badge={warpReady ? "Ready" : "Setup"}
-      >
+    <NodeShell
+      selected={selected}
+      hasError={hasError}
+      hasWarning={hasWarning}
+      accentClass="lumina-node-accent-exit"
+      icon={Shield}
+      roleLabel="Exit · WARP"
+      title={d.label || "Cloudflare WARP"}
+      badge={warpReady ? "Ready" : "Setup"}
+      body={
         <div className="flex items-center justify-between text-muted-foreground">
           <span className="truncate font-mono text-[10px]">
             {host}:{port}
@@ -582,33 +487,17 @@ export const WarpNode = memo(function WarpNode({
             {warpReady ? "Registered" : "Unregistered"}
           </span>
         </div>
-        <div className="space-y-1 border-t border-hairline pt-1.5 text-[10px]">
-          <div className="flex items-center justify-between text-primary-strong">
-            <span>In</span>
-            <span>Chain</span>
-          </div>
-          <div className="flex items-center justify-end text-muted-foreground">
-            <span>Pool</span>
-          </div>
-        </div>
-      </NodeShell>
-      <Handle
-        id="next"
-        type="source"
-        position={Position.Right}
-        style={{ top: "73%" }}
-        className="lumina-handle-traffic"
-        title="Chain to next hop"
-      />
-      <Handle
-        id="pool"
-        type="source"
-        position={Position.Right}
-        style={{ top: "89%" }}
-        className="lumina-handle-member"
-        title="Feed into Group"
-      />
-    </div>
+      }
+      sockets={
+        <>
+          <SocketRow
+            left={{ id: "in", label: "In", kind: "traffic" }}
+            right={{ id: "next", label: "Chain", kind: "traffic" }}
+          />
+          <SocketRow right={{ id: "pool", label: "Pool", kind: "member" }} />
+        </>
+      }
+    />
   );
 });
 
@@ -621,77 +510,45 @@ export const RouterNode = memo(function RouterNode({
   const { hasError, hasWarning } = useNodeDiagFlags(id);
 
   const branches = d.branches ?? [];
-  const outputs = [
-    { id: "default", label: "Default", accent: true },
-    { id: "direct", label: "Direct", accent: false },
+  const outputs: SocketSpec[] = [
+    { id: "default", label: "Default", kind: "traffic" },
+    { id: "direct", label: "Direct", kind: "member" },
     ...branches.map((b) => ({
       id: `branch:${b.id}`,
       label: b.label,
-      accent: true,
+      kind: "traffic" as const,
     })),
   ];
 
   return (
-    <div className="relative">
-      <Handle
-        id="in"
-        type="target"
-        position={Position.Left}
-        style={{ top: "54%" }}
-        className="lumina-handle-traffic"
-        title="Traffic In"
-      />
-      <NodeShell
-        selected={selected}
-        hasError={hasError}
-        hasWarning={hasWarning}
-        accentClass="lumina-node-accent-router"
-        icon={Route}
-        roleLabel="Router"
-        title={d.label || "Routing Split"}
-        badge={d.regionPreset}
-      >
+    <NodeShell
+      selected={selected}
+      hasError={hasError}
+      hasWarning={hasWarning}
+      accentClass="lumina-node-accent-router"
+      icon={Route}
+      roleLabel="Router"
+      title={d.label || "Routing Split"}
+      badge={d.regionPreset}
+      body={
         <div className="text-muted-foreground">
           {d.rules.filter((r) => r.enabled).length} active rules
         </div>
-        <div className="space-y-1 border-t border-hairline pt-1.5 text-[10px]">
+      }
+      sockets={
+        <>
           {outputs.map((out, idx) => (
-            <div
+            <SocketRow
               key={out.id}
-              className="flex items-center justify-between"
-            >
-              <span className="text-primary-strong">
-                {idx === 0 ? "In" : ""}
-              </span>
-              <span
-                className={cn(
-                  "truncate",
-                  out.accent ? "text-primary-strong" : "text-muted-foreground"
-                )}
-              >
-                {out.label}
-              </span>
-            </div>
+              left={
+                idx === 0 ? { id: "in", label: "In", kind: "traffic" } : undefined
+              }
+              right={out}
+            />
           ))}
-        </div>
-      </NodeShell>
-      {outputs.map((out, idx) => {
-        const topPct = Math.round(
-          54 + ((idx + 0.5) / Math.max(1, outputs.length)) * 38
-        );
-        return (
-          <Handle
-            key={out.id}
-            id={out.id}
-            type="source"
-            position={Position.Right}
-            style={{ top: `${Math.min(94, topPct)}%` }}
-            className="lumina-handle-traffic"
-            title={out.label}
-          />
-        );
-      })}
-    </div>
+        </>
+      }
+    />
   );
 });
 
@@ -703,17 +560,17 @@ export const FrameNode = memo(function FrameNode({
 
   const toneClass =
     d.tone === "primary"
-      ? "border-primary/40 bg-primary-soft/20"
+      ? "border-primary/40 bg-primary-soft/15"
       : d.tone === "success"
-        ? "border-success/40 bg-success-soft/20"
+        ? "border-success/40 bg-success-soft/15"
         : d.tone === "warning"
-          ? "border-warning/40 bg-warning-soft/20"
-          : "border-hairline-strong bg-muted/25";
+          ? "border-warning/40 bg-warning-soft/15"
+          : "border-hairline-strong bg-muted/20";
 
   return (
     <div
       className={cn(
-        "h-full w-full rounded-xl border border-dashed",
+        "h-full w-full rounded-xl border",
         toneClass,
         selected && "ring-1 ring-ring"
       )}
@@ -740,11 +597,11 @@ export const FrameNode = memo(function FrameNode({
 });
 
 export const CANVAS_NODE_TYPES = {
-  setup: SetupNode,
-  group: GroupNode,
-  subscription: SubscriptionNode,
-  server: ServerNode,
-  warp: WarpNode,
-  router: RouterNode,
-  frame: FrameNode,
+  lumina_setup: SetupNode,
+  lumina_group: GroupNode,
+  lumina_subscription: SubscriptionNode,
+  lumina_server: ServerNode,
+  lumina_warp: WarpNode,
+  lumina_router: RouterNode,
+  lumina_frame: FrameNode,
 };

@@ -441,11 +441,13 @@ html.black {
 
 .react-flow {
   background-color: var(--app-canvas);
+  background-image: radial-gradient(var(--app-hairline-strong) 1px, transparent 1px);
+  background-size: 16px 16px;
   color: var(--foreground);
 }
 
-.react-flow__background {
-  background-color: var(--app-canvas);
+.react-flow__viewport {
+  will-change: transform;
 }
 
 .react-flow__controls {
@@ -474,6 +476,11 @@ html.black {
 }
 
 .react-flow__node {
+  padding: 0;
+  border: none;
+  background: transparent;
+  width: auto;
+  height: auto;
   border-radius: var(--radius);
 }
 
@@ -482,11 +489,6 @@ html.black {
   height: 11px;
   background-color: var(--primary-strong);
   border: 2px solid var(--card);
-  transition: transform 0.12s ease;
-}
-
-.react-flow__handle.lumina-handle-traffic:hover {
-  transform: scale(1.25);
 }
 
 .react-flow__handle.lumina-handle-member {
@@ -494,11 +496,6 @@ html.black {
   height: 11px;
   background-color: var(--chart-2);
   border: 2px solid var(--card);
-  transition: transform 0.12s ease;
-}
-
-.react-flow__handle.lumina-handle-member:hover {
-  transform: scale(1.25);
 }
 
 .react-flow__edge.lumina-edge-traffic path.react-flow__edge-path {

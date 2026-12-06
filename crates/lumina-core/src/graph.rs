@@ -566,15 +566,17 @@ pub fn seed_graph_from_legacy(
     let mut sub_y_offset = 60.0f64;
 
     for (idx, setup) in setups.iter().enumerate() {
-        let base_y = 60.0 + (idx as f64) * 340.0;
+        let base_y = 60.0 + (idx as f64) * 380.0;
+        let frame_x = 24.0;
+        let frame_y = base_y - 36.0;
         let frame_id = if multi_setup {
             let fid = format!("frame-{}", setup.id);
             nodes.push(GraphNode {
                 id: fid.clone(),
-                x: 24.0,
-                y: base_y - 36.0,
+                x: frame_x,
+                y: frame_y,
                 width: Some(1120.0),
-                height: Some(300.0),
+                height: Some(320.0),
                 parent_id: None,
                 data: GraphNodeData::Frame {
                     label: setup.name.clone(),
@@ -586,12 +588,14 @@ pub fn seed_graph_from_legacy(
         } else {
             None
         };
+        let to_child_x = |abs_x: f64| if frame_id.is_some() { abs_x - frame_x } else { abs_x };
+        let to_child_y = |abs_y: f64| if frame_id.is_some() { abs_y - frame_y } else { abs_y };
 
         let setup_node_id = format!("setup-{}", setup.id);
         nodes.push(GraphNode {
             id: setup_node_id.clone(),
-            x: 60.0,
-            y: base_y + 40.0,
+            x: to_child_x(60.0),
+            y: to_child_y(base_y + 40.0),
             width: None,
             height: None,
             parent_id: frame_id.clone(),
@@ -630,8 +634,8 @@ pub fn seed_graph_from_legacy(
 
             nodes.push(GraphNode {
                 id: router_id.clone(),
-                x: cursor_x,
-                y: base_y + 20.0,
+                x: to_child_x(cursor_x),
+                y: to_child_y(base_y + 20.0),
                 width: None,
                 height: None,
                 parent_id: frame_id.clone(),
@@ -698,8 +702,8 @@ pub fn seed_graph_from_legacy(
                             let wid = format!("warp-unblocker-{}", setup.id);
                             nodes.push(GraphNode {
                                 id: wid.clone(),
-                                x: cursor_x,
-                                y: base_y + 40.0,
+                                x: to_child_x(cursor_x),
+                                y: to_child_y(base_y + 40.0),
                                 width: None,
                                 height: None,
                                 parent_id: frame_id.clone(),
@@ -737,8 +741,8 @@ pub fn seed_graph_from_legacy(
                 if !has_group_node {
                     nodes.push(GraphNode {
                         id: group_node_id.clone(),
-                        x: cursor_x,
-                        y: base_y + 40.0,
+                        x: to_child_x(cursor_x),
+                        y: to_child_y(base_y + 40.0),
                         width: None,
                         height: None,
                         parent_id: frame_id.clone(),
@@ -755,9 +759,9 @@ pub fn seed_graph_from_legacy(
                                 &mut nodes,
                                 &mut sub_nodes_by_profile,
                                 pid,
-                                cursor_x - 20.0,
-                                base_y + 185.0 + (p_idx as f64) * 95.0,
-                                frame_id.clone(),
+                                cursor_x - 280.0,
+                                base_y + 160.0 + (p_idx as f64) * 110.0,
+                                None,
                             );
                             edges.push(GraphEdge {
                                 id: next_edge_id(),
@@ -808,8 +812,8 @@ pub fn seed_graph_from_legacy(
                             let wid = format!("warp-extra-{}", setup.id);
                             nodes.push(GraphNode {
                                 id: wid.clone(),
-                                x: cursor_x,
-                                y: base_y + 40.0,
+                                x: to_child_x(cursor_x),
+                                y: to_child_y(base_y + 40.0),
                                 width: None,
                                 height: None,
                                 parent_id: frame_id.clone(),
