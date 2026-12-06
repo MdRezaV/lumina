@@ -279,7 +279,7 @@ export const GroupNode = memo(function GroupNode({
   data,
   selected,
 }: NodeProps) {
-  const { groupsById, onRunGroupPolicy } = useCanvasContext();
+  const { groupsById, speedTestProgress, onRunGroupPolicy } = useCanvasContext();
   const d = data as Extract<GraphNodeData, { kind: "group" }>;
   const gv = d.groupId ? groupsById.get(d.groupId) : undefined;
   const { hasError, hasWarning } = useNodeDiagFlags(id);
@@ -295,6 +295,10 @@ export const GroupNode = memo(function GroupNode({
         ? "Best ↑ speed"
         : "Lowest ping";
   const activeServer = gv?.servers.find((s) => s.active);
+  const isSpeedMode = pick === "speed" || pick === "uploadSpeed";
+  const isGroupSpeedBusy =
+    isSpeedMode && Boolean(speedTestProgress?.running);
+  const isBusy = Boolean(gv?.running) || isGroupSpeedBusy;
 
   return (
     <NodeShell
@@ -333,11 +337,11 @@ export const GroupNode = memo(function GroupNode({
             {gv ? (
               <button
                 type="button"
-                disabled={gv.running}
+                disabled={isBusy}
                 title={
-                  gv.group.auto.enabled
-                    ? "Run automatic management now"
-                    : "Enable auto-management in inspector to run"
+                  isSpeedMode
+                    ? "Run speed test and select fastest server"
+                    : "Run ping test now"
                 }
                 onClick={(e) => {
                   e.stopPropagation();
@@ -346,11 +350,11 @@ export const GroupNode = memo(function GroupNode({
                 className="nodrag inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-hairline bg-secondary px-1.5 text-[10px] font-medium text-secondary-foreground transition-colors hover:bg-accent disabled:opacity-50"
               >
                 <RefreshCw
-                  className={cn("size-3", gv.running && "animate-spin")}
+                  className={cn("size-3", isBusy && "animate-spin")}
                   strokeWidth={1.5}
                 />
-                {gv.running
-                  ? "Running"
+                {isBusy
+                  ? "Testing"
                   : gv.group.auto.enabled
                     ? `${gv.group.auto.testMinutes}m`
                     : "Run"}

@@ -876,6 +876,13 @@ function GroupInspector({
     } else if (pick === "uploadSpeed" && speedTestDirection === "download") {
       speedTestDirection = "upload";
     }
+    if (
+      (pick === "speed" || pick === "uploadSpeed") &&
+      gv.group.kind === "fallback"
+    ) {
+      onChange({ ...data, groupKind: "urlTest" });
+      await updateGroup(gv.group.id, { kind: "urlTest" });
+    }
     await saveGroupPolicy(gv.group.id, {
       ...policy,
       pick,

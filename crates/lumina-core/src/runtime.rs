@@ -26,7 +26,7 @@ use crate::latency::{
 use crate::models::{
     ActiveAutoNode, AppSettings, BootstrapState, ChainConfig, ChainMode, ChainStatus,
     ConnectionSnapshot, ConnectionStatus, CoreInfo, CoreType, GroupAutoPolicy, GroupKind,
-    GroupView, LatencyTestResult, LogEntry, LogLevel, LuminaEvent, PersistedState, Profile,
+    GroupPick, GroupView, LatencyTestResult, LogEntry, LogLevel, LuminaEvent, PersistedState, Profile,
     ProxyGroup, ProxyMode, ProxyNode, RouteRule, ServerRef, ServiceStatus, Setup, SetupView,
     SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
     XrayGroupPlan,
@@ -2083,10 +2083,28 @@ impl LuminaRuntime {
                 let _ = std::fs::remove_file(path);
             }
             running_flag.store(false, Ordering::SeqCst);
-            // The speeds are known now: the group may point at another server.
+            // The speeds are known now: promote the fastest server for non-manual
+            // groups and switch connected setups to it.
             {
                 let runtime = runtime_arc.clone();
                 let group_id = progress_group_id.clone();
+                let groups_snapshot = runtime.groups.lock().await.clone();
+                let profiles_snapshot = runtime.profiles.lock().await.clone();
+                if let Some(target_group) = groups_snapshot.iter().find(|g| g.id == group_id) {
+                    if target_group.kind != GroupKind::Select
+                        && target_group.auto.pick != GroupPick::Latency
+                    {
+                        let servers = group_servers(target_group, &profiles_snapshot);
+                        let ranked = rank_servers(target_group, &servers.kept);
+                        if let Some((winner_ref, _)) = ranked.first() {
+                            let mut updated = groups_snapshot.clone();
+                            if let Some(g) = updated.iter_mut().find(|g| g.id == group_id) {
+                                g.active_fingerprint = Some(winner_ref.fingerprint.clone());
+                            }
+                            let _ = runtime.store_groups(updated).await;
+                        }
+                    }
+                }
                 let _ = runtime.apply_group_choice(&group_id).await;
             }
             let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
@@ -3456,9 +3474,6 @@ impl LuminaRuntime {
                 .cloned()
                 .ok_or_else(|| "Group not found.".to_string())?
         };
-        if !group.auto.enabled {
-            return Err("Turn auto-management on for this group first.".to_string());
-        }
 
         let mut note = String::new();
         let mut refreshed_subs = false;
