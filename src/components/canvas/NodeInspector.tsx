@@ -322,7 +322,6 @@ export function NodeInspector({
             <SetupInspector
               data={d}
               onChange={(next) => onUpdateData(node.id, next)}
-              onDeleteNode={() => onDelete(node.id)}
             />
           )}
           {d.kind === "group" && (
@@ -556,51 +555,23 @@ function SocketsSection({
 function SetupInspector({
   data,
   onChange,
-  onDeleteNode,
 }: {
   data: Extract<GraphNodeData, { kind: "setup" }>;
   onChange: (next: GraphNodeData) => void;
-  onDeleteNode: () => void;
 }) {
   const {
     setups,
-    refreshSetups,
-    deleteSetup,
     connectSetup,
     disconnectSetup,
     showToast,
   } = useLumina();
   const advancedSetups = setups.filter((s) => !s.default);
   const setup = advancedSetups.find((s) => s.id === data.setupId);
-  const [newName, setNewName] = useState("");
-  const [creating, setCreating] = useState(false);
   const [exported, setExported] = useState<string | null>(null);
 
   const listenHost = data.listenHost ?? setup?.listenHost ?? "127.0.0.1";
   const mixedPort = data.mixedPort ?? setup?.mixedPort ?? 10808;
   const httpPort = data.httpPort ?? setup?.httpPort ?? 10809;
-
-  const handleCreateSetup = async () => {
-    if (!newName.trim()) return;
-    setCreating(true);
-    try {
-      const created = await api.createSetup(newName.trim());
-      await refreshSetups();
-      onChange({
-        ...data,
-        setupId: created.id,
-        label: created.name,
-        listenHost: created.listenHost,
-        mixedPort: created.mixedPort,
-        httpPort: created.httpPort,
-      });
-      setNewName("");
-    } catch (err) {
-      showToast(String(err), "error");
-    } finally {
-      setCreating(false);
-    }
-  };
 
   const handleExport = async () => {
     if (!setup) return;
@@ -614,57 +585,6 @@ function SetupInspector({
 
   return (
     <div className="space-y-4">
-      <div className="space-y-1.5">
-        <Label>Input endpoint (Setup)</Label>
-        <div className="flex items-center gap-1.5">
-          <Select
-            value={data.setupId}
-            onValueChange={(val) => {
-              const target = setups.find((s) => s.id === val);
-              onChange({
-                ...data,
-                setupId: val,
-                label: target?.name ?? data.label,
-                listenHost: target?.listenHost ?? data.listenHost,
-                mixedPort: target?.mixedPort ?? data.mixedPort,
-                httpPort: target?.httpPort ?? data.httpPort,
-              });
-            }}
-          >
-            <SelectTrigger className="min-w-0 flex-1">
-              <SelectValue placeholder="Choose an input setup" />
-            </SelectTrigger>
-            <SelectContent>
-              {advancedSetups.map((s) => (
-                <SelectItem key={s.id} value={s.id}>
-                  {s.name} ({s.listenHost}:{s.mixedPort})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="outline"
-            disabled={!setup}
-            title="Delete this input endpoint"
-            aria-label="Delete input endpoint"
-            onClick={async () => {
-              if (!setup) return;
-              try {
-                await deleteSetup(setup.id);
-                onDeleteNode();
-              } catch (err) {
-                showToast(String(err), "error");
-              }
-            }}
-            className="shrink-0 text-muted-foreground hover:text-danger"
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        </div>
-      </div>
-
       <div className="space-y-1.5">
         <Label>Input name</Label>
         <Input
@@ -775,25 +695,6 @@ function SetupInspector({
           </div>
         </div>
       ) : null}
-
-      <div className="space-y-1.5 border-t border-hairline pt-3">
-        <Label>Or create new input endpoint</Label>
-        <div className="flex gap-2">
-          <Input
-            value={newName}
-            placeholder="Input name"
-            onChange={(e) => setNewName(e.target.value)}
-          />
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={creating || !newName.trim()}
-            onClick={handleCreateSetup}
-          >
-            <Plus className="size-3.5" />
-          </Button>
-        </div>
-      </div>
 
       <Dialog open={exported !== null} onOpenChange={() => setExported(null)}>
         <DialogContent className="max-w-2xl">

@@ -932,14 +932,34 @@ function CanvasWorkspace() {
               );
               setDirty(true);
             }}
-            onDuplicate={(nid) => {
+            onDuplicate={async (nid) => {
               const orig = reactFlow.getNodes().find((n) => n.id === nid);
               if (!orig) return;
               const copyId = `${orig.data.kind}-${Date.now().toString(36)}`;
+              let copyData = orig.data;
+              if (orig.data.kind === "setup") {
+                try {
+                  const idx = advancedSetups.length + 1;
+                  const created = await api.createSetup(`Input ${idx}`);
+                  await refreshSetups();
+                  copyData = {
+                    kind: "setup",
+                    setupId: created.id,
+                    label: created.name,
+                    listenHost: created.listenHost,
+                    mixedPort: created.mixedPort,
+                    httpPort: created.httpPort,
+                  };
+                } catch (err) {
+                  showToast(String(err), "error");
+                  return;
+                }
+              }
               const copy: CanvasFlowNode = {
                 ...orig,
                 id: copyId,
                 selected: false,
+                data: copyData,
                 position: {
                   x: orig.position.x + 32,
                   y: orig.position.y + 32,
