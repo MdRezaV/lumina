@@ -3068,6 +3068,27 @@ impl LuminaRuntime {
         let core = self.core_for(&setup_id).await;
         stop_core(&core, &self.events, was_default).await?;
         self.connected_setups.lock().await.remove(&setup_id);
+
+        // Remove any Input block for this setup (and its incident edges) from the canvas graph.
+        {
+            let mut graph = self.graph.lock().await;
+            let removed_node_ids: HashSet<String> = graph
+                .nodes
+                .iter()
+                .filter(|n| {
+                    matches!(&n.data, GraphNodeData::Setup { setup_id: sid, .. } if sid == &setup_id)
+                })
+                .map(|n| n.id.clone())
+                .collect();
+            if !removed_node_ids.is_empty() {
+                graph.nodes.retain(|n| !removed_node_ids.contains(&n.id));
+                graph.edges.retain(|e| {
+                    !removed_node_ids.contains(&e.source) && !removed_node_ids.contains(&e.target)
+                });
+                let _ = self.storage.save_graph(&graph);
+            }
+        }
+
         let _ = self.persist_state().await;
         Ok(())
     }

@@ -1242,6 +1242,24 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     async (setupId: string) => {
       await api.deleteSetup(setupId);
       setSetups((prev) => prev.filter((s) => s.id !== setupId));
+      setGraph((prev) => {
+        const removedNodeIds = new Set(
+          prev.nodes
+            .filter(
+              (n) => n.data.kind === "setup" && n.data.setupId === setupId
+            )
+            .map((n) => n.id)
+        );
+        if (removedNodeIds.size === 0) return prev;
+        return {
+          ...prev,
+          nodes: prev.nodes.filter((n) => !removedNodeIds.has(n.id)),
+          edges: prev.edges.filter(
+            (e) =>
+              !removedNodeIds.has(e.source) && !removedNodeIds.has(e.target)
+          ),
+        };
+      });
       showToast("Setup deleted", "info");
     },
     [showToast]
