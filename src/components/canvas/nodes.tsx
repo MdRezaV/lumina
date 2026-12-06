@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 import { ProtocolBadge } from "@/components/ProtocolBadge";
+import { StatusChip } from "@/components/Status";
 import { useCanvasContext } from "./CanvasContext";
 import type { GraphNodeData } from "@/types/lumina";
 
@@ -37,7 +38,7 @@ function SocketRow({
   right?: SocketSpec;
 }) {
   return (
-    <div className="relative flex h-6 items-center justify-between px-3 text-[10px]">
+    <div className="relative flex h-7 items-center justify-between px-3 text-[11px]">
       {left ? (
         <Handle
           id={left.id}
@@ -92,64 +93,70 @@ function NodeShell({
   selected,
   hasError,
   hasWarning,
-  accentClass,
+  primaryAccent,
   icon: Icon,
   roleLabel,
   title,
   badge,
-  headerAction,
   body,
   sockets,
 }: {
   selected?: boolean;
   hasError?: boolean;
   hasWarning?: boolean;
-  accentClass?: string;
+  primaryAccent?: boolean;
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
   roleLabel: string;
   title: string;
-  badge?: string;
-  headerAction?: React.ReactNode;
+  badge?: React.ReactNode;
   body: React.ReactNode;
   sockets: React.ReactNode;
 }) {
   return (
     <div
       className={cn(
-        "w-[252px] rounded-lg border bg-card text-card-foreground",
-        accentClass,
-        selected ? "border-ring ring-1 ring-ring" : "border-hairline",
-        hasError && "border-danger ring-1 ring-danger",
+        "w-[272px] rounded-xl border bg-card text-card-foreground",
+        selected
+          ? "border-primary-strong ring-1 ring-primary-strong/30"
+          : "border-hairline",
+        hasError && "border-danger ring-1 ring-danger/30",
         !hasError && hasWarning && "border-warning"
       )}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <Icon
-            className="size-3.5 shrink-0 text-primary-strong"
-            strokeWidth={1.75}
-          />
+      <div className="flex items-center justify-between gap-2.5 border-b border-hairline px-3.5 py-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span
+            className={cn(
+              "grid size-8 shrink-0 place-items-center rounded-lg border border-hairline bg-muted/60",
+              primaryAccent ? "text-primary-strong" : "text-foreground"
+            )}
+          >
+            <Icon className="size-4" strokeWidth={1.6} />
+          </span>
           <div className="min-w-0">
-            <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
-              {roleLabel}
-            </div>
-            <div className="truncate text-[12px] font-semibold leading-tight tracking-tight">
+            <div className="truncate font-heading text-[13px] font-semibold leading-tight tracking-tight">
               {title}
+            </div>
+            <div className="mt-0.5 text-[11px] text-muted-foreground">
+              {roleLabel}
             </div>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {badge ? (
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-              {badge}
-            </span>
-          ) : null}
-          {headerAction}
-        </div>
+        {badge ? <div className="shrink-0">{badge}</div> : null}
       </div>
-      <div className="space-y-1.5 px-3 py-2 text-[11px]">{body}</div>
-      <div className="border-t border-hairline py-1">{sockets}</div>
+      <div className="space-y-2.5 px-3.5 py-3 text-[12px]">{body}</div>
+      <div className="rounded-b-xl border-t border-hairline bg-muted/25 py-1.5">
+        {sockets}
+      </div>
     </div>
+  );
+}
+
+function PillBadge({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+      {children}
+    </span>
   );
 }
 
@@ -190,71 +197,57 @@ export const SetupNode = memo(function SetupNode({
       selected={selected}
       hasError={hasError}
       hasWarning={hasWarning}
-      accentClass="lumina-node-accent-input"
+      primaryAccent
       icon={Network}
-      roleLabel="Input"
+      roleLabel="Input endpoint"
       title={d.label || setup?.name || "Input"}
-      badge={setup?.default ? "Default" : undefined}
-      headerAction={
-        setup ? (
-          <button
-            type="button"
-            title={
-              setup.default
-                ? "Default system proxy"
-                : "Set as default system proxy"
-            }
-            onClick={(e) => {
-              e.stopPropagation();
-              onSetDefaultSetup(setup.id);
-            }}
-            className={cn(
-              "nodrag rounded p-1 hover:bg-accent",
-              setup.default ? "text-primary-strong" : "text-muted-foreground"
-            )}
-          >
-            <Star className={cn("size-3.5", setup.default && "fill-current")} />
-          </button>
-        ) : null
-      }
+      badge={setup ? <StatusChip status={status} /> : undefined}
       body={
         setup ? (
           <>
-            <div className="flex items-center justify-between gap-2 rounded border border-hairline bg-muted/40 px-2 py-1">
-              <span className="truncate font-mono text-[11px] text-foreground">
-                {listenHost}
-              </span>
+            <div className="rounded-lg border border-hairline bg-field px-2.5 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-mono text-[12px] font-medium text-foreground">
+                  {listenHost}
+                </span>
+                <button
+                  type="button"
+                  title="Copy SOCKS endpoint"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCopyEndpoint(`${listenHost}:${mixedPort}`);
+                  }}
+                  className="nodrag shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <Copy className="size-3.5" />
+                </button>
+              </div>
+              <div className="mt-1 flex items-center gap-3 font-mono text-[11px] text-muted-foreground">
+                <span>SOCKS :{mixedPort}</span>
+                <span>HTTP :{httpPort}</span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
-                title="Copy SOCKS endpoint"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onCopyEndpoint(`${listenHost}:${mixedPort}`);
+                  onSetDefaultSetup(setup.id);
                 }}
-                className="nodrag shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <Copy className="size-3" />
-              </button>
-            </div>
-            <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
-              <span>SOCKS :{mixedPort}</span>
-              <span>HTTP :{httpPort}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2 pt-0.5">
-              <span
                 className={cn(
-                  "inline-flex items-center gap-1.5 text-[10px] font-medium",
-                  isUp ? "text-success" : "text-muted-foreground"
+                  "nodrag inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
+                  setup.default
+                    ? "bg-primary-soft text-primary-soft-foreground"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
-                <span
-                  className={cn(
-                    "size-1.5 rounded-full",
-                    isUp ? "bg-success" : "bg-muted-foreground"
-                  )}
+                <Star
+                  className={cn("size-3", setup.default && "fill-current")}
                 />
-                {status}
-              </span>
+                {setup.default ? "Default" : "Set default"}
+              </button>
+
               <button
                 type="button"
                 disabled={isBusy}
@@ -267,10 +260,10 @@ export const SetupNode = memo(function SetupNode({
                   }
                 }}
                 className={cn(
-                  "nodrag inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium",
+                  "nodrag inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors",
                   isUp
                     ? "border-danger/30 bg-danger-soft text-danger hover:bg-danger/20"
-                    : "border-hairline bg-muted/70 text-foreground hover:bg-accent"
+                    : "border-hairline bg-secondary text-secondary-foreground hover:bg-accent"
                 )}
               >
                 {isUp ? (
@@ -293,7 +286,7 @@ export const SetupNode = memo(function SetupNode({
       }
       sockets={
         <SocketRow
-          right={{ id: "out", label: "Traffic Out", kind: "traffic" }}
+          right={{ id: "out", label: "Traffic out", kind: "traffic" }}
         />
       }
     />
@@ -320,24 +313,23 @@ export const GroupNode = memo(function GroupNode({
       selected={selected}
       hasError={hasError}
       hasWarning={hasWarning}
-      accentClass="lumina-node-accent-exit"
       icon={Layers}
-      roleLabel="Exit · Group"
+      roleLabel="Group"
       title={gv?.group.name || d.name || "Group"}
-      badge={kindLabel}
+      badge={<PillBadge>{kindLabel}</PillBadge>}
       body={
         <>
-          <div className="flex items-center justify-between gap-2 text-muted-foreground">
-            <span className="truncate">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate font-medium text-foreground">
               {activeServer ? activeServer.name : "No active server"}
             </span>
             {activeServer?.latencyMs != null ? (
-              <span className="shrink-0 font-mono text-success">
+              <span className="shrink-0 font-mono text-[11px] text-success">
                 {activeServer.latencyMs}ms
               </span>
             ) : null}
           </div>
-          <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
             <span>{gv ? `${gv.servers.length} servers` : "Canvas group"}</span>
             {gv?.group.auto.enabled ? (
               <span className="text-primary-strong">Auto-managed</span>
@@ -376,17 +368,18 @@ export const SubscriptionNode = memo(function SubscriptionNode({
       selected={selected}
       hasError={hasError}
       hasWarning={hasWarning}
-      accentClass="lumina-node-accent-exit"
       icon={FolderSync}
-      roleLabel="Exit · Profile"
+      roleLabel="Profile"
       title={profile?.name ?? "Select Profile"}
-      badge={d.selectionMode === "active" ? "Active" : "Auto"}
+      badge={
+        <PillBadge>{d.selectionMode === "active" ? "Active" : "Auto"}</PillBadge>
+      }
       body={
-        <div className="flex items-center justify-between text-muted-foreground">
+        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
           <span>
             {profile ? `${profile.nodes.length} configs` : "Profile missing"}
           </span>
-          <span className="font-mono text-[10px]">
+          <span>
             {d.selectionMode === "active" ? "Active node" : "Fastest URL-test"}
           </span>
         </div>
@@ -422,16 +415,15 @@ export const ServerNode = memo(function ServerNode({
       selected={selected}
       hasError={hasError}
       hasWarning={hasWarning}
-      accentClass="lumina-node-accent-exit"
       icon={Server}
-      roleLabel="Exit · Config"
+      roleLabel="Single config"
       title={d.label || node?.name || "Single Config"}
-      badge={node?.countryCode ?? undefined}
+      badge={node?.countryCode ? <PillBadge>{node.countryCode}</PillBadge> : undefined}
       body={
         node ? (
           <div className="flex items-center justify-between gap-2">
             <ProtocolBadge protocol={node.protocol} />
-            <span className="truncate font-mono text-[10px] text-muted-foreground">
+            <span className="truncate font-mono text-[11px] text-muted-foreground">
               {node.latencyMs != null ? `${node.latencyMs}ms` : node.server}
             </span>
           </div>
@@ -468,23 +460,22 @@ export const WarpNode = memo(function WarpNode({
       selected={selected}
       hasError={hasError}
       hasWarning={hasWarning}
-      accentClass="lumina-node-accent-exit"
       icon={Shield}
-      roleLabel="Exit · WARP"
+      roleLabel="WARP hop"
       title={d.label || "Cloudflare WARP"}
-      badge={warpReady ? "Ready" : "Setup"}
+      badge={<PillBadge>{warpReady ? "Ready" : "Setup"}</PillBadge>}
       body={
-        <div className="flex items-center justify-between text-muted-foreground">
-          <span className="truncate font-mono text-[10px]">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="truncate font-mono text-muted-foreground">
             {host}:{port}
           </span>
           <span
             className={cn(
-              "text-[10px] font-medium",
+              "font-medium",
               warpReady ? "text-success" : "text-warning"
             )}
           >
-            {warpReady ? "Registered" : "Unregistered"}
+            {warpReady ? "Registered" : "Setup required"}
           </span>
         </div>
       }
@@ -525,13 +516,12 @@ export const RouterNode = memo(function RouterNode({
       selected={selected}
       hasError={hasError}
       hasWarning={hasWarning}
-      accentClass="lumina-node-accent-router"
       icon={Route}
       roleLabel="Router"
       title={d.label || "Routing Split"}
-      badge={d.regionPreset}
+      badge={<PillBadge>{d.regionPreset}</PillBadge>}
       body={
-        <div className="text-muted-foreground">
+        <div className="text-[11px] text-muted-foreground">
           {d.rules.filter((r) => r.enabled).length} active rules
         </div>
       }
@@ -560,34 +550,34 @@ export const FrameNode = memo(function FrameNode({
 
   const toneClass =
     d.tone === "primary"
-      ? "border-primary/40 bg-primary-soft/15"
+      ? "border-primary/35 bg-primary-soft/10"
       : d.tone === "success"
-        ? "border-success/40 bg-success-soft/15"
+        ? "border-success/35 bg-success-soft/10"
         : d.tone === "warning"
-          ? "border-warning/40 bg-warning-soft/15"
-          : "border-hairline-strong bg-muted/20";
+          ? "border-warning/35 bg-warning-soft/10"
+          : "border-hairline-strong bg-muted/15";
 
   return (
     <div
       className={cn(
-        "h-full w-full rounded-xl border",
+        "h-full w-full rounded-2xl border",
         toneClass,
-        selected && "ring-1 ring-ring"
+        selected && "ring-1 ring-primary-strong/40"
       )}
     >
       <NodeResizer
         minWidth={280}
         minHeight={180}
         isVisible={selected}
-        lineClassName="border-ring"
-        handleClassName="size-2.5 rounded-sm bg-ring border border-card"
+        lineClassName="border-primary-strong"
+        handleClassName="size-2.5 rounded-sm bg-primary-strong border border-card"
       />
-      <div className="flex items-center justify-between border-b border-hairline/60 px-3 py-1.5">
-        <span className="text-[11px] font-semibold tracking-tight text-foreground">
+      <div className="flex items-center justify-between border-b border-hairline/60 px-4 py-2">
+        <span className="font-heading text-[12px] font-semibold tracking-tight text-foreground">
           {d.label || "Frame"}
         </span>
         {d.note ? (
-          <span className="truncate text-[10px] text-muted-foreground">
+          <span className="truncate font-mono text-[11px] text-muted-foreground">
             {d.note}
           </span>
         ) : null}

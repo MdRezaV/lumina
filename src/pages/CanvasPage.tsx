@@ -41,6 +41,7 @@ import {
 } from "@/components/canvas/layout";
 import { NodeInspector } from "@/components/canvas/NodeInspector";
 import { CANVAS_NODE_TYPES } from "@/components/canvas/nodes";
+import { PageHeader } from "@/components/PageHeader";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -69,7 +70,11 @@ import type { GraphDiagnostic, GraphNodeData } from "@/types/lumina";
 
 type BlockKind = GraphNodeData["kind"];
 
-const FIT_VIEW_OPTIONS: FitViewOptions<CanvasFlowNode> = { padding: 0.2 };
+const FIT_VIEW_OPTIONS: FitViewOptions<CanvasFlowNode> = {
+  padding: 0.24,
+  maxZoom: 1,
+  minZoom: 0.5,
+};
 const SNAP_GRID: [number, number] = [16, 16];
 const DELETE_KEYS = ["Backspace", "Delete"];
 const PRO_OPTIONS = { hideAttribution: true };
@@ -541,125 +546,12 @@ function CanvasWorkspace() {
 
   return (
     <CanvasProvider value={canvasContextValue}>
-      <div
-        ref={paneRef}
-        className="relative flex h-full w-full overflow-hidden bg-canvas"
-      >
-        <div className="relative min-w-0 flex-1">
-          <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={CANVAS_NODE_TYPES}
-            defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onNodesDelete={() => setDirty(true)}
-            onEdgesDelete={() => setDirty(true)}
-            onConnect={onConnect}
-            isValidConnection={isValidConnection}
-            onNodeClick={(_, n) => {
-              setSelectedNodeId(n.id);
-              setContextMenu(null);
-            }}
-            onPaneClick={() => {
-              setSelectedNodeId(null);
-              setContextMenu(null);
-            }}
-            onPaneContextMenu={(e) => {
-              e.preventDefault();
-              setContextMenu({ screenX: e.clientX, screenY: e.clientY });
-            }}
-            onNodeDragStop={handleNodeDragStop}
-            onlyRenderVisibleElements
-            fitView
-            fitViewOptions={FIT_VIEW_OPTIONS}
-            snapToGrid
-            snapGrid={SNAP_GRID}
-            deleteKeyCode={DELETE_KEYS}
-            proOptions={PRO_OPTIONS}
-          >
-            <Controls />
-            {showMiniMap ? <MiniMap pannable zoomable /> : null}
-          </ReactFlow>
-
-          {/* Floating top toolbar */}
-          <div className="pointer-events-none absolute top-3 right-3 left-3 z-10 flex flex-wrap items-center justify-between gap-2">
-            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg border border-hairline bg-card p-1.5 shadow-sm">
-              <Button
-                size="sm"
-                variant="default"
-                onClick={() => void addBlock("setup")}
-              >
-                <Plus className="mr-1 size-3.5" />
-                Input
-              </Button>
-
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button size="sm" variant="outline">
-                    <Plus className="mr-1 size-3.5" />
-                    Exit
-                    <ChevronDown className="ml-1 size-3" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start">
-                  {EXIT_ITEMS.map((item) => (
-                    <DropdownMenuItem
-                      key={item.kind}
-                      onClick={() => void addBlock(item.kind)}
-                    >
-                      <item.icon className="mr-2 size-4 text-primary-strong" />
-                      {item.label}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void addBlock("router")}
-              >
-                <Route className="mr-1.5 size-3.5" />
-                Router
-              </Button>
-
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void addBlock("frame")}
-              >
-                <Frame className="mr-1.5 size-3.5" />
-                Frame
-              </Button>
-
-              <div className="mx-0.5 h-4 w-px bg-border" />
-
-              <Button size="sm" variant="ghost" onClick={handleAutoLayout}>
-                <LayoutGrid className="mr-1.5 size-3.5" />
-                Auto-layout
-              </Button>
-
-              <Button
-                size="sm"
-                variant={showMiniMap ? "secondary" : "ghost"}
-                onClick={() => setShowMiniMap((v) => !v)}
-                title="Toggle minimap"
-              >
-                <MapIcon className="size-3.5" />
-              </Button>
-
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setConfirmReset(true)}
-              >
-                <RotateCcw className="mr-1.5 size-3.5" />
-                Reset
-              </Button>
-            </div>
-
-            <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-hairline bg-card p-1.5 shadow-sm">
+      <div className="flex h-full flex-col">
+        <PageHeader
+          title="Setups"
+          description="Wire input endpoints to profiles, groups, routers, and multi-hop chains."
+          actions={
+            <>
               <Popover>
                 <PopoverTrigger asChild>
                   <Button
@@ -723,7 +615,45 @@ function CanvasWorkspace() {
 
               <Button
                 size="sm"
-                variant={dirty ? "default" : "outline"}
+                variant="outline"
+                onClick={() => void addBlock("setup")}
+              >
+                <Plus className="mr-1 size-3.5" />
+                Input
+              </Button>
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" variant="outline">
+                    <Plus className="mr-1 size-3.5" />
+                    Add node
+                    <ChevronDown className="ml-1 size-3" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {EXIT_ITEMS.map((item) => (
+                    <DropdownMenuItem
+                      key={item.kind}
+                      onClick={() => void addBlock(item.kind)}
+                    >
+                      <item.icon className="mr-2 size-4 text-primary-strong" />
+                      {item.label}
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuItem onClick={() => void addBlock("router")}>
+                    <Route className="mr-2 size-4 text-primary-strong" />
+                    Router (Split Rules)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void addBlock("frame")}>
+                    <Frame className="mr-2 size-4 text-primary-strong" />
+                    Frame
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              <Button
+                size="sm"
+                variant={dirty ? "default" : "secondary"}
                 disabled={saving}
                 onClick={() => void handleSave(true)}
               >
@@ -734,8 +664,76 @@ function CanvasWorkspace() {
                     ? "Save & Apply *"
                     : "Save & Apply"}
               </Button>
+            </>
+          }
+        />
+
+        <div
+          ref={paneRef}
+          className="relative flex min-h-0 flex-1 overflow-hidden bg-canvas"
+        >
+          <div className="relative min-w-0 flex-1">
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              nodeTypes={CANVAS_NODE_TYPES}
+              defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onNodesDelete={() => setDirty(true)}
+              onEdgesDelete={() => setDirty(true)}
+              onConnect={onConnect}
+              isValidConnection={isValidConnection}
+              onNodeClick={(_, n) => {
+                setSelectedNodeId(n.id);
+                setContextMenu(null);
+              }}
+              onPaneClick={() => {
+                setSelectedNodeId(null);
+                setContextMenu(null);
+              }}
+              onPaneContextMenu={(e) => {
+                e.preventDefault();
+                setContextMenu({ screenX: e.clientX, screenY: e.clientY });
+              }}
+              onNodeDragStop={handleNodeDragStop}
+              onlyRenderVisibleElements
+              fitView
+              fitViewOptions={FIT_VIEW_OPTIONS}
+              minZoom={0.4}
+              maxZoom={1.5}
+              snapToGrid
+              snapGrid={SNAP_GRID}
+              deleteKeyCode={DELETE_KEYS}
+              proOptions={PRO_OPTIONS}
+            >
+              <Controls />
+              {showMiniMap ? <MiniMap pannable zoomable /> : null}
+            </ReactFlow>
+
+            {/* Bottom-right compact utility pill */}
+            <div className="absolute right-3 bottom-3 z-10 flex items-center gap-1 rounded-lg border border-hairline bg-card p-1">
+              <Button size="sm" variant="ghost" onClick={handleAutoLayout}>
+                <LayoutGrid className="mr-1.5 size-3.5" />
+                Auto-layout
+              </Button>
+              <Button
+                size="sm"
+                variant={showMiniMap ? "secondary" : "ghost"}
+                onClick={() => setShowMiniMap((v) => !v)}
+                title="Toggle minimap"
+              >
+                <MapIcon className="size-3.5" />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setConfirmReset(true)}
+              >
+                <RotateCcw className="mr-1.5 size-3.5" />
+                Reset
+              </Button>
             </div>
-          </div>
 
           {/* Right-click / Shift+A Quick-Add palette */}
           {contextMenu ? (
@@ -854,6 +852,7 @@ function CanvasWorkspace() {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
+        </div>
       </div>
     </CanvasProvider>
   );

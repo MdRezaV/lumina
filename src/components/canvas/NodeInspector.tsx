@@ -65,15 +65,23 @@ export function NodeInspector({
   const d = node.data as GraphNodeData;
 
   return (
-    <aside className="flex h-full w-80 shrink-0 flex-col border-l border-hairline bg-card text-card-foreground">
+    <aside className="flex h-full w-[336px] shrink-0 flex-col border-l border-hairline bg-card text-card-foreground">
       <div className="flex items-center justify-between border-b border-hairline px-4 py-3">
         <div className="min-w-0">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-            {d.kind} block
+          <div className="text-[11px] font-medium text-muted-foreground">
+            {d.kind === "setup"
+              ? "Input endpoint"
+              : d.kind === "subscription"
+                ? "Profile"
+                : d.kind === "server"
+                  ? "Single config"
+                  : d.kind.charAt(0).toUpperCase() + d.kind.slice(1)}
           </div>
-          <div className="truncate text-sm font-semibold">{node.id}</div>
+          <div className="truncate font-heading text-[15px] font-semibold tracking-tight">
+            {node.id}
+          </div>
         </div>
-        <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close inspector">
+        <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close inspector">
           <X className="size-4" />
         </Button>
       </div>

@@ -441,20 +441,15 @@ html.black {
 
 .react-flow {
   background-color: var(--app-canvas);
-  background-image: radial-gradient(var(--app-hairline-strong) 1px, transparent 1px);
-  background-size: 16px 16px;
+  background-image: radial-gradient(var(--app-hairline) 1px, transparent 1px);
+  background-size: 20px 20px;
   color: var(--foreground);
-}
-
-.react-flow__viewport {
-  will-change: transform;
 }
 
 .react-flow__controls {
   background-color: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: 0 2px 8px var(--app-overlay);
   overflow: hidden;
 }
 
@@ -485,53 +480,41 @@ html.black {
 }
 
 .react-flow__handle.lumina-handle-traffic {
-  width: 11px;
-  height: 11px;
+  width: 10px;
+  height: 10px;
   background-color: var(--primary-strong);
   border: 2px solid var(--card);
 }
 
 .react-flow__handle.lumina-handle-member {
-  width: 11px;
-  height: 11px;
-  background-color: var(--chart-2);
+  width: 10px;
+  height: 10px;
+  background-color: var(--muted-foreground);
   border: 2px solid var(--card);
 }
 
 .react-flow__edge.lumina-edge-traffic path.react-flow__edge-path {
   stroke: var(--primary-strong);
-  stroke-width: 2;
+  stroke-width: 1.75;
 }
 
 .react-flow__edge.lumina-edge-traffic.selected path.react-flow__edge-path {
   stroke: var(--ring);
-  stroke-width: 3;
+  stroke-width: 2.5;
 }
 
 .react-flow__edge.lumina-edge-member path.react-flow__edge-path {
-  stroke: var(--chart-2);
-  stroke-width: 1.75;
-  stroke-dasharray: 5 4;
+  stroke: var(--muted-foreground);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
 }
 
 .react-flow__edge.lumina-edge-member.selected path.react-flow__edge-path {
-  stroke: var(--chart-2);
-  stroke-width: 2.75;
+  stroke: var(--foreground);
+  stroke-width: 2.25;
 }
 
 .react-flow__connection-path {
   stroke: var(--primary-strong);
-  stroke-width: 2;
-}
-
-.lumina-node-accent-input {
-  border-top: 3px solid var(--primary-strong);
-}
-
-.lumina-node-accent-exit {
-  border-top: 3px solid var(--chart-2);
-}
-
-.lumina-node-accent-router {
-  border-top: 3px solid var(--chart-3);
+  stroke-width: 1.75;
 }
