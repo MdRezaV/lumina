@@ -477,6 +477,7 @@ html.black {
   width: auto;
   height: auto;
   border-radius: var(--radius);
+  -webkit-font-smoothing: subpixel-antialiased;
 }
 
 .react-flow__handle.lumina-handle-traffic {

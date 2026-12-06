@@ -139,6 +139,43 @@ function CanvasWorkspace() {
     screenY: number;
   } | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
+  const snappingViewportRef = useRef(false);
+
+  const handleMoveEnd = useCallback(
+    (_: unknown, vp: { x: number; y: number; zoom: number }) => {
+      if (snappingViewportRef.current) {
+        snappingViewportRef.current = false;
+        return;
+      }
+      const nextX = Math.round(vp.x);
+      const nextY = Math.round(vp.y);
+      const nextZoom =
+        vp.zoom >= 0.96 ? 1 : Math.round(vp.zoom * 20) / 20;
+
+      if (nextX !== vp.x || nextY !== vp.y || nextZoom !== vp.zoom) {
+        snappingViewportRef.current = true;
+        void reactFlow.setViewport(
+          { x: nextX, y: nextY, zoom: nextZoom },
+          { duration: 0 }
+        );
+      }
+
+      // Force WebKitGTK TextureMapper to discard stale low-res tiles after wheel zoom
+      requestAnimationFrame(() => {
+        const nodesLayer = paneRef.current?.querySelector(
+          ".react-flow__nodes"
+        ) as HTMLElement | null;
+        if (nodesLayer) {
+          nodesLayer.style.willChange = "transform";
+          void nodesLayer.offsetHeight;
+          requestAnimationFrame(() => {
+            nodesLayer.style.willChange = "auto";
+          });
+        }
+      });
+    },
+    [reactFlow]
+  );
 
   // Sync from store when graph is reset or loaded initially
   const lastVersionRef = useRef<string>("");
@@ -697,11 +734,12 @@ function CanvasWorkspace() {
                 setContextMenu({ screenX: e.clientX, screenY: e.clientY });
               }}
               onNodeDragStop={handleNodeDragStop}
+              onMoveEnd={handleMoveEnd}
               onlyRenderVisibleElements
               fitView
               fitViewOptions={FIT_VIEW_OPTIONS}
-              minZoom={0.4}
-              maxZoom={1.5}
+              minZoom={0.5}
+              maxZoom={1}
               snapToGrid
               snapGrid={SNAP_GRID}
               deleteKeyCode={DELETE_KEYS}
@@ -713,6 +751,15 @@ function CanvasWorkspace() {
 
             {/* Bottom-right compact utility pill */}
             <div className="absolute right-3 bottom-3 z-10 flex items-center gap-1 rounded-lg border border-hairline bg-card p-1">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void reactFlow.zoomTo(1, { duration: 0 })}
+                title="Reset zoom to 100%"
+                className="font-mono text-[11px]"
+              >
+                100%
+              </Button>
               <Button size="sm" variant="ghost" onClick={handleAutoLayout}>
                 <LayoutGrid className="mr-1.5 size-3.5" />
                 Auto-layout
