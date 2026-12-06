@@ -279,7 +279,7 @@ export const GroupNode = memo(function GroupNode({
   data,
   selected,
 }: NodeProps) {
-  const { groupsById, speedTestProgress, onRunGroupPolicy } = useCanvasContext();
+  const { groupsById, onRunGroupPolicy } = useCanvasContext();
   const d = data as Extract<GraphNodeData, { kind: "group" }>;
   const gv = d.groupId ? groupsById.get(d.groupId) : undefined;
   const { hasError, hasWarning } = useNodeDiagFlags(id);
@@ -295,11 +295,6 @@ export const GroupNode = memo(function GroupNode({
         ? "Best ↑ speed"
         : "Lowest ping";
   const activeServer = gv?.servers.find((s) => s.active);
-  const groupSpeedRunning =
-    Boolean(speedTestProgress?.running) &&
-    Boolean(gv) &&
-    (speedTestProgress?.groupId === gv?.group.id ||
-      speedTestProgress?.profileId === gv?.group.id);
 
   return (
     <NodeShell
@@ -362,12 +357,6 @@ export const GroupNode = memo(function GroupNode({
               </button>
             ) : null}
           </div>
-          {groupSpeedRunning && speedTestProgress ? (
-            <div className="rounded-md border border-hairline bg-muted/40 px-2 py-1 font-mono text-[10px] tabular-nums text-primary-strong">
-              Speed test: {speedTestProgress.completed}/
-              {speedTestProgress.total || "?"}
-            </div>
-          ) : null}
         </>
       }
       sockets={

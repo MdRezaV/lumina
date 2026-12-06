@@ -97,6 +97,7 @@ pub fn group_kept_servers(
         })
         .cloned()
         .collect();
+    kept = rank_servers(group, &kept);
     if group.auto.max_members > 0 && kept.len() > group.auto.max_members as usize {
         kept.truncate(group.auto.max_members as usize);
     }
@@ -326,9 +327,9 @@ pub fn build_group_views(
         .map(|group| {
             let servers = group_servers(group, profiles);
             let kept: HashSet<&ServerRef> = servers.kept.iter().map(|(r, _)| r).collect();
+            let ranked_all = rank_servers(group, &servers.all);
 
-            let group_servers: Vec<GroupServerView> = servers
-                .all
+            let group_servers: Vec<GroupServerView> = ranked_all
                 .iter()
                 .map(|(server_ref, node)| GroupServerView {
                     profile_id: server_ref.profile_id.clone(),

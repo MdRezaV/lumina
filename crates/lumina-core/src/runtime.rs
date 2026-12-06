@@ -3212,6 +3212,7 @@ impl LuminaRuntime {
             group.enabled = enabled;
         }
         self.store_groups(groups).await?;
+        let _ = self.apply_group_choice(&group_id).await;
         self.group_view(&group_id)
             .await
             .ok_or_else(|| "Group not found.".to_string())
@@ -3263,6 +3264,7 @@ impl LuminaRuntime {
             }
         }
         self.store_groups(groups).await?;
+        let _ = self.apply_group_choice(&group_id).await;
         self.group_view(&group_id)
             .await
             .ok_or_else(|| "Group not found.".to_string())
@@ -3397,6 +3399,7 @@ impl LuminaRuntime {
             group.last_update_at = None;
         }
         self.store_groups(groups).await?;
+        let _ = self.apply_group_choice(&group_id).await;
         self.group_view(&group_id)
             .await
             .ok_or_else(|| "Group not found.".to_string())

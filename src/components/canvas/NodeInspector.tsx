@@ -326,7 +326,7 @@ export function NodeInspector({
   })();
 
   return (
-    <aside className="flex h-full w-[336px] shrink-0 flex-col border-l border-hairline bg-card text-card-foreground">
+    <aside className="flex h-full w-[336px] shrink-0 flex-col overflow-hidden border-l border-hairline bg-card text-card-foreground">
       <div className="flex items-center justify-between border-b border-hairline px-4 py-3">
         <div className="min-w-0">
           <div className="text-[11px] font-medium text-muted-foreground">
@@ -347,8 +347,8 @@ export function NodeInspector({
         </Button>
       </div>
 
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-5 p-4">
+      <ScrollArea className="min-h-0 flex-1 overflow-x-hidden [&_[data-radix-scroll-area-viewport]>div]:!block [&_[data-radix-scroll-area-viewport]>div]:!w-full">
+        <div className="min-w-0 w-full space-y-5 p-4">
           {d.kind === "setup" && (
             <SetupInspector
               data={d}
@@ -761,9 +761,9 @@ function SpeedProgressCard({
       ? Math.min(100, Math.round((progress.completed / progress.total) * 100))
       : 0;
   return (
-    <div className="space-y-2 rounded-lg border border-hairline bg-muted/40 p-2.5 text-[11px]">
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate font-medium text-foreground">
+    <div className="min-w-0 w-full space-y-2 overflow-hidden rounded-lg border border-hairline bg-muted/40 p-2.5 text-[11px]">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
           {currentName ? `Testing ${currentName}` : "Starting speed test..."}
         </span>
         <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
@@ -776,8 +776,8 @@ function SpeedProgressCard({
           style={{ width: `${pct}%` }}
         />
       </div>
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate font-mono text-[10px] tabular-nums text-muted-foreground">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <span className="min-w-0 flex-1 truncate font-mono text-[10px] tabular-nums text-muted-foreground">
           {progress.downloadMbps != null || progress.uploadMbps != null
             ? [
                 progress.downloadMbps != null
