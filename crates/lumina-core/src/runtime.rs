@@ -867,7 +867,9 @@ impl LuminaRuntime {
         }
 
         profile.nodes = nodes;
-        profile.auto_update_hours = update_interval;
+        if profile.auto_update_hours == 0 && update_interval > 0 {
+            profile.auto_update_hours = update_interval;
+        }
         profile.active_node_id = prev_active_id
             .filter(|id| profile.nodes.iter().any(|n| &n.id == id))
             .or_else(|| {
@@ -890,6 +892,7 @@ impl LuminaRuntime {
         profile_id: String,
         name: String,
         url: Option<String>,
+        auto_update_hours: Option<u32>,
     ) -> Result<Profile, String> {
         let mut profiles = self.profiles.lock().await;
         let profile = profiles
@@ -901,6 +904,9 @@ impl LuminaRuntime {
             profile.name = name.trim().to_string();
         }
         profile.url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        if let Some(hours) = auto_update_hours {
+            profile.auto_update_hours = hours.min(168);
+        }
         let updated = profile.clone();
         self.storage.save_profiles(&profiles)?;
         Ok(updated)
@@ -3958,6 +3964,22 @@ impl LuminaRuntime {
                     }
                 });
             }
+            for profile_id in self.due_profile_updates().await {
+                let runtime = Arc::clone(&self);
+                tokio::spawn(async move {
+                    if let Err(err) = runtime.update_profile_subscription(profile_id).await {
+                        let core = runtime.default_core().await;
+                        let mut guard = core.lock().await;
+                        push_log(
+                            &mut guard,
+                            Some(&runtime.events),
+                            LogLevel::Warn,
+                            "profile",
+                            format!("Automatic profile update failed: {err}"),
+                        );
+                    }
+                });
+            }
         }
     }
 
@@ -3993,6 +4015,30 @@ impl LuminaRuntime {
         let setups = self.setups.lock().await.clone();
         let groups = self.groups.lock().await.clone();
         active_group_ids_for_connected_setups(&graph, &connected, &setups, &groups)
+    }
+
+    /// Profiles whose scheduled subscription refresh is due.
+    async fn due_profile_updates(&self) -> Vec<String> {
+        let profiles = self.profiles.lock().await.clone();
+        let now = Utc::now();
+        let mut due = Vec::new();
+        for profile in profiles {
+            if profile.url.is_none() || profile.auto_update_hours == 0 {
+                continue;
+            }
+            let interval_mins = profile.auto_update_hours.min(168) as i64 * 60;
+            let last = DateTime::parse_from_rfc3339(&profile.last_updated)
+                .ok()
+                .map(|dt| dt.with_timezone(&Utc));
+            let is_due = match last {
+                None => true,
+                Some(dt) => (now - dt).num_minutes() >= interval_mins,
+            };
+            if is_due {
+                due.push(profile.id);
+            }
+        }
+        due
     }
 
     /// The groups whose speed test is due.

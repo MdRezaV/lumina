@@ -121,6 +121,7 @@ function CanvasWorkspace() {
     createGroup,
     runGroupPolicy,
     startGroupSpeedTest,
+    updateProfileSubscription,
     refreshSetups,
     deleteSetup,
     connectSetup,
@@ -145,6 +146,9 @@ function CanvasWorkspace() {
   const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [showMiniMap, setShowMiniMap] = useState(false);
+  const [updatingProfileIds, setUpdatingProfileIds] = useState<Set<string>>(
+    () => new Set()
+  );
   const [contextMenu, setContextMenu] = useState<{
     screenX: number;
     screenY: number;
@@ -229,6 +233,29 @@ function CanvasWorkspace() {
     [showToast]
   );
 
+  const onUpdateProfile = useCallback(
+    async (profileId: string) => {
+      setUpdatingProfileIds((prev) => {
+        if (prev.has(profileId)) return prev;
+        const next = new Set(prev);
+        next.add(profileId);
+        return next;
+      });
+      try {
+        await updateProfileSubscription(profileId);
+      } catch (err) {
+        showToast(String(err), "error");
+      } finally {
+        setUpdatingProfileIds((prev) => {
+          const next = new Set(prev);
+          next.delete(profileId);
+          return next;
+        });
+      }
+    },
+    [showToast, updateProfileSubscription]
+  );
+
   const canvasContextValue = useMemo<CanvasContextValue>(() => {
     const setupsById = new Map(setups.map((s) => [s.id, s]));
     const profilesById = new Map(profiles.map((p) => [p.id, p]));
@@ -249,6 +276,7 @@ function CanvasWorkspace() {
       defaultWarpHost: settings.warpConfig?.endpointHost ?? "162.159.192.1",
       defaultWarpPort: settings.warpConfig?.endpointPort ?? 2408,
       speedTestProgress,
+      updatingProfileIds,
       diagnosticsByNodeId,
       onPatchNodeData,
       onConnectSetup: (id) => void connectSetup(id),
@@ -275,6 +303,7 @@ function CanvasWorkspace() {
           void runGroupPolicy(id, false);
         }
       },
+      onUpdateProfile: (id) => void onUpdateProfile(id),
       onCopyEndpoint,
     };
   }, [
@@ -283,12 +312,14 @@ function CanvasWorkspace() {
     groups,
     settings.warpConfig,
     speedTestProgress,
+    updatingProfileIds,
     graphDiagnostics,
     onPatchNodeData,
     connectSetup,
     disconnectSetup,
     runGroupPolicy,
     startGroupSpeedTest,
+    onUpdateProfile,
     onCopyEndpoint,
   ]);
 

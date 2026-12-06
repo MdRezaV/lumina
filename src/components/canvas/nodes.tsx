@@ -384,10 +384,12 @@ export const SubscriptionNode = memo(function SubscriptionNode({
   data,
   selected,
 }: NodeProps) {
-  const { profilesById } = useCanvasContext();
+  const { profilesById, updatingProfileIds, onUpdateProfile } =
+    useCanvasContext();
   const d = data as Extract<GraphNodeData, { kind: "subscription" }>;
   const profile = profilesById.get(d.profileId);
   const { hasError, hasWarning } = useNodeDiagFlags(id);
+  const isUpdating = Boolean(profile && updatingProfileIds.has(profile.id));
 
   const resolvedNode = profile
     ? (d.activeNodeId
@@ -426,13 +428,33 @@ export const SubscriptionNode = memo(function SubscriptionNode({
               </span>
             ) : null}
           </div>
-          <div className="flex items-center justify-between text-[11px] tabular-nums text-muted-foreground">
-            <span>
-              {profile ? `${profile.nodes.length} configs` : "Missing"}
+          <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground">
+            <span className="truncate">
+              {profile ? `${profile.nodes.length} configs` : "Missing"} ·{" "}
+              {d.selectionMode === "active" ? "Pinned" : "Fastest"}
             </span>
-            <span>
-              {d.selectionMode === "active" ? "Pinned server" : "Fastest URL-test"}
-            </span>
+            {profile?.url ? (
+              <button
+                type="button"
+                disabled={isUpdating}
+                title="Update subscription now"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdateProfile(profile.id);
+                }}
+                className="nodrag inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-hairline bg-secondary px-1.5 text-[10px] font-medium text-secondary-foreground transition-colors hover:bg-accent disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={cn("size-3", isUpdating && "animate-spin")}
+                  strokeWidth={1.5}
+                />
+                {isUpdating
+                  ? "Updating"
+                  : profile.autoUpdateHours > 0
+                    ? `${profile.autoUpdateHours}h`
+                    : "Update"}
+              </button>
+            ) : null}
           </div>
         </div>
       }

@@ -1399,6 +1399,7 @@ function SubscriptionInspector({
     pingingAll,
     speedTestProgress,
     updateProfileSubscription,
+    updateProfileMeta,
     selectProxyNode,
     testAllLatencies,
     startSpeedTest,
@@ -1520,6 +1521,33 @@ function SubscriptionInspector({
           </SelectContent>
         </Select>
       </div>
+
+      {profile?.url ? (
+        <div className="space-y-1.5">
+          <Label className="text-[11px]">
+            Auto-update interval (h, 0 = off)
+          </Label>
+          <Input
+            type="number"
+            min={0}
+            max={168}
+            className="font-mono tabular-nums"
+            value={profile.autoUpdateHours}
+            onChange={(e) => {
+              const hours = Math.max(
+                0,
+                Math.min(168, Number(e.target.value) || 0)
+              );
+              void updateProfileMeta(
+                profile.id,
+                profile.name,
+                profile.url ?? null,
+                hours
+              );
+            }}
+          />
+        </div>
+      ) : null}
 
       {profile ? (
         <>

@@ -17,11 +17,13 @@ export interface CanvasContextValue {
   defaultWarpHost: string;
   defaultWarpPort: number;
   speedTestProgress: SpeedTestProgress | null;
+  updatingProfileIds: Set<string>;
   diagnosticsByNodeId: Map<string, GraphDiagnostic[]>;
   onPatchNodeData: (nodeId: string, data: GraphNodeData) => void;
   onConnectSetup: (setupId: string) => void;
   onDisconnectSetup: (setupId: string) => void;
   onRunGroupPolicy: (groupId: string) => void;
+  onUpdateProfile: (profileId: string) => void;
   onCopyEndpoint: (endpoint: string) => void;
 }
 

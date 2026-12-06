@@ -319,7 +319,11 @@ async fn handle_command(
                     .get("url")
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string);
-                rt.update_profile_meta(id, name, url)
+                let auto_update_hours = args
+                    .get("autoUpdateHours")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as u32);
+                rt.update_profile_meta(id, name, url, auto_update_hours)
                     .await
                     .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
             }

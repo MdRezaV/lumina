@@ -215,7 +215,8 @@ interface LuminaContextValue {
   updateProfileMeta: (
     profileId: string,
     name: string,
-    url: string | null
+    url: string | null,
+    autoUpdateHours?: number
   ) => Promise<void>;
   deleteProfile: (profileId: string) => Promise<void>;
   setActiveProfile: (profileId: string) => Promise<void>;
@@ -909,8 +910,18 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateProfileMeta = useCallback(
-    async (profileId: string, name: string, url: string | null) => {
-      const updated = await api.updateProfileMeta(profileId, name, url);
+    async (
+      profileId: string,
+      name: string,
+      url: string | null,
+      autoUpdateHours?: number
+    ) => {
+      const updated = await api.updateProfileMeta(
+        profileId,
+        name,
+        url,
+        autoUpdateHours
+      );
       setProfiles((prev) =>
         prev.map((p) => (p.id === profileId ? updated : p))
       );

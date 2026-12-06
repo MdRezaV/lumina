@@ -304,8 +304,18 @@ export const api = {
     callCommand<Profile>("add_profile_from_url", { name, url }),
   updateProfileSubscription: (profileId: string) =>
     callCommand<Profile>("update_profile_subscription", { profileId }),
-  updateProfileMeta: (profileId: string, name: string, url: string | null) =>
-    callCommand<Profile>("update_profile_meta", { profileId, name, url }),
+  updateProfileMeta: (
+    profileId: string,
+    name: string,
+    url: string | null,
+    autoUpdateHours?: number
+  ) =>
+    callCommand<Profile>("update_profile_meta", {
+      profileId,
+      name,
+      url,
+      autoUpdateHours,
+    }),
   deleteProfile: (profileId: string) =>
     callCommand<void>("delete_profile", { profileId }),
   setActiveProfile: (profileId: string) =>
