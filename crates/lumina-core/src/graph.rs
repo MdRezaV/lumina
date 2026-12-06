@@ -97,6 +97,12 @@ pub enum GraphNodeData {
         setup_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
+        #[serde(rename = "listenHost", default, skip_serializing_if = "Option::is_none")]
+        listen_host: Option<String>,
+        #[serde(rename = "mixedPort", default, skip_serializing_if = "Option::is_none")]
+        mixed_port: Option<u16>,
+        #[serde(rename = "httpPort", default, skip_serializing_if = "Option::is_none")]
+        http_port: Option<u16>,
     },
     Group {
         #[serde(rename = "groupId", default, skip_serializing_if = "Option::is_none")]
@@ -258,22 +264,66 @@ pub fn validate_graph(
     let node_map: HashMap<&str, &GraphNode> =
         graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
 
-    // Check duplicate Setup nodes
+    // Check duplicate Setup nodes, invalid listenHost, and port collisions
     let mut setup_counts: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut port_owners: HashMap<u16, Vec<String>> = HashMap::new();
     for node in &graph.nodes {
         match &node.data {
-            GraphNodeData::Setup { setup_id, .. } => {
+            GraphNodeData::Setup {
+                setup_id,
+                listen_host,
+                mixed_port,
+                http_port,
+                ..
+            } => {
                 setup_counts
                     .entry(setup_id.as_str())
                     .or_default()
                     .push(node.id.as_str());
-                if !setups.iter().any(|s| &s.id == setup_id) {
+                let matched_setup = setups.iter().find(|s| &s.id == setup_id);
+                if matched_setup.is_none() {
                     diagnostics.push(GraphDiagnostic {
                         severity: "error".into(),
                         node_id: Some(node.id.clone()),
                         edge_id: None,
                         message: format!("Setup '{setup_id}' does not exist."),
                     });
+                }
+                if let Some(host) = listen_host {
+                    let trimmed = host.trim();
+                    if !trimmed.is_empty() && trimmed.parse::<std::net::IpAddr>().is_err() {
+                        diagnostics.push(GraphDiagnostic {
+                            severity: "error".into(),
+                            node_id: Some(node.id.clone()),
+                            edge_id: None,
+                            message: format!("Invalid listen IP address '{trimmed}'."),
+                        });
+                    }
+                }
+                let eff_mixed = mixed_port.or_else(|| matched_setup.map(|s| s.mixed_port));
+                let eff_http = http_port.or_else(|| matched_setup.map(|s| s.http_port));
+                if let (Some(m), Some(h)) = (eff_mixed, eff_http) {
+                    if m == 0 || h == 0 {
+                        diagnostics.push(GraphDiagnostic {
+                            severity: "error".into(),
+                            node_id: Some(node.id.clone()),
+                            edge_id: None,
+                            message: "Input node ports must be between 1 and 65535.".into(),
+                        });
+                    } else if m == h {
+                        diagnostics.push(GraphDiagnostic {
+                            severity: "error".into(),
+                            node_id: Some(node.id.clone()),
+                            edge_id: None,
+                            message: format!("SOCKS5 and HTTP ports cannot both be {m}."),
+                        });
+                    }
+                    if m > 0 {
+                        port_owners.entry(m).or_default().push(node.id.clone());
+                    }
+                    if h > 0 {
+                        port_owners.entry(h).or_default().push(node.id.clone());
+                    }
                 }
             }
             GraphNodeData::Subscription { profile_id, .. } => {
@@ -356,6 +406,19 @@ pub fn validate_graph(
                     node_id: Some(nid.to_string()),
                     edge_id: None,
                     message: format!("Multiple blocks reference setup '{setup_id}'."),
+                });
+            }
+        }
+    }
+
+    for (port, owners) in port_owners {
+        if owners.len() > 1 {
+            for nid in owners {
+                diagnostics.push(GraphDiagnostic {
+                    severity: "error".into(),
+                    node_id: Some(nid),
+                    edge_id: None,
+                    message: format!("Port {port} is used by multiple Input nodes."),
                 });
             }
         }
@@ -534,7 +597,10 @@ pub fn seed_graph_from_legacy(
             parent_id: frame_id.clone(),
             data: GraphNodeData::Setup {
                 setup_id: setup.id.clone(),
-                label: None,
+                label: Some(setup.name.clone()),
+                listen_host: Some(setup.listen_host.clone()),
+                mixed_port: Some(setup.mixed_port),
+                http_port: Some(setup.http_port),
             },
         });
 
@@ -1438,11 +1504,30 @@ pub fn compile_graph_to_singbox(
         .outbounds
         .push(json!({ "type": "direct", "tag": "direct" }));
 
-    let listen_addr = if settings.allow_lan {
-        let host = settings.proxy_listen_host.trim();
-        if host.is_empty() { "0.0.0.0" } else { host }
-    } else {
-        "127.0.0.1"
+    let (listen_addr, mixed_port, http_port) = match &setup_node.data {
+        GraphNodeData::Setup {
+            listen_host,
+            mixed_port,
+            http_port,
+            ..
+        } => {
+            let host = listen_host
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    let s = setup.listen_host.trim();
+                    if s.is_empty() { None } else { Some(s) }
+                })
+                .unwrap_or("127.0.0.1")
+                .to_string();
+            (
+                host,
+                mixed_port.unwrap_or(settings.mixed_port),
+                http_port.unwrap_or(settings.http_port),
+            )
+        }
+        _ => ("127.0.0.1".to_string(), settings.mixed_port, settings.http_port),
     };
 
     let mut inbounds = vec![
@@ -1450,13 +1535,13 @@ pub fn compile_graph_to_singbox(
             "type": "mixed",
             "tag": "mixed-in",
             "listen": listen_addr,
-            "listen_port": settings.mixed_port
+            "listen_port": mixed_port
         }),
         json!({
             "type": "http",
             "tag": "http-in",
             "listen": listen_addr,
-            "listen_port": settings.http_port
+            "listen_port": http_port
         }),
     ];
 
@@ -1881,11 +1966,30 @@ pub fn compile_graph_to_xray(
         .outbounds
         .push(json!({ "tag": "api", "protocol": "freedom", "settings": {} }));
 
-    let listen_addr = if settings.allow_lan {
-        let host = settings.proxy_listen_host.trim();
-        if host.is_empty() { "0.0.0.0" } else { host }
-    } else {
-        "127.0.0.1"
+    let (listen_addr, mixed_port, http_port) = match &setup_node.data {
+        GraphNodeData::Setup {
+            listen_host,
+            mixed_port,
+            http_port,
+            ..
+        } => {
+            let host = listen_host
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    let s = setup.listen_host.trim();
+                    if s.is_empty() { None } else { Some(s) }
+                })
+                .unwrap_or("127.0.0.1")
+                .to_string();
+            (
+                host,
+                mixed_port.unwrap_or(settings.mixed_port),
+                http_port.unwrap_or(settings.http_port),
+            )
+        }
+        _ => ("127.0.0.1".to_string(), settings.mixed_port, settings.http_port),
     };
 
     let mut inbounds = vec![
@@ -1899,7 +2003,7 @@ pub fn compile_graph_to_xray(
         json!({
             "tag": "socks-in",
             "listen": listen_addr,
-            "port": settings.mixed_port,
+            "port": mixed_port,
             "protocol": "socks",
             "settings": { "auth": "noauth", "udp": true },
             "sniffing": { "enabled": true, "destOverride": ["http", "tls", "quic"] }
@@ -1907,7 +2011,7 @@ pub fn compile_graph_to_xray(
         json!({
             "tag": "http-in",
             "listen": listen_addr,
-            "port": settings.http_port,
+            "port": http_port,
             "protocol": "http",
             "sniffing": { "enabled": true, "destOverride": ["http", "tls", "quic"] }
         }),
@@ -2081,6 +2185,9 @@ mod tests {
                     data: GraphNodeData::Setup {
                         setup_id: "s1".into(),
                         label: None,
+                        listen_host: None,
+                        mixed_port: None,
+                        http_port: None,
                     },
                 },
                 GraphNode {
@@ -2187,6 +2294,9 @@ mod tests {
                     data: GraphNodeData::Setup {
                         setup_id: "s1".into(),
                         label: None,
+                        listen_host: None,
+                        mixed_port: None,
+                        http_port: None,
                     },
                 },
                 GraphNode {
@@ -2334,6 +2444,9 @@ mod tests {
                     data: GraphNodeData::Setup {
                         setup_id: "s1".into(),
                         label: None,
+                        listen_host: None,
+                        mixed_port: None,
+                        http_port: None,
                     },
                 },
                 GraphNode {
@@ -2480,6 +2593,9 @@ mod tests {
                     data: GraphNodeData::Setup {
                         setup_id: "s1".into(),
                         label: None,
+                        listen_host: None,
+                        mixed_port: None,
+                        http_port: None,
                     },
                 },
                 GraphNode {
@@ -2784,6 +2900,9 @@ mod tests {
                     data: GraphNodeData::Setup {
                         setup_id: "s1".into(),
                         label: None,
+                        listen_host: None,
+                        mixed_port: None,
+                        http_port: None,
                     },
                 },
                 GraphNode {
@@ -2839,5 +2958,94 @@ mod tests {
         let obs = cfg["outbounds"].as_array().unwrap();
         assert_eq!(obs[0]["tag"], "x-srv2");
         assert_eq!(obs[0]["streamSettings"]["sockopt"]["dialerProxy"], "x-srv1");
+    }
+
+    #[test]
+    fn compiles_input_node_ip_and_ports_and_validates_conflicts() {
+        let n1 = make_node("n1", "Hop1", "h1.example.com", 443);
+        let fp1 = node_fingerprint(&n1);
+        let profiles = vec![make_profile("p1", vec![n1])];
+        let setup1 = make_setup("s1");
+        let mut setup2 = make_setup("s2");
+        setup2.mixed_port = 10810;
+        setup2.http_port = 10811;
+        let settings = AppSettings::default();
+
+        let graph = RoutingGraph {
+            version: 1,
+            nodes: vec![
+                GraphNode {
+                    id: "setup1".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Setup {
+                        setup_id: "s1".into(),
+                        label: Some("LAN Proxy".into()),
+                        listen_host: Some("0.0.0.0".into()),
+                        mixed_port: Some(20808),
+                        http_port: Some(20809),
+                    },
+                },
+                GraphNode {
+                    id: "srv1".into(),
+                    x: 200.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Server {
+                        profile_id: "p1".into(),
+                        fingerprint: fp1,
+                        label: None,
+                    },
+                },
+            ],
+            edges: vec![GraphEdge {
+                id: "e1".into(),
+                source: "setup1".into(),
+                source_handle: "out".into(),
+                target: "srv1".into(),
+                target_handle: "in".into(),
+                kind: GraphEdgeKind::Traffic,
+            }],
+        };
+
+        let (cfg, _) = compile_graph_to_singbox(&graph, &setup1, &profiles, &[], &settings)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cfg["inbounds"][0]["listen"], "0.0.0.0");
+        assert_eq!(cfg["inbounds"][0]["listen_port"], 20808);
+        assert_eq!(cfg["inbounds"][1]["listen"], "0.0.0.0");
+        assert_eq!(cfg["inbounds"][1]["listen_port"], 20809);
+
+        // Port collision & invalid IP check
+        let bad_graph = RoutingGraph {
+            version: 1,
+            nodes: vec![
+                graph.nodes[0].clone(),
+                GraphNode {
+                    id: "setup2".into(),
+                    x: 0.0,
+                    y: 200.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Setup {
+                        setup_id: "s2".into(),
+                        label: None,
+                        listen_host: Some("not-an-ip".into()),
+                        mixed_port: Some(20808),
+                        http_port: Some(20810),
+                    },
+                },
+            ],
+            edges: vec![],
+        };
+        let diags = validate_graph(&bad_graph, &[setup1, setup2], &profiles, &[], &settings);
+        assert!(diags.iter().any(|d| d.message.contains("Invalid listen IP")));
+        assert!(diags.iter().any(|d| d.message.contains("Port 20808 is used")));
     }
 }

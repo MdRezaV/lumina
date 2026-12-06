@@ -129,7 +129,6 @@ const DEFAULT_SETTINGS: AppSettings = {
 const VALID_TABS: NavTab[] = [
   "home",
   "proxies",
-  "canvas",
   "setups",
   "profiles",
   "routing",
@@ -322,7 +321,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const [activeTab, setActiveTabState] = useState<NavTab>(() => {
     if (typeof window === "undefined") return "home";
     const raw = window.localStorage.getItem("lumina.activeTab");
-    if (raw === "groups" || raw === "chain") return "canvas";
+    if (raw === "groups" || raw === "chain" || raw === "canvas") return "setups";
     const saved = raw as NavTab | null;
     return saved && VALID_TABS.includes(saved) ? saved : "home";
   });
@@ -1451,9 +1450,15 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       const res = await api.saveGraph(nextGraph, apply);
       setGraph(res.graph);
       setGraphDiagnostics(res.diagnostics);
-      const updatedGroups = await api.getGroups().catch(() => null);
+      const [updatedGroups, updatedSetups] = await Promise.all([
+        api.getGroups().catch(() => null),
+        api.getSetups().catch(() => null),
+      ]);
       if (updatedGroups) {
         setGroups(updatedGroups);
+      }
+      if (updatedSetups) {
+        setSetups(updatedSetups);
       }
       return res;
     },

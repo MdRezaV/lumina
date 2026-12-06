@@ -2200,6 +2200,59 @@ impl LuminaRuntime {
             self.store_groups(groups.clone()).await?;
         }
 
+        // Sync Input (Setup) node IP, ports, and name back to setups.json when valid
+        let has_errors = diagnostics.iter().any(|d| d.severity == "error");
+        let mut setups = setups;
+        if !has_errors {
+            let mut setup_changed = false;
+            for node in &graph.nodes {
+                if let GraphNodeData::Setup {
+                    setup_id,
+                    label,
+                    listen_host,
+                    mixed_port,
+                    http_port,
+                } = &node.data
+                {
+                    if let Some(s) = setups.iter_mut().find(|s| &s.id == setup_id) {
+                        if let Some(lbl) = label {
+                            let trimmed = lbl.trim();
+                            if !trimmed.is_empty() && s.name != trimmed {
+                                s.name = trimmed.to_string();
+                                setup_changed = true;
+                            }
+                        }
+                        if let Some(host) = listen_host {
+                            let trimmed = host.trim();
+                            if !trimmed.is_empty() && s.listen_host != trimmed {
+                                s.listen_host = trimmed.to_string();
+                                setup_changed = true;
+                            }
+                        }
+                        if let Some(mp) = mixed_port {
+                            if *mp > 0 && s.mixed_port != *mp {
+                                s.mixed_port = *mp;
+                                setup_changed = true;
+                            }
+                        }
+                        if let Some(hp) = http_port {
+                            if *hp > 0 && s.http_port != *hp {
+                                s.http_port = *hp;
+                                setup_changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if setup_changed {
+                let mut guard = self.setups.lock().await;
+                *guard = setups.clone();
+                drop(guard);
+                self.storage.save_setups(&setups)?;
+                let _ = self.persist_state().await;
+            }
+        }
+
         self.storage.save_graph(&graph)?;
         {
             let mut guard = self.graph.lock().await;

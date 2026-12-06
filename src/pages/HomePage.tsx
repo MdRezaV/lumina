@@ -199,8 +199,8 @@ export function HomePage() {
         ...activeGroup.group.chain,
         status: next,
       });
-      setActiveTab("canvas");
-      showToast("Register a free WARP account in Canvas to activate this hop", "info");
+      setActiveTab("setups");
+      showToast("Register a free WARP account in Setups to activate this hop", "info");
       return;
     }
 

@@ -11,15 +11,19 @@ import {
   useNodesState,
   useReactFlow,
   type Connection,
+  type DefaultEdgeOptions,
+  type FitViewOptions,
   type IsValidConnection,
 } from "@xyflow/react";
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
   FolderSync,
   Frame,
   Layers,
   LayoutGrid,
+  Map as MapIcon,
   Network,
   Plus,
   RotateCcw,
@@ -28,6 +32,7 @@ import {
   Server,
   Shield,
 } from "lucide-react";
+import { CanvasProvider, type CanvasContextValue } from "@/components/canvas/CanvasContext";
 import {
   autoLayoutNodes,
   fromFlowState,
@@ -60,22 +65,40 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { api } from "@/lib/tauri";
 import { useLumina } from "@/store/useLuminaStore";
-import type { GraphNodeData } from "@/types/lumina";
+import type { GraphDiagnostic, GraphNodeData } from "@/types/lumina";
 
 type BlockKind = GraphNodeData["kind"];
 
-const BLOCK_ITEMS: {
+const FIT_VIEW_OPTIONS: FitViewOptions<CanvasFlowNode> = { padding: 0.2 };
+const SNAP_GRID: [number, number] = [16, 16];
+const DELETE_KEYS = ["Backspace", "Delete"];
+const PRO_OPTIONS = { hideAttribution: true };
+const DEFAULT_EDGE_OPTIONS: DefaultEdgeOptions = {
+  type: "default",
+  animated: false,
+};
+
+const EXIT_ITEMS: {
   kind: BlockKind;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
-  { kind: "setup", label: "Setup (Ports)", icon: Network },
   { kind: "group", label: "Group", icon: Layers },
-  { kind: "subscription", label: "Subscription", icon: FolderSync },
-  { kind: "server", label: "Single Server", icon: Server },
+  { kind: "subscription", label: "Profile / Subscription", icon: FolderSync },
+  { kind: "server", label: "Single Config / Server", icon: Server },
   { kind: "warp", label: "Cloudflare WARP", icon: Shield },
-  { kind: "router", label: "Routing Rules", icon: Route },
+];
+
+const ALL_BLOCK_ITEMS: {
+  kind: BlockKind;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { kind: "setup", label: "Input (IP & Ports)", icon: Network },
+  ...EXIT_ITEMS,
+  { kind: "router", label: "Router (Split Rules)", icon: Route },
   { kind: "frame", label: "Frame", icon: Frame },
 ];
 
@@ -88,6 +111,11 @@ function CanvasWorkspace() {
     setups,
     profiles,
     groups,
+    settings,
+    refreshSetups,
+    connectSetup,
+    disconnectSetup,
+    setDefaultSetup,
     showToast,
   } = useLumina();
 
@@ -102,8 +130,12 @@ function CanvasWorkspace() {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [quickAddOpen, setQuickAddOpen] = useState(false);
-  const lastMousePos = useRef<{ x: number; y: number }>({ x: 320, y: 200 });
+  const [showMiniMap, setShowMiniMap] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    screenX: number;
+    screenY: number;
+  } | null>(null);
+  const paneRef = useRef<HTMLDivElement | null>(null);
 
   // Sync from store when graph is reset or loaded initially
   const lastVersionRef = useRef<string>("");
@@ -121,15 +153,86 @@ function CanvasWorkspace() {
     [nodes, selectedNodeId]
   );
 
+  const onPatchNodeData = useCallback(
+    (nodeId: string, nextData: GraphNodeData) => {
+      setNodes((nds) =>
+        nds.map((n) =>
+          n.id === nodeId
+            ? {
+                ...n,
+                data: nextData as GraphNodeData & Record<string, unknown>,
+              }
+            : n
+        )
+      );
+      setDirty(true);
+    },
+    [setNodes]
+  );
+
+  const onCopyEndpoint = useCallback(
+    (endpoint: string) => {
+      void navigator.clipboard.writeText(endpoint);
+      showToast(`Copied ${endpoint}`, "info");
+    },
+    [showToast]
+  );
+
+  const canvasContextValue = useMemo<CanvasContextValue>(() => {
+    const setupsById = new Map(setups.map((s) => [s.id, s]));
+    const profilesById = new Map(profiles.map((p) => [p.id, p]));
+    const groupsById = new Map(groups.map((g) => [g.group.id, g]));
+    const diagnosticsByNodeId = new Map<string, GraphDiagnostic[]>();
+    for (const d of graphDiagnostics) {
+      if (!d.nodeId) continue;
+      const list = diagnosticsByNodeId.get(d.nodeId);
+      if (list) list.push(d);
+      else diagnosticsByNodeId.set(d.nodeId, [d]);
+    }
+    return {
+      setupsById,
+      profilesById,
+      groupsById,
+      profilesList: profiles,
+      warpReady: Boolean(settings.warpConfig),
+      defaultWarpHost: settings.warpConfig?.endpointHost ?? "162.159.192.1",
+      defaultWarpPort: settings.warpConfig?.endpointPort ?? 2408,
+      diagnosticsByNodeId,
+      onPatchNodeData,
+      onConnectSetup: (id) => void connectSetup(id),
+      onDisconnectSetup: (id) => void disconnectSetup(id),
+      onSetDefaultSetup: (id) => void setDefaultSetup(id),
+      onCopyEndpoint,
+    };
+  }, [
+    setups,
+    profiles,
+    groups,
+    settings.warpConfig,
+    graphDiagnostics,
+    onPatchNodeData,
+    connectSetup,
+    disconnectSetup,
+    setDefaultSetup,
+    onCopyEndpoint,
+  ]);
+
   const createBlockData = useCallback(
-    (kind: BlockKind): GraphNodeData => {
+    async (kind: BlockKind): Promise<GraphNodeData> => {
       switch (kind) {
-        case "setup":
+        case "setup": {
+          const idx = setups.length + 1;
+          const created = await api.createSetup(`Input ${idx}`);
+          await refreshSetups();
           return {
             kind: "setup",
-            setupId: setups[0]?.id ?? "",
-            label: null,
+            setupId: created.id,
+            label: created.name,
+            listenHost: created.listenHost,
+            mixedPort: created.mixedPort,
+            httpPort: created.httpPort,
           };
+        }
         case "group":
           return {
             kind: "group",
@@ -180,39 +283,43 @@ function CanvasWorkspace() {
           };
       }
     },
-    [setups, profiles, groups.length]
+    [setups.length, refreshSetups, profiles, groups.length]
   );
 
   const addBlock = useCallback(
-    (kind: BlockKind, position?: { x: number; y: number }) => {
-      const id = `${kind}-${Date.now().toString(36)}`;
-      const pos =
-        position ??
-        reactFlow.screenToFlowPosition({
-          x: window.innerWidth / 2 - 100,
-          y: window.innerHeight / 2 - 40,
-        });
-      const data = createBlockData(kind);
-      const newNode: CanvasFlowNode = {
-        id,
-        type: kind,
-        position: {
-          x: Math.round(pos.x / 16) * 16,
-          y: Math.round(pos.y / 16) * 16,
-        },
-        data: data as GraphNodeData & Record<string, unknown>,
-        ...(kind === "frame"
-          ? { style: { width: 520, height: 280 }, zIndex: -1 }
-          : {}),
-      };
-      setNodes((nds) =>
-        kind === "frame" ? [newNode, ...nds] : [...nds, newNode]
-      );
-      setSelectedNodeId(id);
-      setDirty(true);
-      setQuickAddOpen(false);
+    async (kind: BlockKind, screenPos?: { x: number; y: number }) => {
+      try {
+        const id = `${kind}-${Date.now().toString(36)}`;
+        const flowPos = reactFlow.screenToFlowPosition(
+          screenPos ?? {
+            x: window.innerWidth / 2 - 120,
+            y: window.innerHeight / 2 - 40,
+          }
+        );
+        const data = await createBlockData(kind);
+        const newNode: CanvasFlowNode = {
+          id,
+          type: kind,
+          position: {
+            x: Math.round(flowPos.x / 16) * 16,
+            y: Math.round(flowPos.y / 16) * 16,
+          },
+          data: data as GraphNodeData & Record<string, unknown>,
+          ...(kind === "frame"
+            ? { style: { width: 520, height: 280 }, zIndex: -1 }
+            : {}),
+        };
+        setNodes((nds) =>
+          kind === "frame" ? [newNode, ...nds] : [...nds, newNode]
+        );
+        setSelectedNodeId(id);
+        setDirty(true);
+        setContextMenu(null);
+      } catch (err) {
+        showToast(String(err), "error");
+      }
     },
-    [createBlockData, reactFlow, setNodes]
+    [createBlockData, reactFlow, setNodes, showToast]
   );
 
   const isValidConnection: IsValidConnection<CanvasFlowEdge> = useCallback(
@@ -237,7 +344,6 @@ function CanvasWorkspace() {
         );
       }
 
-      // Traffic edge
       return conn.targetHandle === "in" && dst.type !== "setup";
     },
     [nodes]
@@ -254,8 +360,8 @@ function CanvasWorkspace() {
         sourceHandle: params.sourceHandle,
         target: params.target,
         targetHandle: params.targetHandle,
-        type: "smoothstep",
-        animated: kind === "traffic",
+        type: "default",
+        animated: false,
         className:
           kind === "member" ? "lumina-edge-member" : "lumina-edge-traffic",
         data: { kind },
@@ -283,7 +389,7 @@ function CanvasWorkspace() {
           );
         } else {
           showToast(
-            apply ? "Canvas saved & applied to active setups" : "Canvas saved",
+            apply ? "Setups saved & applied" : "Setups saved",
             "success"
           );
         }
@@ -305,7 +411,7 @@ function CanvasWorkspace() {
       setEdges(toFlowEdges(res.graph.edges));
       setSelectedNodeId(null);
       setDirty(false);
-      showToast("Canvas reset from Setups & Groups", "info");
+      showToast("Setups canvas reset", "info");
     } catch (err) {
       showToast(String(err), "error");
     } finally {
@@ -316,10 +422,9 @@ function CanvasWorkspace() {
   const handleAutoLayout = useCallback(() => {
     setNodes((nds) => autoLayoutNodes(nds, edges));
     setDirty(true);
-    setTimeout(() => void reactFlow.fitView({ padding: 0.16 }), 30);
+    setTimeout(() => void reactFlow.fitView(FIT_VIEW_OPTIONS), 30);
   }, [edges, reactFlow, setNodes]);
 
-  // Keyboard shortcuts: Ctrl/Cmd+S to save, Shift+A to open quick-add
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -327,6 +432,7 @@ function CanvasWorkspace() {
         target &&
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
           target.isContentEditable);
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
@@ -336,7 +442,17 @@ function CanvasWorkspace() {
       }
       if (!inInput && e.shiftKey && e.key.toUpperCase() === "A") {
         e.preventDefault();
-        setQuickAddOpen((v) => !v);
+        setContextMenu((prev) =>
+          prev
+            ? null
+            : {
+                screenX: window.innerWidth / 2,
+                screenY: window.innerHeight / 2,
+              }
+        );
+      }
+      if (e.key === "Escape") {
+        setContextMenu(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -348,7 +464,6 @@ function CanvasWorkspace() {
       setDirty(true);
       if (dragged.type === "frame") return;
 
-      // Compute absolute position of dragged node
       const parent = dragged.parentId
         ? nodes.find((n) => n.id === dragged.parentId)
         : undefined;
@@ -416,266 +531,325 @@ function CanvasWorkspace() {
     (d) => d.severity === "warning"
   ).length;
 
+  const paneBounds = paneRef.current?.getBoundingClientRect();
+
   return (
-    <div
-      className="relative flex h-full w-full overflow-hidden bg-canvas"
-      onMouseMove={(e) => {
-        lastMousePos.current = { x: e.clientX, y: e.clientY };
-      }}
-    >
-      <div className="relative min-w-0 flex-1">
-        <ReactFlow
-          nodes={nodes}
-          edges={edges}
-          nodeTypes={CANVAS_NODE_TYPES}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          onNodesDelete={() => setDirty(true)}
-          onEdgesDelete={() => setDirty(true)}
-          onConnect={onConnect}
-          isValidConnection={isValidConnection}
-          onNodeClick={(_, n) => setSelectedNodeId(n.id)}
-          onPaneClick={() => setSelectedNodeId(null)}
-          onNodeDragStop={handleNodeDragStop}
-          fitView
-          fitViewOptions={{ padding: 0.2 }}
-          snapToGrid
-          snapGrid={[16, 16]}
-          deleteKeyCode={["Backspace", "Delete"]}
-          proOptions={{ hideAttribution: true }}
-        >
-          <Background variant={BackgroundVariant.Dots} gap={16} size={1.2} />
-          <Controls />
-          <MiniMap pannable zoomable />
-        </ReactFlow>
+    <CanvasProvider value={canvasContextValue}>
+      <div
+        ref={paneRef}
+        className="relative flex h-full w-full overflow-hidden bg-canvas"
+      >
+        <div className="relative min-w-0 flex-1">
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={CANVAS_NODE_TYPES}
+            defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onNodesDelete={() => setDirty(true)}
+            onEdgesDelete={() => setDirty(true)}
+            onConnect={onConnect}
+            isValidConnection={isValidConnection}
+            onNodeClick={(_, n) => {
+              setSelectedNodeId(n.id);
+              setContextMenu(null);
+            }}
+            onPaneClick={() => {
+              setSelectedNodeId(null);
+              setContextMenu(null);
+            }}
+            onPaneContextMenu={(e) => {
+              e.preventDefault();
+              setContextMenu({ screenX: e.clientX, screenY: e.clientY });
+            }}
+            onNodeDragStop={handleNodeDragStop}
+            fitView
+            fitViewOptions={FIT_VIEW_OPTIONS}
+            snapToGrid
+            snapGrid={SNAP_GRID}
+            deleteKeyCode={DELETE_KEYS}
+            proOptions={PRO_OPTIONS}
+          >
+            <Background variant={BackgroundVariant.Dots} gap={16} size={1.2} />
+            <Controls />
+            {showMiniMap ? <MiniMap pannable zoomable /> : null}
+          </ReactFlow>
 
-        {/* Floating top toolbar */}
-        <div className="pointer-events-none absolute top-3 right-3 left-3 z-10 flex flex-wrap items-center justify-between gap-2">
-          <div className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-hairline bg-card/95 p-1.5 shadow-sm backdrop-blur">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button size="sm" variant="default">
-                  <Plus className="mr-1.5 size-3.5" />
-                  Add block
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                {BLOCK_ITEMS.map((item) => (
-                  <DropdownMenuItem
-                    key={item.kind}
-                    onClick={() => addBlock(item.kind)}
+          {/* Floating top toolbar */}
+          <div className="pointer-events-none absolute top-3 right-3 left-3 z-10 flex flex-wrap items-center justify-between gap-2">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg border border-hairline bg-card p-1.5 shadow-sm">
+              <Button
+                size="sm"
+                variant="default"
+                onClick={() => void addBlock("setup")}
+              >
+                <Plus className="mr-1 size-3.5" />
+                Input
+              </Button>
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" variant="outline">
+                    <Plus className="mr-1 size-3.5" />
+                    Exit
+                    <ChevronDown className="ml-1 size-3" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  {EXIT_ITEMS.map((item) => (
+                    <DropdownMenuItem
+                      key={item.kind}
+                      onClick={() => void addBlock(item.kind)}
+                    >
+                      <item.icon className="mr-2 size-4 text-primary-strong" />
+                      {item.label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void addBlock("router")}
+              >
+                <Route className="mr-1.5 size-3.5" />
+                Router
+              </Button>
+
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void addBlock("frame")}
+              >
+                <Frame className="mr-1.5 size-3.5" />
+                Frame
+              </Button>
+
+              <div className="mx-0.5 h-4 w-px bg-border" />
+
+              <Button size="sm" variant="ghost" onClick={handleAutoLayout}>
+                <LayoutGrid className="mr-1.5 size-3.5" />
+                Auto-layout
+              </Button>
+
+              <Button
+                size="sm"
+                variant={showMiniMap ? "secondary" : "ghost"}
+                onClick={() => setShowMiniMap((v) => !v)}
+                title="Toggle minimap"
+              >
+                <MapIcon className="size-3.5" />
+              </Button>
+
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setConfirmReset(true)}
+              >
+                <RotateCcw className="mr-1.5 size-3.5" />
+                Reset
+              </Button>
+            </div>
+
+            <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-hairline bg-card p-1.5 shadow-sm">
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className={
+                      errorCount > 0
+                        ? "text-danger"
+                        : warningCount > 0
+                          ? "text-warning"
+                          : "text-success"
+                    }
                   >
-                    <item.icon className="mr-2 size-4 text-primary-strong" />
-                    {item.label}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            <Button size="sm" variant="outline" onClick={handleAutoLayout}>
-              <LayoutGrid className="mr-1.5 size-3.5" />
-              Auto-layout
-            </Button>
-
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setConfirmReset(true)}
-            >
-              <RotateCcw className="mr-1.5 size-3.5" />
-              Reset
-            </Button>
-          </div>
-
-          <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-hairline bg-card/95 p-1.5 shadow-sm backdrop-blur">
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className={
-                    errorCount > 0
-                      ? "text-danger"
+                    {errorCount > 0 || warningCount > 0 ? (
+                      <AlertCircle className="mr-1.5 size-3.5" />
+                    ) : (
+                      <CheckCircle2 className="mr-1.5 size-3.5" />
+                    )}
+                    {errorCount > 0
+                      ? `${errorCount} error(s)`
                       : warningCount > 0
-                        ? "text-warning"
-                        : "text-success"
-                  }
-                >
-                  {errorCount > 0 || warningCount > 0 ? (
-                    <AlertCircle className="mr-1.5 size-3.5" />
+                        ? `${warningCount} warning(s)`
+                        : "Valid"}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-80 space-y-2">
+                  <div className="text-xs font-semibold">Graph Diagnostics</div>
+                  {graphDiagnostics.length === 0 ? (
+                    <div className="text-xs text-muted-foreground">
+                      All wired paths are valid.
+                    </div>
                   ) : (
-                    <CheckCircle2 className="mr-1.5 size-3.5" />
-                  )}
-                  {errorCount > 0
-                    ? `${errorCount} error(s)`
-                    : warningCount > 0
-                      ? `${warningCount} warning(s)`
-                      : "Valid"}
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="w-80 space-y-2">
-                <div className="text-xs font-semibold">Graph Diagnostics</div>
-                {graphDiagnostics.length === 0 ? (
-                  <div className="text-xs text-muted-foreground">
-                    All wired paths are valid.
-                  </div>
-                ) : (
-                  <div className="max-h-56 space-y-1.5 overflow-y-auto">
-                    {graphDiagnostics.map((diag, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        onClick={() => {
-                          if (diag.nodeId) {
-                            setSelectedNodeId(diag.nodeId);
-                          }
-                        }}
-                        className="block w-full rounded border border-hairline p-2 text-left text-xs hover:bg-accent"
-                      >
-                        <span
-                          className={
-                            diag.severity === "error"
-                              ? "font-medium text-danger"
-                              : "font-medium text-warning"
-                          }
+                    <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                      {graphDiagnostics.map((diag, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => {
+                            if (diag.nodeId) {
+                              setSelectedNodeId(diag.nodeId);
+                            }
+                          }}
+                          className="block w-full rounded border border-hairline p-2 text-left text-xs hover:bg-accent"
                         >
-                          {diag.severity.toUpperCase()}:{" "}
-                        </span>
-                        <span>{diag.message}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </PopoverContent>
-            </Popover>
+                          <span
+                            className={
+                              diag.severity === "error"
+                                ? "font-medium text-danger"
+                                : "font-medium text-warning"
+                            }
+                          >
+                            {diag.severity.toUpperCase()}:{" "}
+                          </span>
+                          <span>{diag.message}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </PopoverContent>
+              </Popover>
 
-            <Button
-              size="sm"
-              variant={dirty ? "default" : "outline"}
-              disabled={saving}
-              onClick={() => void handleSave(true)}
-            >
-              <Save className="mr-1.5 size-3.5" />
-              {saving ? "Saving..." : dirty ? "Save & Apply *" : "Save & Apply"}
-            </Button>
+              <Button
+                size="sm"
+                variant={dirty ? "default" : "outline"}
+                disabled={saving}
+                onClick={() => void handleSave(true)}
+              >
+                <Save className="mr-1.5 size-3.5" />
+                {saving
+                  ? "Saving..."
+                  : dirty
+                    ? "Save & Apply *"
+                    : "Save & Apply"}
+              </Button>
+            </div>
           </div>
+
+          {/* Right-click / Shift+A Quick-Add palette */}
+          {contextMenu ? (
+            <div
+              className="absolute z-20 w-56 rounded-lg border border-hairline bg-popover p-1.5 text-popover-foreground shadow-lg"
+              style={{
+                left: Math.max(
+                  16,
+                  Math.min(
+                    contextMenu.screenX - (paneBounds?.left ?? 0),
+                    (paneBounds?.width ?? 800) - 240
+                  )
+                ),
+                top: Math.max(
+                  64,
+                  Math.min(
+                    contextMenu.screenY - (paneBounds?.top ?? 0),
+                    (paneBounds?.height ?? 600) - 260
+                  )
+                ),
+              }}
+            >
+              <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                Add node (Shift+A)
+              </div>
+              {ALL_BLOCK_ITEMS.map((item) => (
+                <button
+                  key={item.kind}
+                  type="button"
+                  onClick={() =>
+                    void addBlock(item.kind, {
+                      x: contextMenu.screenX,
+                      y: contextMenu.screenY,
+                    })
+                  }
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent"
+                >
+                  <item.icon className="size-3.5 text-primary-strong" />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
 
-        {/* Blender-style Shift+A Quick-Add palette */}
-        {quickAddOpen ? (
-          <div
-            className="absolute z-20 w-52 rounded-lg border border-hairline bg-popover p-1.5 text-popover-foreground shadow-lg"
-            style={{
-              left: Math.max(16, Math.min(lastMousePos.current.x - 280, 720)),
-              top: Math.max(64, Math.min(lastMousePos.current.y - 40, 480)),
+        {selectedNode ? (
+          <NodeInspector
+            node={selectedNode}
+            onUpdateData={onPatchNodeData}
+            onDetachFrame={(nid) => {
+              setNodes((nds) =>
+                nds.map((n) => {
+                  if (n.id !== nid || !n.parentId) return n;
+                  const parent = nds.find((p) => p.id === n.parentId);
+                  return {
+                    ...n,
+                    parentId: undefined,
+                    position: {
+                      x: n.position.x + (parent?.position.x ?? 0),
+                      y: n.position.y + (parent?.position.y ?? 0),
+                    },
+                  };
+                })
+              );
+              setDirty(true);
             }}
-          >
-            <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-              Add block (Shift+A)
-            </div>
-            {BLOCK_ITEMS.map((item) => (
-              <button
-                key={item.kind}
-                type="button"
-                onClick={() =>
-                  addBlock(
-                    item.kind,
-                    reactFlow.screenToFlowPosition(lastMousePos.current)
+            onDuplicate={(nid) => {
+              const orig = nodes.find((n) => n.id === nid);
+              if (!orig) return;
+              const copyId = `${orig.type}-${Date.now().toString(36)}`;
+              const copy: CanvasFlowNode = {
+                ...orig,
+                id: copyId,
+                selected: false,
+                position: {
+                  x: orig.position.x + 32,
+                  y: orig.position.y + 32,
+                },
+              };
+              setNodes((nds) => [...nds, copy]);
+              setSelectedNodeId(copyId);
+              setDirty(true);
+            }}
+            onDelete={(nid) => {
+              setNodes((nds) =>
+                nds
+                  .filter((n) => n.id !== nid)
+                  .map((n) =>
+                    n.parentId === nid ? { ...n, parentId: undefined } : n
                   )
-                }
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent"
-              >
-                <item.icon className="size-3.5 text-primary-strong" />
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </div>
+              );
+              setEdges((eds) =>
+                eds.filter((e) => e.source !== nid && e.target !== nid)
+              );
+              setSelectedNodeId(null);
+              setDirty(true);
+            }}
+            onClose={() => setSelectedNodeId(null)}
+          />
         ) : null}
+
+        <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Reset setups canvas?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This rebuilds the canvas from your current Setups, Groups, and
+                Profiles. Unsaved custom chains will be replaced.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction onClick={() => void handleReset()}>
+                Reset canvas
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
-
-      {selectedNode ? (
-        <NodeInspector
-          node={selectedNode}
-          onUpdateData={(nid, nextData) => {
-            setNodes((nds) =>
-              nds.map((n) =>
-                n.id === nid
-                  ? {
-                      ...n,
-                      data: nextData as GraphNodeData & Record<string, unknown>,
-                    }
-                  : n
-              )
-            );
-            setDirty(true);
-          }}
-          onDetachFrame={(nid) => {
-            setNodes((nds) =>
-              nds.map((n) => {
-                if (n.id !== nid || !n.parentId) return n;
-                const parent = nds.find((p) => p.id === n.parentId);
-                return {
-                  ...n,
-                  parentId: undefined,
-                  position: {
-                    x: n.position.x + (parent?.position.x ?? 0),
-                    y: n.position.y + (parent?.position.y ?? 0),
-                  },
-                };
-              })
-            );
-            setDirty(true);
-          }}
-          onDuplicate={(nid) => {
-            const orig = nodes.find((n) => n.id === nid);
-            if (!orig) return;
-            const copyId = `${orig.type}-${Date.now().toString(36)}`;
-            const copy: CanvasFlowNode = {
-              ...orig,
-              id: copyId,
-              selected: false,
-              position: { x: orig.position.x + 32, y: orig.position.y + 32 },
-            };
-            setNodes((nds) => [...nds, copy]);
-            setSelectedNodeId(copyId);
-            setDirty(true);
-          }}
-          onDelete={(nid) => {
-            setNodes((nds) =>
-              nds
-                .filter((n) => n.id !== nid)
-                .map((n) =>
-                  n.parentId === nid ? { ...n, parentId: undefined } : n
-                )
-            );
-            setEdges((eds) =>
-              eds.filter((e) => e.source !== nid && e.target !== nid)
-            );
-            setSelectedNodeId(null);
-            setDirty(true);
-          }}
-          onClose={() => setSelectedNodeId(null)}
-        />
-      ) : null}
-
-      <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Reset routing canvas?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This rebuilds the canvas layout from your current Setups, Groups,
-              and Profiles. Unsaved custom chains will be replaced.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void handleReset()}>
-              Reset canvas
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
+    </CanvasProvider>
   );
 }
 

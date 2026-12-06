@@ -17,7 +17,6 @@ import { LogsPage } from "./pages/LogsPage"
 import { ProfilesPage } from "./pages/ProfilesPage"
 import { ProxiesPage } from "./pages/ProxiesPage"
 import { RoutingPage } from "./pages/RoutingPage"
-import { SetupsPage } from "./pages/SetupsPage"
 import { SettingsPage } from "./pages/SettingsPage"
 import { LuminaProvider, useLumina } from "./store/useLuminaStore"
 
@@ -169,8 +168,7 @@ function LuminaShell() {
     <AppShell>
       {activeTab === "home" && <HomePage />}
       {activeTab === "proxies" && <ProxiesPage />}
-      {activeTab === "canvas" && <CanvasPage />}
-      {activeTab === "setups" && <SetupsPage />}
+      {activeTab === "setups" && <CanvasPage />}
       {activeTab === "profiles" && <ProfilesPage />}
       {activeTab === "routing" && <RoutingPage />}
       {activeTab === "logs" && <LogsPage />}

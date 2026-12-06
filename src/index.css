@@ -526,3 +526,15 @@ html.black {
   stroke: var(--primary-strong);
   stroke-width: 2;
 }
+
+.lumina-node-accent-input {
+  border-top: 3px solid var(--primary-strong);
+}
+
+.lumina-node-accent-exit {
+  border-top: 3px solid var(--chart-2);
+}
+
+.lumina-node-accent-router {
+  border-top: 3px solid var(--chart-3);
+}

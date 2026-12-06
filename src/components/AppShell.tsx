@@ -10,7 +10,6 @@ import {
   ArrowUp,
   MoreHorizontal,
   Menu,
-  Network,
   Workflow,
   type LucideIcon,
 } from "lucide-react"
@@ -50,8 +49,7 @@ const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
     items: [
       { id: "home", label: "Home", icon: Gauge },
       { id: "proxies", label: "Proxies", icon: Server },
-      { id: "canvas", label: "Canvas", icon: Workflow },
-      { id: "setups", label: "Setups", icon: Network },
+      { id: "setups", label: "Setups", icon: Workflow },
     ],
   },
   {
@@ -73,7 +71,7 @@ const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
 const BOTTOM_NAV: NavEntry[] = [
   { id: "home", label: "Home", icon: Gauge },
   { id: "proxies", label: "Proxies", icon: Server },
-  { id: "canvas", label: "Canvas", icon: Workflow },
+  { id: "setups", label: "Setups", icon: Workflow },
   { id: "profiles", label: "Profiles", icon: FolderSync },
 ]
 

@@ -341,7 +341,6 @@ export interface BootstrapState {
 export type NavTab =
   | "home"
   | "proxies"
-  | "canvas"
   | "setups"
   | "profiles"
   | "routing"
@@ -448,6 +447,9 @@ export type GraphNodeData =
       kind: "setup";
       setupId: string;
       label?: string | null;
+      listenHost?: string | null;
+      mixedPort?: number | null;
+      httpPort?: number | null;
     }
   | {
       kind: "group";

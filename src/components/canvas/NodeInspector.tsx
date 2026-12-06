@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Shield,
   Square,
+  Star,
   Trash2,
   Unlink,
   X,
@@ -167,12 +168,22 @@ function SetupInspector({
   data: Extract<GraphNodeData, { kind: "setup" }>;
   onChange: (next: GraphNodeData) => void;
 }) {
-  const { setups, refreshSetups, connectSetup, disconnectSetup, showToast } =
-    useLumina();
+  const {
+    setups,
+    refreshSetups,
+    connectSetup,
+    disconnectSetup,
+    setDefaultSetup,
+    showToast,
+  } = useLumina();
   const setup = setups.find((s) => s.id === data.setupId);
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
   const [exported, setExported] = useState<string | null>(null);
+
+  const listenHost = data.listenHost ?? setup?.listenHost ?? "127.0.0.1";
+  const mixedPort = data.mixedPort ?? setup?.mixedPort ?? 10808;
+  const httpPort = data.httpPort ?? setup?.httpPort ?? 10809;
 
   const handleCreateSetup = async () => {
     if (!newName.trim()) return;
@@ -180,7 +191,14 @@ function SetupInspector({
     try {
       const created = await api.createSetup(newName.trim());
       await refreshSetups();
-      onChange({ ...data, setupId: created.id });
+      onChange({
+        ...data,
+        setupId: created.id,
+        label: created.name,
+        listenHost: created.listenHost,
+        mixedPort: created.mixedPort,
+        httpPort: created.httpPort,
+      });
       setNewName("");
     } catch (err) {
       showToast(String(err), "error");
@@ -202,18 +220,28 @@ function SetupInspector({
   return (
     <div className="space-y-4">
       <div className="space-y-1.5">
-        <Label>Setup</Label>
+        <Label>Input endpoint (Setup)</Label>
         <Select
           value={data.setupId}
-          onValueChange={(val) => onChange({ ...data, setupId: val })}
+          onValueChange={(val) => {
+            const target = setups.find((s) => s.id === val);
+            onChange({
+              ...data,
+              setupId: val,
+              label: target?.name ?? data.label,
+              listenHost: target?.listenHost ?? data.listenHost,
+              mixedPort: target?.mixedPort ?? data.mixedPort,
+              httpPort: target?.httpPort ?? data.httpPort,
+            });
+          }}
         >
           <SelectTrigger>
-            <SelectValue placeholder="Choose a setup" />
+            <SelectValue placeholder="Choose an input setup" />
           </SelectTrigger>
           <SelectContent>
             {setups.map((s) => (
               <SelectItem key={s.id} value={s.id}>
-                {s.name} (:{s.mixedPort})
+                {s.name} ({s.listenHost}:{s.mixedPort})
               </SelectItem>
             ))}
           </SelectContent>
@@ -221,25 +249,99 @@ function SetupInspector({
       </div>
 
       <div className="space-y-1.5">
-        <Label>Block label</Label>
+        <Label>Input name</Label>
         <Input
-          value={data.label ?? ""}
-          placeholder={setup?.name ?? "Setup"}
+          value={data.label ?? setup?.name ?? ""}
+          placeholder="Default"
           onChange={(e) =>
             onChange({ ...data, label: e.target.value || null })
           }
         />
       </div>
 
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <Label>Listen IP</Label>
+          <div className="flex gap-1">
+            <button
+              type="button"
+              onClick={() => onChange({ ...data, listenHost: "127.0.0.1" })}
+              className="rounded border border-hairline px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              127.0.0.1
+            </button>
+            <button
+              type="button"
+              onClick={() => onChange({ ...data, listenHost: "0.0.0.0" })}
+              className="rounded border border-hairline px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              0.0.0.0
+            </button>
+          </div>
+        </div>
+        <Input
+          className="font-mono"
+          value={listenHost}
+          placeholder="127.0.0.1"
+          onChange={(e) =>
+            onChange({ ...data, listenHost: e.target.value })
+          }
+        />
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <div className="space-y-1.5">
+          <Label>SOCKS5 / Mixed port</Label>
+          <Input
+            type="number"
+            min={1}
+            max={65535}
+            className="font-mono"
+            value={mixedPort}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              onChange({
+                ...data,
+                mixedPort: Number.isFinite(v) && v > 0 ? v : null,
+              });
+            }}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label>HTTP port</Label>
+          <Input
+            type="number"
+            min={1}
+            max={65535}
+            className="font-mono"
+            value={httpPort}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              onChange({
+                ...data,
+                httpPort: Number.isFinite(v) && v > 0 ? v : null,
+              });
+            }}
+          />
+        </div>
+      </div>
+
       {setup ? (
         <div className="space-y-2 rounded-lg border border-hairline bg-muted/40 p-3 text-xs">
-          <div className="flex justify-between">
-            <span className="text-muted-foreground">SOCKS / Mixed</span>
-            <span className="font-mono">127.0.0.1:{setup.mixedPort}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-muted-foreground">HTTP</span>
-            <span className="font-mono">127.0.0.1:{setup.httpPort}</span>
+          <div className="flex items-center justify-between">
+            <span className="text-muted-foreground">System proxy</span>
+            <Button
+              size="sm"
+              variant={setup.default ? "secondary" : "outline"}
+              className="h-7 px-2 text-[11px]"
+              disabled={setup.default}
+              onClick={() => void setDefaultSetup(setup.id)}
+            >
+              <Star
+                className={`mr-1 size-3 ${setup.default ? "fill-current text-primary-strong" : ""}`}
+              />
+              {setup.default ? "Default" : "Make default"}
+            </Button>
           </div>
           <div className="flex gap-2 pt-1">
             <Button
@@ -255,12 +357,12 @@ function SetupInspector({
               {setup.status === "connected" ? (
                 <>
                   <Square className="mr-1.5 size-3 fill-current" />
-                  Disconnect
+                  Stop
                 </>
               ) : (
                 <>
                   <Play className="mr-1.5 size-3 fill-current" />
-                  Connect
+                  Start
                 </>
               )}
             </Button>
@@ -273,11 +375,11 @@ function SetupInspector({
       ) : null}
 
       <div className="space-y-1.5 border-t border-hairline pt-3">
-        <Label>Or create new setup</Label>
+        <Label>Or create new input endpoint</Label>
         <div className="flex gap-2">
           <Input
             value={newName}
-            placeholder="Setup name"
+            placeholder="Input name"
             onChange={(e) => setNewName(e.target.value)}
           />
           <Button

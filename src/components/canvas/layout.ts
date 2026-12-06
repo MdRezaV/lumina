@@ -43,8 +43,8 @@ export function toFlowEdges(edges: GraphEdge[]): CanvasFlowEdge[] {
     sourceHandle: e.sourceHandle || undefined,
     target: e.target,
     targetHandle: e.targetHandle || undefined,
-    type: "smoothstep",
-    animated: e.kind === "traffic",
+    type: "default",
+    animated: false,
     className:
       e.kind === "member" ? "lumina-edge-member" : "lumina-edge-traffic",
     data: { kind: e.kind },
