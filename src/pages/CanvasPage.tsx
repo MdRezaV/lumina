@@ -615,9 +615,9 @@ function CanvasWorkspace() {
                     }
                   >
                     {errorCount > 0 || warningCount > 0 ? (
-                      <AlertCircle className="mr-1.5 size-3.5" />
+                      <AlertCircle className="mr-2 size-4" strokeWidth={1.5} />
                     ) : (
-                      <CheckCircle2 className="mr-1.5 size-3.5" />
+                      <CheckCircle2 className="mr-2 size-4" strokeWidth={1.5} />
                     )}
                     {errorCount > 0
                       ? `${errorCount} error(s)`
@@ -627,10 +627,10 @@ function CanvasWorkspace() {
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent align="end" className="w-80 space-y-2">
-                  <div className="text-xs font-semibold">Graph Diagnostics</div>
+                  <div className="text-xs font-medium">Graph diagnostics</div>
                   {graphDiagnostics.length === 0 ? (
                     <div className="text-xs text-muted-foreground">
-                      All wired paths are valid.
+                      All wired paths are valid
                     </div>
                   ) : (
                     <div className="max-h-56 space-y-1.5 overflow-y-auto">
@@ -667,16 +667,16 @@ function CanvasWorkspace() {
                 variant="outline"
                 onClick={() => void addBlock("setup")}
               >
-                <Plus className="mr-1 size-3.5" />
+                <Plus className="mr-2 size-4" strokeWidth={1.5} />
                 Input
               </Button>
 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button size="sm" variant="outline">
-                    <Plus className="mr-1 size-3.5" />
+                    <Plus className="mr-2 size-4" strokeWidth={1.5} />
                     Add node
-                    <ChevronDown className="ml-1 size-3" />
+                    <ChevronDown className="ml-2 size-4 text-muted-foreground" strokeWidth={1.5} />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
@@ -685,16 +685,16 @@ function CanvasWorkspace() {
                       key={item.kind}
                       onClick={() => void addBlock(item.kind)}
                     >
-                      <item.icon className="mr-2 size-4 text-primary-strong" />
+                      <item.icon className="mr-2 size-4 text-muted-foreground" />
                       {item.label}
                     </DropdownMenuItem>
                   ))}
                   <DropdownMenuItem onClick={() => void addBlock("router")}>
-                    <Route className="mr-2 size-4 text-primary-strong" />
-                    Router (Split Rules)
+                    <Route className="mr-2 size-4 text-muted-foreground" strokeWidth={1.5} />
+                    Router (split rules)
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => void addBlock("frame")}>
-                    <Frame className="mr-2 size-4 text-primary-strong" />
+                    <Frame className="mr-2 size-4 text-muted-foreground" strokeWidth={1.5} />
                     Frame
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -706,12 +706,14 @@ function CanvasWorkspace() {
                 disabled={saving}
                 onClick={() => void handleSave(true)}
               >
-                <Save className="mr-1.5 size-3.5" />
-                {saving
-                  ? "Saving..."
-                  : dirty
-                    ? "Save & Apply *"
-                    : "Save & Apply"}
+                <Save className="mr-2 size-4" strokeWidth={1.5} />
+                <span>{saving ? "Saving" : "Save & apply"}</span>
+                {dirty && !saving ? (
+                  <span
+                    className="ml-2 size-1.5 rounded-full bg-primary-foreground"
+                    aria-label="Unsaved changes"
+                  />
+                ) : null}
               </Button>
             </>
           }
@@ -761,18 +763,18 @@ function CanvasWorkspace() {
             </ReactFlow>
 
             {/* Bottom-right compact utility pill */}
-            <div className="absolute right-3 bottom-3 z-10 flex items-center gap-1 rounded-lg border border-hairline bg-card p-1">
+            <div className="absolute right-4 bottom-4 z-10 flex items-center gap-1 rounded-lg border border-hairline bg-card p-1">
               <Button
                 size="sm"
                 variant="ghost"
                 onClick={() => void reactFlow.zoomTo(1, { duration: 0 })}
                 title="Reset zoom to 100%"
-                className="font-mono text-[11px]"
+                className="font-mono text-[11px] tabular-nums"
               >
                 100%
               </Button>
               <Button size="sm" variant="ghost" onClick={handleAutoLayout}>
-                <LayoutGrid className="mr-1.5 size-3.5" />
+                <LayoutGrid className="mr-2 size-4 text-muted-foreground" strokeWidth={1.5} />
                 Auto-layout
               </Button>
               <Button
@@ -781,14 +783,14 @@ function CanvasWorkspace() {
                 onClick={() => setShowMiniMap((v) => !v)}
                 title="Toggle minimap"
               >
-                <MapIcon className="size-3.5" />
+                <MapIcon className="size-4 text-muted-foreground" strokeWidth={1.5} />
               </Button>
               <Button
                 size="sm"
                 variant="ghost"
                 onClick={() => setConfirmReset(true)}
               >
-                <RotateCcw className="mr-1.5 size-3.5" />
+                <RotateCcw className="mr-2 size-4 text-muted-foreground" strokeWidth={1.5} />
                 Reset
               </Button>
             </div>
@@ -814,8 +816,16 @@ function CanvasWorkspace() {
                 ),
               }}
             >
-              <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                Add node (Shift+A)
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                <span>Add node</span>
+                <span className="flex items-center gap-1">
+                  <kbd className="rounded border border-hairline bg-muted px-1 py-0.5 font-mono text-[10px]">
+                    Shift
+                  </kbd>
+                  <kbd className="rounded border border-hairline bg-muted px-1 py-0.5 font-mono text-[10px]">
+                    A
+                  </kbd>
+                </span>
               </div>
               {ALL_BLOCK_ITEMS.map((item) => (
                 <button
@@ -829,7 +839,7 @@ function CanvasWorkspace() {
                   }
                   className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent"
                 >
-                  <item.icon className="size-3.5 text-primary-strong" />
+                  <item.icon className="size-4 text-muted-foreground" />
                   <span>{item.label}</span>
                 </button>
               ))}

@@ -38,7 +38,7 @@ function SocketRow({
   right?: SocketSpec;
 }) {
   return (
-    <div className="relative flex h-7 items-center justify-between px-3 text-[11px]">
+    <div className="relative flex h-8 items-center justify-between px-4 text-[11px]">
       {left ? (
         <Handle
           id={left.id}
@@ -123,18 +123,18 @@ function NodeShell({
         !hasError && hasWarning && "border-warning"
       )}
     >
-      <div className="flex items-center justify-between gap-2.5 border-b border-hairline px-3.5 py-2.5">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex items-center justify-between gap-3 border-b border-hairline px-4 py-3">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
           <span
             className={cn(
               "grid size-8 shrink-0 place-items-center rounded-lg border border-hairline bg-muted/60",
-              primaryAccent ? "text-primary-strong" : "text-foreground"
+              primaryAccent ? "text-primary-strong" : "text-muted-foreground"
             )}
           >
-            <Icon className="size-4" strokeWidth={1.6} />
+            <Icon className="size-4" strokeWidth={1.5} />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="break-words font-heading text-[13px] font-semibold leading-normal tracking-tight">
+            <div className="break-words font-heading text-[13px] font-medium leading-normal">
               {title}
             </div>
             <div className="text-[11px] leading-normal text-muted-foreground">
@@ -144,8 +144,8 @@ function NodeShell({
         </div>
         {badge ? <div className="shrink-0">{badge}</div> : null}
       </div>
-      <div className="space-y-2.5 px-3.5 py-3 text-[12px]">{body}</div>
-      <div className="rounded-b-xl border-t border-hairline bg-muted/25 py-1.5">
+      <div className="space-y-2 px-4 py-3 text-[12px]">{body}</div>
+      <div className="rounded-b-xl border-t border-hairline bg-muted/25 py-1">
         {sockets}
       </div>
     </div>
@@ -205,9 +205,9 @@ export const SetupNode = memo(function SetupNode({
       body={
         setup ? (
           <>
-            <div className="rounded-lg border border-hairline bg-field px-2.5 py-2">
+            <div className="rounded-lg border border-hairline bg-field p-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-mono text-[12px] font-medium text-foreground">
+                <span className="truncate font-mono text-[12px] font-medium tabular-nums text-foreground">
                   {listenHost}
                 </span>
                 <button
@@ -219,10 +219,10 @@ export const SetupNode = memo(function SetupNode({
                   }}
                   className="nodrag shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                 >
-                  <Copy className="size-3.5" />
+                  <Copy className="size-4" strokeWidth={1.5} />
                 </button>
               </div>
-              <div className="mt-1 flex items-center gap-3 font-mono text-[11px] text-muted-foreground">
+              <div className="mt-1 flex items-center gap-3 font-mono text-[11px] tabular-nums text-muted-foreground">
                 <span>SOCKS :{mixedPort}</span>
                 <span>HTTP :{httpPort}</span>
               </div>
@@ -236,7 +236,7 @@ export const SetupNode = memo(function SetupNode({
                   onSetDefaultSetup(setup.id);
                 }}
                 className={cn(
-                  "nodrag inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
+                  "nodrag inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors",
                   setup.default
                     ? "bg-primary-soft text-primary-soft-foreground"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -244,6 +244,7 @@ export const SetupNode = memo(function SetupNode({
               >
                 <Star
                   className={cn("size-3", setup.default && "fill-current")}
+                  strokeWidth={1.5}
                 />
                 {setup.default ? "Default" : "Set default"}
               </button>
@@ -260,7 +261,7 @@ export const SetupNode = memo(function SetupNode({
                   }
                 }}
                 className={cn(
-                  "nodrag inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                  "nodrag inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors",
                   isUp
                     ? "border-danger/30 bg-danger-soft text-danger hover:bg-danger/20"
                     : "border-hairline bg-secondary text-secondary-foreground hover:bg-accent"
@@ -268,12 +269,12 @@ export const SetupNode = memo(function SetupNode({
               >
                 {isUp ? (
                   <>
-                    <Square className="size-2.5 fill-current" />
+                    <Square className="size-3 fill-current" />
                     Stop
                   </>
                 ) : (
                   <>
-                    <Play className="size-2.5 fill-current" />
+                    <Play className="size-3 fill-current" />
                     Start
                   </>
                 )}
@@ -324,12 +325,12 @@ export const GroupNode = memo(function GroupNode({
               {activeServer ? activeServer.name : "No active server"}
             </span>
             {activeServer?.latencyMs != null ? (
-              <span className="shrink-0 font-mono text-[11px] text-success">
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-success">
                 {activeServer.latencyMs}ms
               </span>
             ) : null}
           </div>
-          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+          <div className="flex items-center justify-between text-[11px] tabular-nums text-muted-foreground">
             <span>{gv ? `${gv.servers.length} servers` : "Canvas group"}</span>
             {gv?.group.auto.enabled ? (
               <span className="text-primary-strong">Auto-managed</span>
@@ -370,12 +371,12 @@ export const SubscriptionNode = memo(function SubscriptionNode({
       hasWarning={hasWarning}
       icon={FolderSync}
       roleLabel="Profile"
-      title={profile?.name ?? "Select Profile"}
+      title={profile?.name ?? "Select profile"}
       badge={
         <PillBadge>{d.selectionMode === "active" ? "Active" : "Auto"}</PillBadge>
       }
       body={
-        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+        <div className="flex items-center justify-between text-[11px] tabular-nums text-muted-foreground">
           <span>
             {profile ? `${profile.nodes.length} configs` : "Profile missing"}
           </span>
@@ -417,13 +418,13 @@ export const ServerNode = memo(function ServerNode({
       hasWarning={hasWarning}
       icon={Server}
       roleLabel="Single config"
-      title={d.label || node?.name || "Single Config"}
+      title={d.label || node?.name || "Single config"}
       badge={node?.countryCode ? <PillBadge>{node.countryCode}</PillBadge> : undefined}
       body={
         node ? (
           <div className="flex items-center justify-between gap-2">
             <ProtocolBadge protocol={node.protocol} />
-            <span className="truncate font-mono text-[11px] text-muted-foreground">
+            <span className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
               {node.latencyMs != null ? `${node.latencyMs}ms` : node.server}
             </span>
           </div>
@@ -466,7 +467,7 @@ export const WarpNode = memo(function WarpNode({
       badge={<PillBadge>{warpReady ? "Ready" : "Setup"}</PillBadge>}
       body={
         <div className="flex items-center justify-between text-[11px]">
-          <span className="truncate font-mono text-muted-foreground">
+          <span className="truncate font-mono tabular-nums text-muted-foreground">
             {host}:{port}
           </span>
           <span
@@ -518,10 +519,10 @@ export const RouterNode = memo(function RouterNode({
       hasWarning={hasWarning}
       icon={Route}
       roleLabel="Router"
-      title={d.label || "Routing Split"}
+      title={d.label || "Routing split"}
       badge={<PillBadge>{d.regionPreset}</PillBadge>}
       body={
-        <div className="text-[11px] text-muted-foreground">
+        <div className="text-[11px] tabular-nums text-muted-foreground">
           {d.rules.filter((r) => r.enabled).length} active rules
         </div>
       }
@@ -570,14 +571,14 @@ export const FrameNode = memo(function FrameNode({
         minHeight={180}
         isVisible={selected}
         lineClassName="border-primary-strong"
-        handleClassName="size-2.5 rounded-sm bg-primary-strong border border-card"
+        handleClassName="size-3 rounded-sm bg-primary-strong border border-card"
       />
       <div className="flex items-center justify-between border-b border-hairline/60 px-4 py-2">
-        <span className="font-heading text-[12px] font-semibold leading-normal tracking-tight text-foreground">
+        <span className="font-heading text-[12px] font-medium leading-normal text-foreground">
           {d.label || "Frame"}
         </span>
         {d.note ? (
-          <span className="truncate font-mono text-[11px] text-muted-foreground">
+          <span className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
             {d.note}
           </span>
         ) : null}

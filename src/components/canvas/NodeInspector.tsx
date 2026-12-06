@@ -273,7 +273,27 @@ export function NodeInspector({
   onDelete,
   onClose,
 }: NodeInspectorProps) {
+  const { setups, profiles, groups } = useLumina();
   const d = node.data as GraphNodeData;
+
+  const displayTitle = (() => {
+    switch (d.kind) {
+      case "setup":
+        return d.label || setups.find((s) => s.id === d.setupId)?.name || "Input";
+      case "group":
+        return d.name || groups.find((g) => g.group.id === d.groupId)?.group.name || "Group";
+      case "subscription":
+        return profiles.find((p) => p.id === d.profileId)?.name || "Profile";
+      case "server":
+        return d.label || "Single config";
+      case "warp":
+        return d.label || "Cloudflare WARP";
+      case "router":
+        return d.label || "Routing split";
+      case "frame":
+        return d.label || "Frame";
+    }
+  })();
 
   return (
     <aside className="flex h-full w-[336px] shrink-0 flex-col border-l border-hairline bg-card text-card-foreground">
@@ -288,12 +308,12 @@ export function NodeInspector({
                   ? "Single config"
                   : d.kind.charAt(0).toUpperCase() + d.kind.slice(1)}
           </div>
-          <div className="truncate font-heading text-[15px] font-semibold tracking-tight">
-            {node.id}
+          <div className="truncate font-heading text-[15px] font-medium">
+            {displayTitle}
           </div>
         </div>
         <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close inspector">
-          <X className="size-4" />
+          <X className="size-4" strokeWidth={1.5} />
         </Button>
       </div>
 
@@ -410,12 +430,12 @@ function SocketsSection({
 
   if (data.kind === "frame") {
     return (
-      <div className="space-y-1.5 border-t border-hairline pt-4">
-        <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          Inputs &amp; Outputs
+      <div className="space-y-2 border-t border-hairline pt-4">
+        <div className="text-[12px] font-medium text-foreground">
+          Inputs &amp; outputs
         </div>
         <p className="text-[11px] leading-relaxed text-muted-foreground">
-          Visual container only — drag blocks inside to group them together.
+          Visual container only — drag blocks inside to group them together
         </p>
       </div>
     );
@@ -432,7 +452,7 @@ function SocketsSection({
         {title}
       </div>
       {list.length === 0 ? (
-        <div className="rounded-lg border border-hairline bg-field px-2.5 py-2 text-[11px] text-muted-foreground">
+        <div className="rounded-lg border border-hairline bg-field px-3 py-2 text-[11px] text-muted-foreground">
           {emptyText}
         </div>
       ) : (
@@ -447,10 +467,10 @@ function SocketsSection({
             return (
               <div
                 key={`${direction}-${sock.id}`}
-                className="space-y-1.5 rounded-lg border border-hairline bg-field p-2.5"
+                className="space-y-2 rounded-lg border border-hairline bg-field p-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2">
                     <span
                       className={`size-2 shrink-0 rounded-full ${
                         sock.kind === "traffic"
@@ -462,7 +482,7 @@ function SocketsSection({
                       {sock.label}
                     </span>
                   </div>
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  <span className="font-mono text-[11px] text-muted-foreground">
                     {sock.kind === "traffic" ? "Traffic" : "Member"}
                   </span>
                 </div>
@@ -481,7 +501,7 @@ function SocketsSection({
                       return (
                         <span
                           key={edge.id}
-                          className="inline-flex items-center gap-1 rounded-md border border-hairline bg-card px-1.5 py-0.5 text-[10px]"
+                          className="inline-flex items-center gap-1 rounded-md border border-hairline bg-card px-2 py-0.5 text-[11px]"
                         >
                           <button
                             type="button"
@@ -499,14 +519,14 @@ function SocketsSection({
                             aria-label={`Disconnect ${peerLabel}`}
                             title="Disconnect"
                           >
-                            <X className="size-2.5" />
+                            <X className="size-3" strokeWidth={1.5} />
                           </button>
                         </span>
                       );
                     })}
                   </div>
                 ) : (
-                  <div className="text-[10px] text-muted-foreground/80">
+                  <div className="text-[11px] text-muted-foreground">
                     Not connected
                   </div>
                 )}
@@ -520,16 +540,16 @@ function SocketsSection({
 
   return (
     <div className="space-y-3 border-t border-hairline pt-4">
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-        Inputs &amp; Outputs
+      <div className="text-[12px] font-medium text-foreground">
+        Inputs &amp; outputs
       </div>
       {renderSocketList(
         "Inputs",
         inputs,
         "in",
-        "None — this block is an entry point."
+        "None — this block is an entry point"
       )}
-      {renderSocketList("Outputs", outputs, "out", "No outputs.")}
+      {renderSocketList("Outputs", outputs, "out", "No outputs")}
     </div>
   );
 }
@@ -1076,7 +1096,7 @@ function ServerInspector({
       <div className="space-y-1.5">
         <Label>Server</Label>
         <Input
-          placeholder="Filter servers..."
+          placeholder="Filter servers"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         />
@@ -1419,7 +1439,7 @@ function FrameInspector({
         <Textarea
           rows={3}
           value={data.note ?? ""}
-          placeholder="Optional note..."
+          placeholder="Note"
           onChange={(e) =>
             onChange({ ...data, note: e.target.value || null })
           }
