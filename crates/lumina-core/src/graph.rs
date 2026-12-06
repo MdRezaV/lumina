@@ -1022,6 +1022,34 @@ pub fn active_group_ids_for_connected_setups(
     active
 }
 
+/// Returns the IDs of all setups in `graph` whose outgoing path reaches `group_id`.
+pub fn setup_ids_using_group_in_graph(graph: &RoutingGraph, group_id: &str) -> HashSet<String> {
+    let mut result = HashSet::new();
+    for node in &graph.nodes {
+        let GraphNodeData::Setup { setup_id, .. } = &node.data else {
+            continue;
+        };
+        if outgoing_traffic_edge(graph, &node.id, "out").is_none() {
+            continue;
+        }
+        let reachable = collect_reachable_from(graph, &node.id);
+        let uses_group = graph.nodes.iter().any(|n| {
+            reachable.contains(&n.id)
+                && matches!(
+                    &n.data,
+                    GraphNodeData::Group {
+                        group_id: Some(gid),
+                        ..
+                    } if gid == group_id
+                )
+        });
+        if uses_group {
+            result.insert(setup_id.clone());
+        }
+    }
+    result
+}
+
 fn find_setup_node<'a>(graph: &'a RoutingGraph, setup_id: &str) -> Option<&'a GraphNode> {
     graph.nodes.iter().find(|n| match &n.data {
         GraphNodeData::Setup { setup_id: sid, .. } => sid == setup_id,

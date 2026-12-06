@@ -39,8 +39,8 @@ use crate::storage::Storage;
 use crate::system_proxy::{apply_system_proxy, clear_system_proxy, system_proxy_matches};
 use crate::graph::{
     active_group_ids_for_connected_setups, compile_graph_to_singbox, compile_graph_to_xray,
-    seed_graph_from_legacy, validate_graph, GraphEdgeKind, GraphNodeData, GraphSaveResult,
-    RoutingGraph,
+    seed_graph_from_legacy, setup_ids_using_group_in_graph, validate_graph, GraphEdgeKind,
+    GraphNodeData, GraphSaveResult, RoutingGraph,
 };
 use crate::warp::register_warp;
 use crate::xray_config::generate_xray_config;
@@ -1822,6 +1822,10 @@ impl LuminaRuntime {
         if targets.is_empty() {
             return Err("This group has no servers to test.".to_string());
         }
+        if group.auto.speed_test_random {
+            use rand::seq::SliceRandom;
+            targets.shuffle(&mut rand::thread_rng());
+        }
         if limit > 0 && targets.len() > limit as usize {
             targets.truncate(limit as usize);
         }
@@ -2794,11 +2798,16 @@ impl LuminaRuntime {
 
     /// The setups that run through a group.
     async fn setups_using_group(&self, group_id: &str) -> Vec<String> {
+        let graph = self.graph.lock().await.clone();
+        let graph_setups = setup_ids_using_group_in_graph(&graph, group_id);
         self.setups
             .lock()
             .await
             .iter()
-            .filter(|s| s.group_id.as_deref() == Some(group_id))
+            .filter(|s| {
+                s.group_id.as_deref() == Some(group_id)
+                    || (!s.default && graph_setups.contains(&s.id))
+            })
             .map(|s| s.id.clone())
             .collect()
     }
@@ -3372,6 +3381,7 @@ impl LuminaRuntime {
             speed_test_interval_hours: policy.speed_test_interval_hours.clamp(1, 168),
             speed_test_size_mb: policy.speed_test_size_mb.clamp(1, 50),
             speed_test_limit: policy.speed_test_limit.min(100),
+            speed_test_random: policy.speed_test_random,
             speed_test_direction: policy.speed_test_direction,
         };
 
@@ -3569,7 +3579,9 @@ impl LuminaRuntime {
                     .as_ref()
                     .map(|fp| kept.contains(&fp.as_str()))
                     .unwrap_or(false);
-                if !still_there && group.kind != GroupKind::Select {
+                if group.kind == GroupKind::UrlTest
+                    || (!still_there && group.kind != GroupKind::Select)
+                {
                     group.active_fingerprint = members.first().map(|r| r.fingerprint.clone());
                 }
                 let now = Utc::now().to_rfc3339();
@@ -3670,7 +3682,14 @@ impl LuminaRuntime {
                     if let Err(err) =
                         switch_group_proxy(clash_port, &group_tag(group_id), &node_tag(&chosen)).await
                     {
-                        last_error = Some(format!("Could not switch the group server: {err}"));
+                        let setup_id = core.lock().await.setup_id.clone();
+                        if let Some(id) = setup_id {
+                            if self.connect_setup(&id).await.is_err() {
+                                last_error = Some(format!("Could not switch the group server: {err}"));
+                            }
+                        } else {
+                            last_error = Some(format!("Could not switch the group server: {err}"));
+                        }
                     }
                 }
                 CoreType::Xray | CoreType::PattCore => {

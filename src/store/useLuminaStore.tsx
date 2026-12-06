@@ -694,7 +694,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         if (prog.lastNodeId) {
           setProfiles((prev) =>
             prev.map((p) =>
-              p.id === prog.profileId
+              p.id === prog.profileId || Boolean(prog.groupId)
                 ? {
                     ...p,
                     nodes: p.nodes.map((n) =>
@@ -724,8 +724,44 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
                 : p
             )
           );
+          if (prog.groupId) {
+            setGroups((prev) =>
+              prev.map((gv) =>
+                gv.group.id === prog.groupId
+                  ? {
+                      ...gv,
+                      servers: gv.servers.map((s) =>
+                        s.nodeId === prog.lastNodeId
+                          ? {
+                              ...s,
+                              speedMbps:
+                                prog.downloadMbps !== undefined &&
+                                prog.downloadMbps !== null
+                                  ? prog.downloadMbps
+                                  : s.speedMbps,
+                              uploadMbps:
+                                prog.uploadMbps !== undefined &&
+                                prog.uploadMbps !== null
+                                  ? prog.uploadMbps
+                                  : s.uploadMbps,
+                              lastError:
+                                prog.lastError !== undefined
+                                  ? prog.lastError
+                                  : prog.downloadMbps != null || prog.uploadMbps != null
+                                    ? null
+                                    : s.lastError,
+                            }
+                          : s
+                      ),
+                    }
+                  : gv
+              )
+            );
+          }
         }
         if (!prog.running) {
+          void api.getGroups().then(setGroups).catch(() => {});
+          void api.getSetups().then(setSetups).catch(() => {});
           showToast(
             `Speed test finished (${prog.completed}/${prog.total})`,
             "success"
@@ -1398,11 +1434,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const runGroupPolicy = useCallback(
     async (groupId: string, refresh = true) => {
       const summary = await api.runGroupPolicy(groupId, refresh);
-      await refreshGroups();
+      await Promise.all([refreshGroups(), refreshSetups()]);
       showToast(summary, "info");
       return summary;
     },
-    [refreshGroups, showToast]
+    [refreshGroups, refreshSetups, showToast]
   );
 
   const startGroupSpeedTest = useCallback(
@@ -1412,9 +1448,23 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       sizeMb: number,
       limit: number
     ) => {
+      setSpeedTestProgress((prev) =>
+        prev?.running
+          ? prev
+          : {
+              running: true,
+              profileId: groupId,
+              groupId,
+              completed: 0,
+              total: 0,
+            }
+      );
       try {
         await api.startGroupSpeedTest(groupId, direction, sizeMb, limit);
       } catch (err) {
+        setSpeedTestProgress((prev) =>
+          prev?.groupId === groupId && prev.total === 0 ? null : prev
+        );
         showToast(err instanceof Error ? err.message : String(err), "error");
         throw err;
       }

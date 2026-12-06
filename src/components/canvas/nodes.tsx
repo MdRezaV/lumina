@@ -11,6 +11,7 @@ import {
   Layers,
   Network,
   Play,
+  RefreshCw,
   Route,
   Server,
   Shield,
@@ -277,7 +278,7 @@ export const GroupNode = memo(function GroupNode({
   data,
   selected,
 }: NodeProps) {
-  const { groupsById } = useCanvasContext();
+  const { groupsById, speedTestProgress, onRunGroupPolicy } = useCanvasContext();
   const d = data as Extract<GraphNodeData, { kind: "group" }>;
   const gv = d.groupId ? groupsById.get(d.groupId) : undefined;
   const { hasError, hasWarning } = useNodeDiagFlags(id);
@@ -293,6 +294,11 @@ export const GroupNode = memo(function GroupNode({
         ? "Best ↑ speed"
         : "Lowest ping";
   const activeServer = gv?.servers.find((s) => s.active);
+  const groupSpeedRunning =
+    Boolean(speedTestProgress?.running) &&
+    Boolean(gv) &&
+    (speedTestProgress?.groupId === gv?.group.id ||
+      speedTestProgress?.profileId === gv?.group.id);
 
   return (
     <NodeShell
@@ -325,15 +331,42 @@ export const GroupNode = memo(function GroupNode({
             </div>
           </div>
           <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground">
-            <span>
+            <span className="truncate">
               {gv ? `${gv.servers.length} servers` : "Canvas group"} · {pickLabel}
             </span>
-            {gv?.group.auto.enabled ? (
-              <span className="shrink-0 text-primary-strong">
-                {gv.group.auto.testMinutes}m
-              </span>
+            {gv ? (
+              <button
+                type="button"
+                disabled={gv.running}
+                title={
+                  gv.group.auto.enabled
+                    ? "Run automatic management now"
+                    : "Enable auto-management in inspector to run"
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRunGroupPolicy(gv.group.id);
+                }}
+                className="nodrag inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-hairline bg-secondary px-1.5 text-[10px] font-medium text-secondary-foreground transition-colors hover:bg-accent disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={cn("size-3", gv.running && "animate-spin")}
+                  strokeWidth={1.5}
+                />
+                {gv.running
+                  ? "Running"
+                  : gv.group.auto.enabled
+                    ? `${gv.group.auto.testMinutes}m`
+                    : "Run"}
+              </button>
             ) : null}
           </div>
+          {groupSpeedRunning && speedTestProgress ? (
+            <div className="rounded-md border border-hairline bg-muted/40 px-2 py-1 font-mono text-[10px] tabular-nums text-primary-strong">
+              Speed test: {speedTestProgress.completed}/
+              {speedTestProgress.total || "?"}
+            </div>
+          ) : null}
         </>
       }
       sockets={

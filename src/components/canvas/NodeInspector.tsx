@@ -44,6 +44,7 @@ import type {
   RegionPreset,
   RuleMatchType,
   SpeedTestDirection,
+  SpeedTestProgress,
   SubscriptionSelectionMode,
 } from "@/types/lumina";
 import type { CanvasFlowEdge, CanvasFlowNode } from "./layout";
@@ -714,6 +715,64 @@ function SetupInspector({
   );
 }
 
+function SpeedProgressCard({
+  progress,
+  currentName,
+  onCancel,
+}: {
+  progress: SpeedTestProgress;
+  currentName?: string | null;
+  onCancel: () => void;
+}) {
+  const pct =
+    progress.total > 0
+      ? Math.min(100, Math.round((progress.completed / progress.total) * 100))
+      : 0;
+  return (
+    <div className="space-y-2 rounded-lg border border-hairline bg-muted/40 p-2.5 text-[11px]">
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate font-medium text-foreground">
+          {currentName ? `Testing ${currentName}` : "Starting speed test..."}
+        </span>
+        <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
+          {progress.completed}/{progress.total || "?"}
+        </span>
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+        <div
+          className="h-full bg-primary-strong transition-all"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate font-mono text-[10px] tabular-nums text-muted-foreground">
+          {progress.downloadMbps != null || progress.uploadMbps != null
+            ? [
+                progress.downloadMbps != null
+                  ? `↓${progress.downloadMbps.toFixed(1)} Mbps`
+                  : null,
+                progress.uploadMbps != null
+                  ? `↑${progress.uploadMbps.toFixed(1)} Mbps`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            : progress.lastError
+              ? progress.lastError
+              : "Measuring throughput"}
+        </span>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="shrink-0 rounded border border-hairline px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function GroupInspector({
   data,
   onChange,
@@ -723,11 +782,13 @@ function GroupInspector({
 }) {
   const {
     groups,
+    speedTestProgress,
     createGroup,
     updateGroup,
     saveGroupPolicy,
     runGroupPolicy,
     startGroupSpeedTest,
+    cancelSpeedTest,
     selectGroupMember,
     showToast,
   } = useLumina();
@@ -1089,6 +1150,18 @@ function GroupInspector({
                 />
               </div>
             </div>
+
+            <div className="flex items-center justify-between">
+              <Label className="text-xs text-muted-foreground">
+                Randomize test order
+              </Label>
+              <Switch
+                checked={policy.speedTestRandom}
+                onCheckedChange={(speedTestRandom) =>
+                  void handlePolicyPatch({ speedTestRandom })
+                }
+              />
+            </div>
           </div>
 
           <div className="space-y-2 border-t border-hairline pt-3">
@@ -1098,11 +1171,68 @@ function GroupInspector({
               </div>
             ) : null}
 
+            {speedTestProgress?.running &&
+            (speedTestProgress.groupId === gv.group.id ||
+              speedTestProgress.profileId === gv.group.id) ? (
+              <SpeedProgressCard
+                progress={speedTestProgress}
+                currentName={
+                  gv.servers.find(
+                    (s) => s.nodeId === speedTestProgress.currentNodeId
+                  )?.name
+                }
+                onCancel={() => void cancelSpeedTest()}
+              />
+            ) : null}
+
+            {(() => {
+              const withDown = gv.servers.filter((s) => s.speedMbps != null);
+              const withUp = gv.servers.filter((s) => s.uploadMbps != null);
+              if (withDown.length === 0 && withUp.length === 0) return null;
+              const topDown = [...withDown].sort(
+                (a, b) => (b.speedMbps ?? 0) - (a.speedMbps ?? 0)
+              )[0];
+              const topUp = [...withUp].sort(
+                (a, b) => (b.uploadMbps ?? 0) - (a.uploadMbps ?? 0)
+              )[0];
+              return (
+                <div className="space-y-1 rounded-lg border border-hairline bg-muted/40 px-2.5 py-2 text-[11px]">
+                  <div className="flex items-center justify-between text-muted-foreground">
+                    <span>Speed results</span>
+                    <span className="font-mono tabular-nums">
+                      {Math.max(withDown.length, withUp.length)}/
+                      {gv.servers.length} tested
+                    </span>
+                  </div>
+                  {topDown ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-foreground">
+                        Top ↓ {topDown.name}
+                      </span>
+                      <span className="shrink-0 font-mono tabular-nums text-success">
+                        {topDown.speedMbps?.toFixed(1)} Mbps
+                      </span>
+                    </div>
+                  ) : null}
+                  {topUp ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-foreground">
+                        Top ↑ {topUp.name}
+                      </span>
+                      <span className="shrink-0 font-mono tabular-nums text-success">
+                        {topUp.uploadMbps?.toFixed(1)} Mbps
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })()}
+
             <div className="grid grid-cols-2 gap-2">
               <Button
                 size="sm"
                 variant="outline"
-                disabled={running}
+                disabled={running || gv.running}
                 onClick={() => void handleRunTest(false)}
               >
                 <Activity className="mr-1.5 size-3.5" strokeWidth={1.5} />
@@ -1111,11 +1241,11 @@ function GroupInspector({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={running}
+                disabled={running || gv.running}
                 onClick={() => void handleRunTest(true)}
               >
                 <RefreshCw
-                  className={`mr-1.5 size-3.5 ${running ? "animate-spin" : ""}`}
+                  className={`mr-1.5 size-3.5 ${running || gv.running ? "animate-spin" : ""}`}
                   strokeWidth={1.5}
                 />
                 Refresh + ping
@@ -1125,11 +1255,17 @@ function GroupInspector({
               size="sm"
               variant="outline"
               className="w-full"
-              disabled={speedRunning || gv.servers.length === 0}
+              disabled={
+                speedRunning ||
+                Boolean(speedTestProgress?.running) ||
+                gv.servers.length === 0
+              }
               onClick={() => void handleRunSpeedTest()}
             >
               <Gauge className="mr-1.5 size-3.5" strokeWidth={1.5} />
-              Run speed test now
+              {speedTestProgress?.running
+                ? "Speed test running..."
+                : "Run speed test now"}
             </Button>
           </div>
 
@@ -1227,6 +1363,7 @@ function SubscriptionInspector({
     selectProxyNode,
     testAllLatencies,
     startSpeedTest,
+    cancelSpeedTest,
     showToast,
   } = useLumina();
   const [filter, setFilter] = useState("");
@@ -1378,6 +1515,19 @@ function SubscriptionInspector({
               {speedTestProgress?.running ? "Testing..." : "Speed test"}
             </Button>
           </div>
+
+          {speedTestProgress?.running &&
+          speedTestProgress.profileId === profile.id ? (
+            <SpeedProgressCard
+              progress={speedTestProgress}
+              currentName={
+                profile.nodes.find(
+                  (n) => n.id === speedTestProgress.currentNodeId
+                )?.name
+              }
+              onCancel={() => void cancelSpeedTest()}
+            />
+          ) : null}
 
           <div className="space-y-1.5 border-t border-hairline pt-3">
             <Label>Active server</Label>

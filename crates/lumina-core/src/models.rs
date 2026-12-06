@@ -196,6 +196,8 @@ pub struct GroupAutoPolicy {
     pub speed_test_size_mb: u32,
     /// How many servers the speed test measures.
     pub speed_test_limit: u32,
+    /// Measure speed test servers in a random order.
+    pub speed_test_random: bool,
     /// What the speed test measures.
     pub speed_test_direction: SpeedTestDirection,
 }
@@ -215,6 +217,7 @@ impl Default for GroupAutoPolicy {
             speed_test_interval_hours: 6,
             speed_test_size_mb: 5,
             speed_test_limit: 10,
+            speed_test_random: false,
             speed_test_direction: SpeedTestDirection::Download,
         }
     }

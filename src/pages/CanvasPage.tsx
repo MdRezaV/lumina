@@ -115,7 +115,9 @@ function CanvasWorkspace() {
     profiles,
     groups,
     settings,
+    speedTestProgress,
     createGroup,
+    runGroupPolicy,
     refreshSetups,
     deleteSetup,
     connectSetup,
@@ -243,10 +245,12 @@ function CanvasWorkspace() {
       warpReady: Boolean(settings.warpConfig),
       defaultWarpHost: settings.warpConfig?.endpointHost ?? "162.159.192.1",
       defaultWarpPort: settings.warpConfig?.endpointPort ?? 2408,
+      speedTestProgress,
       diagnosticsByNodeId,
       onPatchNodeData,
       onConnectSetup: (id) => void connectSetup(id),
       onDisconnectSetup: (id) => void disconnectSetup(id),
+      onRunGroupPolicy: (id) => void runGroupPolicy(id, false),
       onCopyEndpoint,
     };
   }, [
@@ -254,10 +258,12 @@ function CanvasWorkspace() {
     profiles,
     groups,
     settings.warpConfig,
+    speedTestProgress,
     graphDiagnostics,
     onPatchNodeData,
     connectSetup,
     disconnectSetup,
+    runGroupPolicy,
     onCopyEndpoint,
   ]);
 

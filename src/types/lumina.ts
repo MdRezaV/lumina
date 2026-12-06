@@ -132,6 +132,7 @@ export interface SetupView extends Setup {
 export interface SpeedTestProgress {
   running: boolean;
   profileId: string;
+  groupId?: string | null;
   completed: number;
   total: number;
   currentNodeId?: string | null;
@@ -368,6 +369,7 @@ export interface GroupAutoPolicy {
   speedTestIntervalHours: number;
   speedTestSizeMb: number;
   speedTestLimit: number;
+  speedTestRandom: boolean;
   speedTestDirection: SpeedTestDirection;
 }
 
