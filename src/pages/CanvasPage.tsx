@@ -840,7 +840,14 @@ function CanvasWorkspace() {
         {selectedNode ? (
           <NodeInspector
             node={selectedNode}
+            nodes={nodes}
+            edges={edges}
             onUpdateData={onPatchNodeData}
+            onSelectNode={(nid) => setSelectedNodeId(nid)}
+            onDisconnectEdge={(eid) => {
+              setEdges((eds) => eds.filter((e) => e.id !== eid));
+              setDirty(true);
+            }}
             onDetachFrame={(nid) => {
               setNodes((nds) =>
                 nds.map((n) => {

@@ -43,11 +43,218 @@ import type {
   RuleMatchType,
   SubscriptionSelectionMode,
 } from "@/types/lumina";
-import type { CanvasFlowNode } from "./layout";
+import type { CanvasFlowEdge, CanvasFlowNode } from "./layout";
+
+interface SocketDoc {
+  id: string;
+  label: string;
+  kind: "traffic" | "member";
+  description: string;
+}
+
+function getNodeSockets(data: GraphNodeData): {
+  inputs: SocketDoc[];
+  outputs: SocketDoc[];
+} {
+  switch (data.kind) {
+    case "setup":
+      return {
+        inputs: [],
+        outputs: [
+          {
+            id: "out",
+            label: "Traffic out",
+            kind: "traffic",
+            description:
+              "Sends local SOCKS5/HTTP (or TUN) traffic into a Router or Exit hop.",
+          },
+        ],
+      };
+    case "group":
+      return {
+        inputs: [
+          {
+            id: "in",
+            label: "In",
+            kind: "traffic",
+            description:
+              "Receives incoming traffic from an Input, Router, or previous hop.",
+          },
+          {
+            id: "members",
+            label: "Members",
+            kind: "member",
+            description:
+              "Accepts Profile, Single config, WARP, or child Group pools to balance between.",
+          },
+        ],
+        outputs: [
+          {
+            id: "next",
+            label: "Chain",
+            kind: "traffic",
+            description:
+              "Forwards traffic from this group through another downstream hop.",
+          },
+          {
+            id: "pool",
+            label: "Pool",
+            kind: "member",
+            description:
+              "Exposes this group as a nested member inside a parent Group.",
+          },
+        ],
+      };
+    case "subscription":
+      return {
+        inputs: [
+          {
+            id: "in",
+            label: "In",
+            kind: "traffic",
+            description:
+              "Routes traffic directly through this profile's Auto or Active server.",
+          },
+        ],
+        outputs: [
+          {
+            id: "next",
+            label: "Chain",
+            kind: "traffic",
+            description:
+              "Chains traffic from this profile into a downstream hop.",
+          },
+          {
+            id: "pool",
+            label: "Pool",
+            kind: "member",
+            description:
+              "Feeds all servers in this subscription into a Group's Members socket.",
+          },
+        ],
+      };
+    case "server":
+      return {
+        inputs: [
+          {
+            id: "in",
+            label: "In",
+            kind: "traffic",
+            description:
+              "Routes traffic directly through this single proxy server.",
+          },
+        ],
+        outputs: [
+          {
+            id: "next",
+            label: "Chain",
+            kind: "traffic",
+            description:
+              "Chains traffic from this server into another downstream hop.",
+          },
+          {
+            id: "pool",
+            label: "Pool",
+            kind: "member",
+            description:
+              "Adds this single server as a member of a Group.",
+          },
+        ],
+      };
+    case "warp":
+      return {
+        inputs: [
+          {
+            id: "in",
+            label: "In",
+            kind: "traffic",
+            description:
+              "Tunnels traffic through Cloudflare WARP (either as first hop or exit hop).",
+          },
+        ],
+        outputs: [
+          {
+            id: "next",
+            label: "Chain",
+            kind: "traffic",
+            description:
+              "Forwards WARP-tunneled traffic into another downstream hop.",
+          },
+          {
+            id: "pool",
+            label: "Pool",
+            kind: "member",
+            description:
+              "Provides this WARP tunnel as a member inside a Group.",
+          },
+        ],
+      };
+    case "router":
+      return {
+        inputs: [
+          {
+            id: "in",
+            label: "In",
+            kind: "traffic",
+            description:
+              "Receives traffic from an Input endpoint and evaluates region & custom rules.",
+          },
+        ],
+        outputs: [
+          {
+            id: "default",
+            label: "Default",
+            kind: "traffic",
+            description:
+              "Fallback path for all traffic not matched by Direct, Block, or split branches.",
+          },
+          {
+            id: "direct",
+            label: "Direct",
+            kind: "member",
+            description:
+              "Path for LAN bypass, region preset, and rules targeting Direct (defaults to direct).",
+          },
+          ...(data.branches ?? []).map((b) => ({
+            id: `branch:${b.id}`,
+            label: b.label,
+            kind: "traffic" as const,
+            description: `Custom split branch for rules targeting "${b.label}".`,
+          })),
+        ],
+      };
+    case "frame":
+      return { inputs: [], outputs: [] };
+  }
+}
+
+function getNodeDisplayName(n: CanvasFlowNode): string {
+  const d = n.data as GraphNodeData;
+  switch (d.kind) {
+    case "setup":
+      return d.label || n.id;
+    case "group":
+      return d.name || n.id;
+    case "subscription":
+      return n.id;
+    case "server":
+      return d.label || n.id;
+    case "warp":
+      return d.label || "Cloudflare WARP";
+    case "router":
+      return d.label || "Router";
+    case "frame":
+      return d.label || "Frame";
+  }
+}
 
 interface NodeInspectorProps {
   node: CanvasFlowNode;
+  nodes: CanvasFlowNode[];
+  edges: CanvasFlowEdge[];
   onUpdateData: (nodeId: string, data: GraphNodeData) => void;
+  onSelectNode: (nodeId: string) => void;
+  onDisconnectEdge: (edgeId: string) => void;
   onDetachFrame: (nodeId: string) => void;
   onDuplicate: (nodeId: string) => void;
   onDelete: (nodeId: string) => void;
@@ -56,7 +263,11 @@ interface NodeInspectorProps {
 
 export function NodeInspector({
   node,
+  nodes,
+  edges,
   onUpdateData,
+  onSelectNode,
+  onDisconnectEdge,
   onDetachFrame,
   onDuplicate,
   onDelete,
@@ -131,6 +342,15 @@ export function NodeInspector({
             />
           )}
 
+          <SocketsSection
+            nodeId={node.id}
+            data={d}
+            nodes={nodes}
+            edges={edges}
+            onSelectNode={onSelectNode}
+            onDisconnectEdge={onDisconnectEdge}
+          />
+
           {node.parentId ? (
             <Button
               variant="outline"
@@ -166,6 +386,150 @@ export function NodeInspector({
         </Button>
       </div>
     </aside>
+  );
+}
+
+function SocketsSection({
+  nodeId,
+  data,
+  nodes,
+  edges,
+  onSelectNode,
+  onDisconnectEdge,
+}: {
+  nodeId: string;
+  data: GraphNodeData;
+  nodes: CanvasFlowNode[];
+  edges: CanvasFlowEdge[];
+  onSelectNode: (nodeId: string) => void;
+  onDisconnectEdge: (edgeId: string) => void;
+}) {
+  const { inputs, outputs } = getNodeSockets(data);
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+  if (data.kind === "frame") {
+    return (
+      <div className="space-y-1.5 border-t border-hairline pt-4">
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+          Inputs &amp; Outputs
+        </div>
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          Visual container only — drag blocks inside to group them together.
+        </p>
+      </div>
+    );
+  }
+
+  const renderSocketList = (
+    title: string,
+    list: SocketDoc[],
+    direction: "in" | "out",
+    emptyText: string
+  ) => (
+    <div className="space-y-2">
+      <div className="text-[11px] font-medium text-muted-foreground">
+        {title}
+      </div>
+      {list.length === 0 ? (
+        <div className="rounded-lg border border-hairline bg-field px-2.5 py-2 text-[11px] text-muted-foreground">
+          {emptyText}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {list.map((sock) => {
+            const wired = edges.filter((e) =>
+              direction === "in"
+                ? e.target === nodeId && (e.targetHandle || "in") === sock.id
+                : e.source === nodeId && (e.sourceHandle || "out") === sock.id
+            );
+
+            return (
+              <div
+                key={`${direction}-${sock.id}`}
+                className="space-y-1.5 rounded-lg border border-hairline bg-field p-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`size-2 shrink-0 rounded-full ${
+                        sock.kind === "traffic"
+                          ? "bg-primary-strong"
+                          : "bg-muted-foreground"
+                      }`}
+                    />
+                    <span className="text-[12px] font-medium text-foreground">
+                      {sock.label}
+                    </span>
+                  </div>
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                    {sock.kind === "traffic" ? "Traffic" : "Member"}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {sock.description}
+                </p>
+                {wired.length > 0 ? (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {wired.map((edge) => {
+                      const peerId =
+                        direction === "in" ? edge.source : edge.target;
+                      const peerNode = nodeById.get(peerId);
+                      const peerLabel = peerNode
+                        ? getNodeDisplayName(peerNode)
+                        : peerId;
+                      return (
+                        <span
+                          key={edge.id}
+                          className="inline-flex items-center gap-1 rounded-md border border-hairline bg-card px-1.5 py-0.5 text-[10px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelectNode(peerId)}
+                            className="max-w-[140px] truncate font-medium text-foreground hover:text-primary-strong"
+                            title={`Select ${peerLabel}`}
+                          >
+                            {direction === "in" ? "← " : "→ "}
+                            {peerLabel}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDisconnectEdge(edge.id)}
+                            className="text-muted-foreground hover:text-danger"
+                            aria-label={`Disconnect ${peerLabel}`}
+                            title="Disconnect"
+                          >
+                            <X className="size-2.5" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="text-[10px] text-muted-foreground/80">
+                    Not connected
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="space-y-3 border-t border-hairline pt-4">
+      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+        Inputs &amp; Outputs
+      </div>
+      {renderSocketList(
+        "Inputs",
+        inputs,
+        "in",
+        "None — this block is an entry point."
+      )}
+      {renderSocketList("Outputs", outputs, "out", "No outputs.")}
+    </div>
   );
 }
 
