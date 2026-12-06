@@ -2202,30 +2202,30 @@ impl LuminaRuntime {
 
         // Sync Input (Setup) node IP, ports, and name back to setups.json when valid,
         // and delete any orphaned setups that are no longer present on the canvas.
-        let has_errors = diagnostics.iter().any(|d| d.severity == "error");
+        let referenced_setup_ids: HashSet<String> = graph
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.data {
+                GraphNodeData::Setup { setup_id, .. } => Some(setup_id.clone()),
+                _ => None,
+            })
+            .collect();
+
         let mut setups = setups;
-        if !has_errors {
-            let referenced_setup_ids: HashSet<String> = graph
-                .nodes
+        if !referenced_setup_ids.is_empty() {
+            let orphan_ids: Vec<String> = setups
                 .iter()
-                .filter_map(|n| match &n.data {
-                    GraphNodeData::Setup { setup_id, .. } => Some(setup_id.clone()),
-                    _ => None,
-                })
+                .filter(|s| !referenced_setup_ids.contains(&s.id))
+                .map(|s| s.id.clone())
                 .collect();
-
-            if !referenced_setup_ids.is_empty() {
-                let orphan_ids: Vec<String> = setups
-                    .iter()
-                    .filter(|s| !referenced_setup_ids.contains(&s.id))
-                    .map(|s| s.id.clone())
-                    .collect();
-                for orphan_id in orphan_ids {
-                    let _ = self.delete_setup(orphan_id).await;
-                }
-                setups = self.setups.lock().await.clone();
+            for orphan_id in orphan_ids {
+                let _ = self.delete_setup(orphan_id).await;
             }
+            setups = self.setups.lock().await.clone();
+        }
 
+        let has_errors = diagnostics.iter().any(|d| d.severity == "error");
+        if !has_errors {
             let mut setup_changed = false;
             for node in &graph.nodes {
                 if let GraphNodeData::Setup {

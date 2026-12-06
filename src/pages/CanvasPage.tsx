@@ -116,6 +116,7 @@ function CanvasWorkspace() {
     groups,
     settings,
     refreshSetups,
+    deleteSetup,
     connectSetup,
     disconnectSetup,
     setDefaultSetup,
@@ -427,6 +428,31 @@ function CanvasWorkspace() {
     [setEdges]
   );
 
+  const cleanupDeletedSetupNodes = useCallback(
+    (deletedNodes: CanvasFlowNode[], remainingNodes: CanvasFlowNode[]) => {
+      const remainingSetupIds = new Set(
+        remainingNodes
+          .filter((n) => n.data.kind === "setup")
+          .map((n) => (n.data as Extract<GraphNodeData, { kind: "setup" }>).setupId)
+      );
+      const toDelete = new Set<string>();
+      for (const dn of deletedNodes) {
+        if (dn.data.kind === "setup") {
+          const sid = (dn.data as Extract<GraphNodeData, { kind: "setup" }>).setupId;
+          if (sid && !remainingSetupIds.has(sid)) {
+            toDelete.add(sid);
+          }
+        }
+      }
+      for (const sid of toDelete) {
+        if (setups.some((s) => s.id === sid)) {
+          void deleteSetup(sid).catch((err) => showToast(String(err), "error"));
+        }
+      }
+    },
+    [deleteSetup, setups, showToast]
+  );
+
   const handleSave = useCallback(
     async (apply = true) => {
       setSaving(true);
@@ -731,7 +757,14 @@ function CanvasWorkspace() {
               defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
-              onNodesDelete={() => setDirty(true)}
+              onNodesDelete={(deleted) => {
+                setDirty(true);
+                const deletedIds = new Set(deleted.map((d) => d.id));
+                const remaining = reactFlow
+                  .getNodes()
+                  .filter((n) => !deletedIds.has(n.id));
+                cleanupDeletedSetupNodes(deleted, remaining);
+              }}
               onEdgesDelete={() => setDirty(true)}
               onConnect={onConnect}
               isValidConnection={isValidConnection}
@@ -893,6 +926,9 @@ function CanvasWorkspace() {
               setDirty(true);
             }}
             onDelete={(nid) => {
+              const curNodes = reactFlow.getNodes();
+              const target = curNodes.find((n) => n.id === nid);
+              const remaining = curNodes.filter((n) => n.id !== nid);
               setNodes((nds) =>
                 nds
                   .filter((n) => n.id !== nid)
@@ -905,6 +941,9 @@ function CanvasWorkspace() {
               );
               setSelectedNodeId(null);
               setDirty(true);
+              if (target) {
+                cleanupDeletedSetupNodes([target], remaining);
+              }
             }}
             onClose={() => setSelectedNodeId(null)}
           />
