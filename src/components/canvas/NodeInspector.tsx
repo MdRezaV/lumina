@@ -906,6 +906,7 @@ function GroupInspector({
     updateGroup,
     saveGroupPolicy,
     runGroupPolicy,
+    cancelGroupPolicy,
     startGroupSpeedTest,
     cancelSpeedTest,
     selectGroupMember,
@@ -1105,17 +1106,6 @@ function GroupInspector({
                 />
               </div>
               <div className="space-y-1">
-                <Label className="text-[11px]">Sub refresh (h)</Label>
-                <CommittedNumberInput
-                  min={0}
-                  max={168}
-                  fallback={0}
-                  className="font-mono tabular-nums"
-                  value={policy.updateHours}
-                  onCommit={(updateHours) => void handlePolicyPatch({ updateHours })}
-                />
-              </div>
-              <div className="space-y-1">
                 <Label className="text-[11px]">Max latency (ms)</Label>
                 <CommittedNumberInput
                   min={0}
@@ -1137,7 +1127,7 @@ function GroupInspector({
                   onCommit={(maxMembers) => void handlePolicyPatch({ maxMembers })}
                 />
               </div>
-              <div className="col-span-2 space-y-1">
+              <div className="space-y-1">
                 <Label className="text-[11px]">
                   Test sample limit (0 = all)
                 </Label>
@@ -1265,9 +1255,23 @@ function GroupInspector({
           </div>
 
           <div className="space-y-2 border-t border-hairline pt-3">
-            {gv.group.lastSummary || gv.running ? (
-              <div className="rounded-lg border border-hairline bg-muted/40 px-2.5 py-2 text-[11px] text-muted-foreground">
-                {gv.running ? "Running health test..." : gv.group.lastSummary}
+            {gv.group.lastSummary || gv.running || running ? (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-muted/40 px-2.5 py-2 text-[11px] text-muted-foreground">
+                <span className="min-w-0 truncate">
+                  {gv.running || running
+                    ? "Running health test..."
+                    : gv.group.lastSummary}
+                </span>
+                {gv.running || running ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 shrink-0 px-2 text-[11px]"
+                    onClick={() => void cancelGroupPolicy(gv.group.id)}
+                  >
+                    Cancel
+                  </Button>
+                ) : null}
               </div>
             ) : null}
 
@@ -1328,45 +1332,57 @@ function GroupInspector({
               );
             })()}
 
-            <div className="grid grid-cols-2 gap-2">
+            {running || gv.running ? (
               <Button
                 size="sm"
                 variant="outline"
-                disabled={running || gv.running}
+                className="w-full"
+                onClick={() => void cancelGroupPolicy(gv.group.id)}
+              >
+                <Activity className="mr-1.5 size-3.5 animate-pulse" strokeWidth={1.5} />
+                Cancel ping test
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                className="w-full"
                 onClick={() => void handleRunTest(false)}
               >
                 <Activity className="mr-1.5 size-3.5" strokeWidth={1.5} />
                 Ping test
               </Button>
+            )}
+            {speedTestProgress?.running &&
+            (speedTestProgress.groupId === gv.group.id ||
+              speedTestProgress.profileId === gv.group.id) ? (
               <Button
                 size="sm"
                 variant="outline"
-                disabled={running || gv.running}
-                onClick={() => void handleRunTest(true)}
+                className="w-full"
+                onClick={() => void cancelSpeedTest()}
               >
-                <RefreshCw
-                  className={`mr-1.5 size-3.5 ${running || gv.running ? "animate-spin" : ""}`}
-                  strokeWidth={1.5}
-                />
-                Refresh + ping
+                <Gauge className="mr-1.5 size-3.5" strokeWidth={1.5} />
+                Cancel speed test
               </Button>
-            </div>
-            <Button
-              size="sm"
-              variant="outline"
-              className="w-full"
-              disabled={
-                speedRunning ||
-                Boolean(speedTestProgress?.running) ||
-                gv.servers.length === 0
-              }
-              onClick={() => void handleRunSpeedTest()}
-            >
-              <Gauge className="mr-1.5 size-3.5" strokeWidth={1.5} />
-              {speedTestProgress?.running
-                ? "Speed test running..."
-                : "Run speed test now"}
-            </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                className="w-full"
+                disabled={
+                  speedRunning ||
+                  Boolean(speedTestProgress?.running) ||
+                  gv.servers.length === 0
+                }
+                onClick={() => void handleRunSpeedTest()}
+              >
+                <Gauge className="mr-1.5 size-3.5" strokeWidth={1.5} />
+                {speedTestProgress?.running
+                  ? "Speed test running..."
+                  : "Run speed test now"}
+              </Button>
+            )}
           </div>
 
           <div className="space-y-2 border-t border-hairline pt-3">

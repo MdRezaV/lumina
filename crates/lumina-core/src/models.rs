@@ -210,7 +210,7 @@ impl Default for GroupAutoPolicy {
     fn default() -> Self {
         Self {
             enabled: false,
-            update_hours: 6,
+            update_hours: 0,
             test_minutes: 60,
             max_latency_ms: 800,
             max_members: 0,

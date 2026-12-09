@@ -620,12 +620,21 @@ async fn handle_command(
         }
         "run_group_policy" => {
             let group_id = str_arg(args, "groupId");
-            let refresh = args.get("refresh").and_then(|v| v.as_bool()).unwrap_or(true);
+            let refresh = args.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false);
             match group_id {
                 Ok(id) => rt
                     .run_group_policy(&id, refresh)
                     .await
                     .map(Value::String),
+                Err(e) => Err(e),
+            }
+        }
+        "cancel_group_policy" => {
+            match str_arg(args, "groupId") {
+                Ok(id) => {
+                    rt.cancel_group_policy(&id).await;
+                    Ok(Value::Null)
+                }
                 Err(e) => Err(e),
             }
         }

@@ -462,8 +462,10 @@ export const api = {
       sizeMb,
       limit,
     }),
-  runGroupPolicy: (groupId: string, refresh = true) =>
+  runGroupPolicy: (groupId: string, refresh = false) =>
     callCommand<string>("run_group_policy", { groupId, refresh }),
+  cancelGroupPolicy: (groupId: string) =>
+    callCommand<void>("cancel_group_policy", { groupId }),
   getGraph: () => callCommand<RoutingGraph>("get_graph"),
   saveGraph: (graph: RoutingGraph, apply = false) =>
     callCommand<GraphSaveResult>("save_graph", { graph, apply }),

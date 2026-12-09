@@ -290,6 +290,7 @@ interface LuminaContextValue {
   saveGroupPolicy: (groupId: string, policy: GroupAutoPolicy) => Promise<void>;
   saveGroupChain: (groupId: string, chain: ChainConfig) => Promise<void>;
   runGroupPolicy: (groupId: string, refresh?: boolean) => Promise<string>;
+  cancelGroupPolicy: (groupId: string) => Promise<void>;
   startGroupSpeedTest: (
     groupId: string,
     direction: SpeedTestDirection,
@@ -1574,7 +1575,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   );
 
   const runGroupPolicy = useCallback(
-    async (groupId: string, refresh = true) => {
+    async (groupId: string, refresh = false) => {
       const summary = await api.runGroupPolicy(groupId, refresh);
       await Promise.all([refreshGroups(), refreshSetups()]);
       showToast(summary, "info");
@@ -1582,6 +1583,10 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     },
     [refreshGroups, refreshSetups, showToast]
   );
+
+  const cancelGroupPolicy = useCallback(async (groupId: string) => {
+    await api.cancelGroupPolicy(groupId);
+  }, []);
 
   const startGroupSpeedTest = useCallback(
     async (
@@ -1786,6 +1791,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       saveGroupPolicy,
       saveGroupChain,
       runGroupPolicy,
+      cancelGroupPolicy,
       startGroupSpeedTest,
       clearLogs,
       downloadCore,
@@ -1870,6 +1876,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       saveGroupPolicy,
       saveGroupChain,
       runGroupPolicy,
+      cancelGroupPolicy,
       startGroupSpeedTest,
       clearLogs,
       downloadCore,

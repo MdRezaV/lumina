@@ -63,6 +63,7 @@ pub struct LuminaRuntime {
     pub speed_test_running: Arc<AtomicBool>,
     pub groups: Arc<Mutex<Vec<ProxyGroup>>>,
     pub group_running: Arc<Mutex<HashSet<String>>>,
+    pub group_cancel: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
     /// The setups that are up.
     pub connected_setups: Arc<Mutex<HashSet<String>>>,
     pub graph: Arc<Mutex<RoutingGraph>>,
@@ -329,6 +330,7 @@ impl LuminaRuntime {
             speed_test_running: Arc::new(AtomicBool::new(false)),
             groups: Arc::new(Mutex::new(groups)),
             group_running: Arc::new(Mutex::new(HashSet::new())),
+            group_cancel: Arc::new(Mutex::new(HashMap::new())),
             connected_setups: Arc::new(Mutex::new(connected)),
             graph: Arc::new(Mutex::new(graph)),
             telemetry: Arc::new(Mutex::new(telemetry)),
@@ -3666,24 +3668,44 @@ impl LuminaRuntime {
             .ok_or_else(|| "Group not found.".to_string())
     }
 
+    /// Cancels an active health / ping test for the given group.
+    pub async fn cancel_group_policy(&self, group_id: &str) {
+        if let Some(tx) = self.group_cancel.lock().await.get(group_id) {
+            let _ = tx.send(true);
+        }
+    }
+
     /// Tests the servers of a group and keeps only the healthy ones.
     pub async fn run_group_policy(
         &self,
         group_id: &str,
         refresh_subscriptions: bool,
     ) -> Result<String, String> {
+        let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
         {
             let mut running = self.group_running.lock().await;
             if !running.insert(group_id.to_string()) {
                 return Err("A run is already in progress for this group.".to_string());
             }
+            self.group_cancel
+                .lock()
+                .await
+                .insert(group_id.to_string(), cancel_tx);
         }
         let _guard = GroupRunningGuard {
             set: Arc::clone(&self.group_running),
             group_id: group_id.to_string(),
         };
-        self.run_group_policy_inner(group_id, refresh_subscriptions)
-            .await
+        let res = tokio::select! {
+            res = self.run_group_policy_inner(group_id, refresh_subscriptions) => res,
+            _ = cancel_rx.changed() => {
+                let summary = "Health test cancelled.".to_string();
+                self.record_group_run(group_id, &summary, false).await;
+                Ok(summary)
+            }
+        };
+        self.group_cancel.lock().await.remove(group_id);
+        res
     }
 
     async fn run_group_policy_inner(
