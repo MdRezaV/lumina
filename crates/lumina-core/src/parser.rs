@@ -888,11 +888,7 @@ fn parse_singbox_json(input: &str) -> Option<Vec<ProxyNode>> {
     let val: Value = serde_json::from_str(input).ok()?;
     let outbounds = if let Some(arr) = val.get("outbounds").and_then(|o| o.as_array()) {
         arr
-    } else if let Some(arr) = val.as_array() {
-        arr
-    } else {
-        return None;
-    };
+    } else { val.as_array()? };
     let mut nodes: Vec<ProxyNode> = outbounds
         .iter()
         .filter_map(parse_singbox_outbound)
