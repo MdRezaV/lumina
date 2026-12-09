@@ -142,9 +142,9 @@ fn build_xray_stream_settings(
             if let Some(fp) = node.tls.fingerprint.as_deref().filter(|s| !s.is_empty()) {
                 tls["fingerprint"] = json!(fp);
             }
-            if node.tls.insecure || settings.allow_insecure {
-                tls["allowInsecure"] = json!(true);
-            }
+            // Note: Xray-core removed `allowInsecure` (replaced by
+            // `verifyPeerCertByName` / `pinnedPeerCertSha256`) and rejects
+            // configs containing it.
             stream["tlsSettings"] = tls;
         }
     } else {
