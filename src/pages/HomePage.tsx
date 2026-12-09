@@ -907,7 +907,9 @@ export function HomePage() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-4">
-                <ThroughputChart down={stats.downSpeed} up={stats.upSpeed} />
+                {settings.enableThroughputChart && (
+                  <ThroughputChart down={stats.downSpeed} up={stats.upSpeed} />
+                )}
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>

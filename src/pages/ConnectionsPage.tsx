@@ -64,7 +64,7 @@ function processBaseName(path: string): string {
 }
 
 export function ConnectionsPage() {
-  const { setups, defaultSetup, showToast } = useLumina();
+  const { setups, defaultSetup, settings, showToast } = useLumina();
   const [setupId, setSetupId] = useState<string | null>(() =>
     loadUiState("connections.setup")
   );
@@ -102,11 +102,12 @@ export function ConnectionsPage() {
 
   useEffect(() => {
     if (!setupId || paused) return;
+    const intervalMs = settings.lowPowerMode ? 4000 : 1500;
     const timer = setInterval(() => {
       void fetchSnapshot();
-    }, 1500);
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [setupId, paused, fetchSnapshot]);
+  }, [setupId, paused, fetchSnapshot, settings.lowPowerMode]);
 
   const handleCloseOne = async (conn: ActiveConnection) => {
     if (!setupId) return;

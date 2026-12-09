@@ -2,7 +2,16 @@ import { useSyncExternalStore } from "react";
 import type { LogEntry, SpeedTestProgress, TrafficStats } from "../types/lumina";
 
 /** How many log lines the live buffer holds. */
-const LOG_BUFFER_SIZE = 600;
+let logBufferSize = 600;
+
+export function setLogBufferSize(nextSize: number): void {
+  const clamped = Math.max(100, Math.min(2000, Math.round(nextSize)));
+  logBufferSize = clamped;
+  if (logsSnapshot.length > clamped) {
+    logsSnapshot = logsSnapshot.slice(logsSnapshot.length - clamped);
+    logChannel.emit();
+  }
+}
 
 /**
  * A log line with a number that never changes. The buffer rolls over, so a
@@ -72,7 +81,7 @@ export function getStatsSnapshot(): TrafficStats {
 
 /** Replaces the whole buffer, as the bootstrap does. */
 export function replaceLogs(entries: LogEntry[]): void {
-  const next = entries.slice(-LOG_BUFFER_SIZE);
+  const next = entries.slice(-logBufferSize);
   const current = logsSnapshot;
   const same =
     next.length === current.length &&
@@ -94,8 +103,8 @@ export function pushLog(entry: LogEntry): void {
   const current = logsSnapshot;
   const live = toLiveEntry(entry);
   logsSnapshot =
-    current.length >= LOG_BUFFER_SIZE
-      ? [...current.slice(current.length - LOG_BUFFER_SIZE + 1), live]
+    current.length >= logBufferSize
+      ? [...current.slice(current.length - logBufferSize + 1), live]
       : [...current, live];
   logChannel.emit();
 }

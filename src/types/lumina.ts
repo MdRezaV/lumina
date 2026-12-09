@@ -268,6 +268,17 @@ export interface AppSettings {
   ruleSets?: RuleSetSubscription[];
   killSwitchEnabled?: boolean;
   networkRules?: NetworkRule[];
+  disableHardwareAcceleration: boolean;
+  disableAnimations: boolean;
+  reduceTransparency: boolean;
+  enableThroughputChart: boolean;
+  lowPowerMode: boolean;
+  statsPollIntervalMs: number;
+  logBufferSize: number;
+  minimalTrayUpdates: boolean;
+  coreMemoryLimitMb: number;
+  coreMaxThreads: number;
+  coreGcPercent: number;
 }
 
 export type ConnectionStatus =

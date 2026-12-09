@@ -293,6 +293,11 @@ export const localService = {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke<AppAutostartStatus>("set_app_autostart_enabled", { enabled });
   },
+  restartApp: async (): Promise<void> => {
+    if (!isTauriRuntime()) return;
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("restart_app");
+  },
 };
 
 export const tray = {

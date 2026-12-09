@@ -687,6 +687,18 @@ fn default_subscription_ua() -> String {
     "Lumina/0.1.0".to_string()
 }
 
+fn default_stats_poll_interval_ms() -> u32 {
+    1000
+}
+
+fn default_log_buffer_size() -> u32 {
+    600
+}
+
+fn default_core_gc_percent() -> u32 {
+    100
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
@@ -815,6 +827,29 @@ pub struct AppSettings {
     pub kill_switch_enabled: bool,
     #[serde(default)]
     pub network_rules: Vec<NetworkRule>,
+    // Performance & hardware options
+    #[serde(default)]
+    pub disable_hardware_acceleration: bool,
+    #[serde(default)]
+    pub disable_animations: bool,
+    #[serde(default)]
+    pub reduce_transparency: bool,
+    #[serde(default = "default_true")]
+    pub enable_throughput_chart: bool,
+    #[serde(default)]
+    pub low_power_mode: bool,
+    #[serde(default = "default_stats_poll_interval_ms")]
+    pub stats_poll_interval_ms: u32,
+    #[serde(default = "default_log_buffer_size")]
+    pub log_buffer_size: u32,
+    #[serde(default)]
+    pub minimal_tray_updates: bool,
+    #[serde(default)]
+    pub core_memory_limit_mb: u32,
+    #[serde(default)]
+    pub core_max_threads: u32,
+    #[serde(default = "default_core_gc_percent")]
+    pub core_gc_percent: u32,
 }
 
 impl Default for AppSettings {
@@ -891,6 +926,17 @@ impl Default for AppSettings {
             rule_sets: Vec::new(),
             kill_switch_enabled: false,
             network_rules: Vec::new(),
+            disable_hardware_acceleration: false,
+            disable_animations: false,
+            reduce_transparency: false,
+            enable_throughput_chart: true,
+            low_power_mode: false,
+            stats_poll_interval_ms: default_stats_poll_interval_ms(),
+            log_buffer_size: default_log_buffer_size(),
+            minimal_tray_updates: false,
+            core_memory_limit_mb: 0,
+            core_max_threads: 0,
+            core_gc_percent: default_core_gc_percent(),
         }
     }
 }

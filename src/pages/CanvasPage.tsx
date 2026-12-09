@@ -396,7 +396,11 @@ function CanvasWorkspace() {
     return edges.map((e) => ({
       ...e,
       hidden: hiddenNodeIds.has(e.source) || hiddenNodeIds.has(e.target),
-      animated: liveOverlay && activeEdgeIds.has(e.id),
+      animated:
+        !settings.disableAnimations &&
+        !settings.lowPowerMode &&
+        liveOverlay &&
+        activeEdgeIds.has(e.id),
     }));
   }, [edges, nodes, liveOverlay, activeEdgeIds]);
 

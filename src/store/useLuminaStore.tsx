@@ -56,6 +56,7 @@ import {
   replaceLogs,
   resetLiveStore,
   setLiveStats,
+  setLogBufferSize,
   setSpeedTestProgress,
 } from "./liveStore";
 
@@ -131,6 +132,17 @@ const DEFAULT_SETTINGS: AppSettings = {
   ruleSets: [],
   killSwitchEnabled: false,
   networkRules: [],
+  disableHardwareAcceleration: false,
+  disableAnimations: false,
+  reduceTransparency: false,
+  enableThroughputChart: true,
+  lowPowerMode: false,
+  statsPollIntervalMs: 1000,
+  logBufferSize: 600,
+  minimalTrayUpdates: false,
+  coreMemoryLimitMb: 0,
+  coreMaxThreads: 0,
+  coreGcPercent: 100,
 };
 
 const VALID_TABS: NavTab[] = [
@@ -214,6 +226,10 @@ interface LuminaContextValue {
   showToast: (message: string, kind?: "info" | "error" | "success") => void;
   dismissToast: () => void;
   previewTheme: (theme: ThemeMode) => void;
+  previewPerformance: (prefs: {
+    disableAnimations: boolean;
+    reduceTransparency: boolean;
+  }) => void;
   refreshBootstrap: () => Promise<void>;
   toggleConnect: () => Promise<void>;
   addProfileFromContent: (name: string, content: string) => Promise<void>;
@@ -322,6 +338,16 @@ export function applyThemeClass(theme: ThemeMode) {
   } else {
     root.classList.add(theme);
   }
+}
+
+export function applyPerformanceClasses(prefs: {
+  disableAnimations: boolean;
+  reduceTransparency: boolean;
+}) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.classList.toggle("no-animations", Boolean(prefs.disableAnimations));
+  root.classList.toggle("reduce-transparency", Boolean(prefs.reduceTransparency));
 }
 
 export function LuminaProvider({ children }: { children: React.ReactNode }) {
@@ -444,7 +470,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       setConnection(data.connection);
       setCoreInfo(data.coreInfo);
       replaceLogs(data.logs);
+      setLogBufferSize(mergedSettings.logBufferSize);
       applyThemeClass(mergedSettings.theme);
+      applyPerformanceClasses(mergedSettings);
       setServiceReachable(true);
     } catch (err) {
       showToast(String(err), "error");
@@ -642,6 +670,10 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     "";
   useEffect(() => {
     const up = serviceReachable && (tunnelStatus === "connected" || someSetupUp);
+    if (settings.minimalTrayUpdates) {
+      void tray.setStatus(up ? "connected" : "disconnected", serviceReachable);
+      return;
+    }
     void tray.updateMenu({
       connected: up,
       reachable: serviceReachable,
@@ -653,7 +685,14 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         isDefault: s.default,
       })),
     });
-  }, [tunnelStatus, someSetupUp, serviceReachable, activeTrayLabel, setups]);
+  }, [
+    tunnelStatus,
+    someSetupUp,
+    serviceReachable,
+    activeTrayLabel,
+    setups,
+    settings.minimalTrayUpdates,
+  ]);
 
   // The service reports the traffic of one second. A single second of a
   // shared connection jumps around too much to read, so the speed that is
@@ -821,6 +860,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     applyThemeClass(settings.theme);
+    applyPerformanceClasses(settings);
+    setLogBufferSize(settings.logBufferSize);
     if (settings.theme !== "system" || typeof window === "undefined" || !window.matchMedia) {
       return;
     }
@@ -828,12 +869,18 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     const onChange = () => applyThemeClass("system");
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
-  }, [settings.theme]);
+  }, [
+    settings.theme,
+    settings.disableAnimations,
+    settings.reduceTransparency,
+    settings.logBufferSize,
+  ]);
 
   // The service keeps the automatic groups healthy on its own: pick up what it
   // did every now and then.
   useEffect(() => {
     if (!isAuthorized) return;
+    const intervalMs = settings.lowPowerMode ? 90000 : 30000;
     const id = setInterval(() => {
       api
         .getGroups()
@@ -848,9 +895,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         .catch(() => {
           // ignore transient errors
         });
-    }, 30000);
+    }, intervalMs);
     return () => clearInterval(id);
-  }, [isAuthorized]);
+  }, [isAuthorized, settings.lowPowerMode]);
 
   useEffect(() => {
     if (connection.status !== "connected" || !settings.autoSelect) {
@@ -878,12 +925,13 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       }
     };
     poll();
-    const id = setInterval(poll, 4000);
+    const intervalMs = settings.lowPowerMode ? 12000 : 4000;
+    const id = setInterval(poll, intervalMs);
     return () => {
       cancelled = true;
       clearInterval(id);
     };
-  }, [connection.status, settings.autoSelect]);
+  }, [connection.status, settings.autoSelect, settings.lowPowerMode]);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? null,
@@ -1316,6 +1364,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     saveLocalUiPrefs(next);
     setSettings(next);
     applyThemeClass(next.theme);
+    applyPerformanceClasses(next);
+    setLogBufferSize(next.logBufferSize);
     const saved = await api.saveSettings(next);
     const merged: AppSettings = {
       ...DEFAULT_SETTINGS,
@@ -1325,6 +1375,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     saveLocalUiPrefs(merged);
     setSettings(merged);
     applyThemeClass(merged.theme);
+    applyPerformanceClasses(merged);
+    setLogBufferSize(merged.logBufferSize);
     if (coreConfigChanged) {
       try {
         const info = await api.getCoreInfo();
@@ -1701,6 +1753,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       showToast,
       dismissToast,
       previewTheme: applyThemeClass,
+      previewPerformance: applyPerformanceClasses,
       refreshBootstrap,
       toggleConnect,
       addProfileFromContent,

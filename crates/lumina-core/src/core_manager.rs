@@ -634,6 +634,19 @@ pub async fn start_core(
         }
     }
 
+    if settings.core_memory_limit_mb > 0 {
+        let limit_mb = settings.core_memory_limit_mb.clamp(16, 16384);
+        cmd.env("GOMEMLIMIT", format!("{limit_mb}MiB"));
+    }
+    if settings.core_max_threads > 0 {
+        let threads = settings.core_max_threads.clamp(1, 64);
+        cmd.env("GOMAXPROCS", threads.to_string());
+    }
+    if settings.core_gc_percent > 0 && settings.core_gc_percent != 100 {
+        let gc = settings.core_gc_percent.clamp(20, 400);
+        cmd.env("GOGC", gc.to_string());
+    }
+
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn {label}: {e}"))?;
@@ -711,6 +724,7 @@ pub async fn start_core(
     let stats_core_type = core_type.clone();
     let stats_setup_id = setup_id.clone();
     let stats_clash_secret = clash_secret.clone();
+    let stats_interval_ms = settings.stats_poll_interval_ms.clamp(250, 10_000) as u64;
 
     // Stamp Connected + Child BEFORE spawning stats_task so stats_task never sees a stale Disconnected state.
     {
@@ -771,6 +785,8 @@ pub async fn start_core(
                 let mut total_up: u64 = 0;
                 let mut total_down: u64 = 0;
                 let url = format!("http://127.0.0.1:{api_port}/traffic");
+                let emit_interval = Duration::from_millis(stats_interval_ms);
+                let mut last_emit = std::time::Instant::now() - emit_interval;
 
                 loop {
                     let mut req = client.get(&url);
@@ -795,16 +811,19 @@ pub async fn start_core(
                                     if let Ok(t) = serde_json::from_str::<ClashTraffic>(trimmed) {
                                         total_up += t.up;
                                         total_down += t.down;
-                                        let uptime = (Utc::now().timestamp() - now_ts).max(0) as u64;
-                                        let stats = TrafficStats {
-                                            up_speed: t.up,
-                                            down_speed: t.down,
-                                            total_up,
-                                            total_down,
-                                            uptime_secs: uptime,
-                                            setup_id: stats_setup_id.clone(),
-                                        };
-                                        let _ = events_for_stats.send(LuminaEvent::Stats(stats));
+                                        if last_emit.elapsed() >= emit_interval {
+                                            last_emit = std::time::Instant::now();
+                                            let uptime = (Utc::now().timestamp() - now_ts).max(0) as u64;
+                                            let stats = TrafficStats {
+                                                up_speed: t.up,
+                                                down_speed: t.down,
+                                                total_up,
+                                                total_down,
+                                                uptime_secs: uptime,
+                                                setup_id: stats_setup_id.clone(),
+                                            };
+                                            let _ = events_for_stats.send(LuminaEvent::Stats(stats));
+                                        }
                                     }
                                 }
                             }
@@ -823,9 +842,10 @@ pub async fn start_core(
                 let mut prev_up: u64 = 0;
                 let mut prev_down: u64 = 0;
                 let server_arg = format!("127.0.0.1:{api_port}");
+                let poll_interval = Duration::from_millis(stats_interval_ms.max(500));
 
                 loop {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    tokio::time::sleep(poll_interval).await;
 
                     if !check_child_exit().await {
                         break;

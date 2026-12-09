@@ -134,9 +134,11 @@ export function LogsPage() {
     scrollTimerRef.current = setTimeout(() => {
       scrollTimerRef.current = null;
       lastScrollAtRef.current = Date.now();
-      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+      bottomRef.current?.scrollIntoView({
+        behavior: settings.disableAnimations ? "auto" : "smooth",
+      });
     }, wait);
-  }, [lastSeq, paused]);
+  }, [lastSeq, paused, settings.disableAnimations]);
 
   useEffect(
     () => () => {

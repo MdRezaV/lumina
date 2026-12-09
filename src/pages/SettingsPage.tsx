@@ -71,6 +71,7 @@ const THEME_OPTIONS: {
 
 const SECTIONS = [
   { id: "general", label: "General" },
+  { id: "performance", label: "Performance & hardware" },
   { id: "inbound", label: "Inbound & listener" },
   { id: "connection", label: "Connection & routing" },
   { id: "dns", label: "DNS & TLS" },
@@ -84,6 +85,7 @@ export function SettingsPage() {
     settings,
     saveSettings,
     previewTheme,
+    previewPerformance,
     coreInfo,
     downloadCore,
     showToast,
@@ -135,6 +137,14 @@ export function SettingsPage() {
   isDirtyRef.current = isDirty;
   const savedThemeRef = useRef(settings.theme);
   savedThemeRef.current = settings.theme;
+  const savedPerfRef = useRef({
+    disableAnimations: settings.disableAnimations,
+    reduceTransparency: settings.reduceTransparency,
+  });
+  savedPerfRef.current = {
+    disableAnimations: settings.disableAnimations,
+    reduceTransparency: settings.reduceTransparency,
+  };
 
   useEffect(() => {
     if (!isDirtyRef.current) {
@@ -149,8 +159,9 @@ export function SettingsPage() {
   useEffect(
     () => () => {
       previewTheme(savedThemeRef.current);
+      previewPerformance(savedPerfRef.current);
     },
-    [previewTheme],
+    [previewTheme, previewPerformance],
   );
 
   const update = <K extends keyof AppSettings>(key: K, val: AppSettings[K]) => {
@@ -178,6 +189,11 @@ export function SettingsPage() {
       speedTestTimeoutSecs: clampInt(draft.speedTestTimeoutSecs, 5, 300, settings.speedTestTimeoutSecs),
       urlTestIntervalSecs: clampInt(draft.urlTestIntervalSecs, 30, 86400, settings.urlTestIntervalSecs),
       muxMaxConnections: clampInt(draft.muxMaxConnections, 1, 64, settings.muxMaxConnections),
+      statsPollIntervalMs: clampInt(draft.statsPollIntervalMs, 250, 10000, settings.statsPollIntervalMs),
+      logBufferSize: clampInt(draft.logBufferSize, 100, 2000, settings.logBufferSize),
+      coreMemoryLimitMb: clampInt(draft.coreMemoryLimitMb, 0, 16384, settings.coreMemoryLimitMb),
+      coreMaxThreads: clampInt(draft.coreMaxThreads, 0, 64, settings.coreMaxThreads),
+      coreGcPercent: clampInt(draft.coreGcPercent, 20, 400, settings.coreGcPercent),
     };
     setSaving(true);
     try {
@@ -410,6 +426,297 @@ export function SettingsPage() {
                       ]}
                       className="w-full sm:w-44"
                       ariaLabel="Default server sort"
+                    />
+                  </Field>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* --------------------------------------- performance */}
+            <Card id="performance" className="gap-0 py-0 scroll-mt-4 shadow-none">
+              <CardContent className="flex flex-col gap-5 p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-heading text-base font-semibold">
+                      Performance &amp; hardware
+                    </h2>
+                    <p className="mt-0.5 text-[13px] text-muted-foreground">
+                      Tune GPU rendering, UI animations, polling cadence, and core
+                      resource limits.
+                    </p>
+                  </div>
+                  {localService.isAvailable() && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void localService.restartApp()}
+                    >
+                      <RotateCw data-icon="inline-start" />
+                      Restart UI
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex flex-col divide-y divide-hairline">
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Disable hardware acceleration</FieldTitle>
+                      <FieldDescription>
+                        Use software rendering instead of GPU compositing.
+                        Helpful for graphics driver glitches or lowering GPU
+                        memory usage. Requires restarting Lumina UI.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.disableHardwareAcceleration}
+                      onCheckedChange={(val) =>
+                        update("disableHardwareAcceleration", val)
+                      }
+                      aria-label="Disable hardware acceleration"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Disable animations</FieldTitle>
+                      <FieldDescription>
+                        Turn off UI transitions, spinners, smooth scrolling, and
+                        live graph edge animations across the app.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.disableAnimations}
+                      onCheckedChange={(val) => {
+                        update("disableAnimations", val);
+                        previewPerformance({
+                          disableAnimations: val,
+                          reduceTransparency: draft.reduceTransparency,
+                        });
+                      }}
+                      aria-label="Disable animations"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Reduce transparency &amp; blur</FieldTitle>
+                      <FieldDescription>
+                        Disable backdrop blur effects on headers and modal
+                        overlays to lower compositor and GPU load.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.reduceTransparency}
+                      onCheckedChange={(val) => {
+                        update("reduceTransparency", val);
+                        previewPerformance({
+                          disableAnimations: draft.disableAnimations,
+                          reduceTransparency: val,
+                        });
+                      }}
+                      aria-label="Reduce transparency and blur"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Live throughput chart</FieldTitle>
+                      <FieldDescription>
+                        Render the real-time traffic sparkline on the Home
+                        dashboard. Disable to avoid periodic SVG redraws.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.enableThroughputChart}
+                      onCheckedChange={(val) =>
+                        update("enableThroughputChart", val)
+                      }
+                      aria-label="Live throughput chart"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Low-power UI mode</FieldTitle>
+                      <FieldDescription>
+                        Throttle background polling for groups, auto-selected
+                        nodes, and active connections to reduce CPU wakeups.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.lowPowerMode}
+                      onCheckedChange={(val) => update("lowPowerMode", val)}
+                      aria-label="Low-power UI mode"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Minimal system tray updates</FieldTitle>
+                      <FieldDescription>
+                        Update only the tray status icon instead of rebuilding
+                        the full setup menu on state changes.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      checked={draft.minimalTrayUpdates}
+                      onCheckedChange={(val) =>
+                        update("minimalTrayUpdates", val)
+                      }
+                      aria-label="Minimal system tray updates"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3 max-sm:flex-col max-sm:items-stretch max-sm:gap-2"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Traffic stats interval (ms)</FieldTitle>
+                      <FieldDescription>
+                        How often the core emits traffic counters
+                        (250–10,000 ms). Higher values reduce background CPU
+                        usage.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Input
+                      type="number"
+                      min={250}
+                      max={10000}
+                      step={100}
+                      value={draft.statsPollIntervalMs}
+                      onChange={(e) =>
+                        update(
+                          "statsPollIntervalMs",
+                          Number(e.target.value) || 1000,
+                        )
+                      }
+                      className="w-full font-mono tabular-nums sm:w-28"
+                      aria-label="Traffic stats interval in milliseconds"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3 max-sm:flex-col max-sm:items-stretch max-sm:gap-2"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Live log buffer size</FieldTitle>
+                      <FieldDescription>
+                        Maximum log lines retained in UI memory (100–2,000).
+                        Lower values reduce memory footprint.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Input
+                      type="number"
+                      min={100}
+                      max={2000}
+                      step={100}
+                      value={draft.logBufferSize}
+                      onChange={(e) =>
+                        update("logBufferSize", Number(e.target.value) || 600)
+                      }
+                      className="w-full font-mono tabular-nums sm:w-28"
+                      aria-label="Live log buffer size"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3 max-sm:flex-col max-sm:items-stretch max-sm:gap-2"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Core memory limit (MiB)</FieldTitle>
+                      <FieldDescription>
+                        Soft Go runtime memory limit (GOMEMLIMIT) for sing-box /
+                        Xray. Set to 0 for unlimited. Applies on next connect.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={16384}
+                      step={32}
+                      value={draft.coreMemoryLimitMb}
+                      onChange={(e) =>
+                        update(
+                          "coreMemoryLimitMb",
+                          Math.max(0, Number(e.target.value) || 0),
+                        )
+                      }
+                      className="w-full font-mono tabular-nums sm:w-28"
+                      aria-label="Core memory limit in MiB"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3 max-sm:flex-col max-sm:items-stretch max-sm:gap-2"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Core max CPU threads</FieldTitle>
+                      <FieldDescription>
+                        Maximum OS threads (GOMAXPROCS) the proxy core may use.
+                        Set to 0 to use all available cores.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={64}
+                      value={draft.coreMaxThreads}
+                      onChange={(e) =>
+                        update(
+                          "coreMaxThreads",
+                          Math.max(0, Number(e.target.value) || 0),
+                        )
+                      }
+                      className="w-full font-mono tabular-nums sm:w-28"
+                      aria-label="Core max CPU threads"
+                    />
+                  </Field>
+
+                  <Field
+                    orientation="horizontal"
+                    className="items-center justify-between gap-6 py-3 max-sm:flex-col max-sm:items-stretch max-sm:gap-2"
+                  >
+                    <FieldContent>
+                      <FieldTitle>Core GC target (%)</FieldTitle>
+                      <FieldDescription>
+                        Go garbage collector target percentage (20–400, default
+                        100). Lower values save RAM; higher values reduce GC
+                        pauses.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Input
+                      type="number"
+                      min={20}
+                      max={400}
+                      step={10}
+                      value={draft.coreGcPercent}
+                      onChange={(e) =>
+                        update("coreGcPercent", Number(e.target.value) || 100)
+                      }
+                      className="w-full font-mono tabular-nums sm:w-28"
+                      aria-label="Core GC target percentage"
                     />
                   </Field>
                 </div>

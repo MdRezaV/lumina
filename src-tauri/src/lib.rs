@@ -183,6 +183,44 @@ fn should_minimize_to_tray() -> bool {
         .unwrap_or(true)
 }
 
+fn should_disable_hardware_acceleration() -> bool {
+    Storage::new(service::default_data_dir())
+        .map(|s| s.load_settings().disable_hardware_acceleration)
+        .unwrap_or(false)
+}
+
+fn apply_hardware_acceleration_setting() {
+    if !should_disable_hardware_acceleration() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
+            std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+        }
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+        if !existing.contains("--disable-gpu") {
+            let next = if existing.trim().is_empty() {
+                "--disable-gpu --disable-gpu-compositing".to_string()
+            } else {
+                format!("{existing} --disable-gpu --disable-gpu-compositing")
+            };
+            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", next);
+        }
+    }
+}
+
+#[tauri::command]
+fn restart_app(app: AppHandle) {
+    app.restart();
+}
+
 #[tauri::command]
 async fn get_local_service_status() -> ServiceStatus {
     tauri::async_runtime::spawn_blocking(service::service_status)
@@ -263,6 +301,7 @@ fn extract_deep_link(args: &[String]) -> Option<String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    apply_hardware_acceleration_setting();
     tauri::Builder::default()
         // Keep a single client: a second launch hands over to the running one
         // and brings its window forward instead of opening a new one.
@@ -386,6 +425,7 @@ pub fn run() {
             set_app_autostart_enabled,
             set_tray_state,
             update_tray_menu,
+            restart_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while building Lumina UI");
