@@ -132,6 +132,36 @@ fn bin_name(core_type: &CoreType) -> &'static str {
     }
 }
 
+/// Validates a user-configured custom core binary path to prevent executing
+/// arbitrary unrelated binaries.
+pub fn validate_custom_core_path(core_type: &CoreType, raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Custom core path cannot be empty.".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_file() {
+        return Err(format!("Custom core binary does not exist: {}", path.display()));
+    }
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let valid_name = match core_type {
+        CoreType::SingBox => fname.starts_with("sing-box"),
+        CoreType::Xray => fname.starts_with("xray"),
+        CoreType::PattCore => fname.starts_with("xray") || fname.starts_with("pattcore"),
+    };
+    if !valid_name {
+        return Err(format!(
+            "Custom core binary name '{}' does not match {:?}",
+            fname, core_type
+        ));
+    }
+    Ok(path)
+}
+
 pub fn find_core_binary(
     app_data_dir: &Path,
     settings: &AppSettings,
@@ -143,9 +173,12 @@ pub fn find_core_binary(
         CoreType::PattCore => settings.custom_pattcore_path.as_deref(),
     };
     if let Some(custom_path) = custom {
-        let p = PathBuf::from(custom_path.trim());
-        if p.is_file() {
-            return Some(p);
+        let trimmed = custom_path.trim();
+        if !trimmed.is_empty() {
+            if let Ok(valid) = validate_custom_core_path(core_type, trimmed) {
+                return Some(valid);
+            }
+            return None;
         }
     }
 
@@ -307,7 +340,17 @@ pub async fn download_core_binary(
         CoreType::PattCore => "patterniha/Xray-core",
     };
     let repo_url = match tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        Some(t) => format!("https://api.github.com/repos/{repo}/releases/tags/{t}"),
+        Some(t) => {
+            if t.len() > 128
+                || t.contains("..")
+                || !t
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                return Err(format!("Invalid release tag: {t}"));
+            }
+            format!("https://api.github.com/repos/{repo}/releases/tags/{t}")
+        }
         None => format!("https://api.github.com/repos/{repo}/releases/latest"),
     };
 
@@ -370,6 +413,14 @@ pub async fn download_core_binary(
             "core",
             format!("Downloading {} ({})...", asset.name, release.tag_name),
         );
+    }
+
+    let expected_url_prefix = format!("https://github.com/{repo}/releases/download/");
+    if !asset.browser_download_url.starts_with(&expected_url_prefix) {
+        return Err(format!(
+            "Refusing to download release asset from unexpected URL: {}",
+            asset.browser_download_url
+        ));
     }
 
     let bytes = client
@@ -494,7 +545,7 @@ pub async fn start_core(
     let config_path = app_data_dir.join(&config_name);
     let config_str = serde_json::to_string_pretty(&config_json)
         .map_err(|e| format!("Failed to serialize {label} config: {e}"))?;
-    fs::write(&config_path, config_str)
+    crate::storage::write_atomic_bytes(&config_path, config_str.as_bytes())
         .map_err(|e| format!("Failed to write {config_name}: {e}"))?;
 
     {

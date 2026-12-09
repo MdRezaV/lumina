@@ -1,9 +1,56 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::models::{AppSettings, PersistedState, Profile, ProxyGroup, RouteRule, Setup};
+
+/// Atomically writes `content` to `target` using a unique temporary file,
+/// `0o600` permissions on Unix, and `sync_all()` before renaming.
+pub fn write_atomic_bytes(target: &Path, content: &[u8]) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("Invalid target path {}", target.display()))?;
+    fs::create_dir_all(parent).map_err(|e| format!("Failed to ensure parent dir: {e}"))?;
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data");
+    let tmp = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("Failed to create temp file {}: {e}", tmp.display()))?;
+    if let Err(e) = file.write_all(content).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed to write temp file {}: {e}", tmp.display()));
+    }
+    drop(file);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Failed to set permissions on {}: {e}", tmp.display()));
+        }
+    }
+
+    if let Err(e) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed to commit file {}: {e}", target.display()));
+    }
+    Ok(())
+}
 
 pub struct Storage {
     base_dir: PathBuf,
@@ -22,12 +69,25 @@ impl Storage {
 
     fn read_json_or_default<T: DeserializeOwned + Default>(&self, file_name: &str) -> T {
         let path = self.base_dir.join(file_name);
-        if !path.exists() {
-            return T::default();
-        }
         match fs::read_to_string(&path) {
-            Ok(content) => serde_json::from_str::<T>(&content).unwrap_or_default(),
-            Err(_) => T::default(),
+            Ok(content) => match serde_json::from_str::<T>(&content) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    eprintln!(
+                        "lumina: failed to parse {}: {e}; backing up corrupt file",
+                        path.display()
+                    );
+                    let ts = chrono::Utc::now().timestamp();
+                    let backup = self.base_dir.join(format!("{file_name}.corrupt.{ts}"));
+                    let _ = fs::rename(&path, &backup);
+                    T::default()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
+            Err(e) => {
+                eprintln!("lumina: failed to read {}: {e}", path.display());
+                T::default()
+            }
         }
     }
 
@@ -35,14 +95,9 @@ impl Storage {
         fs::create_dir_all(&self.base_dir)
             .map_err(|e| format!("Failed to ensure app data dir: {e}"))?;
         let target = self.base_dir.join(file_name);
-        let tmp = self.base_dir.join(format!("{file_name}.tmp"));
         let json = serde_json::to_string_pretty(value)
             .map_err(|e| format!("Failed to serialize {file_name}: {e}"))?;
-        fs::write(&tmp, json)
-            .map_err(|e| format!("Failed to write temp file {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &target)
-            .map_err(|e| format!("Failed to commit file {}: {e}", target.display()))?;
-        Ok(())
+        write_atomic_bytes(&target, json.as_bytes())
     }
 
     pub fn load_profiles(&self) -> Vec<Profile> {

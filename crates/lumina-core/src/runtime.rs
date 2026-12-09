@@ -2651,8 +2651,17 @@ impl LuminaRuntime {
     }
 
     pub async fn save_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {
-        self.storage.save_settings(&settings)?;
+        if let Some(p) = settings.custom_core_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            crate::core_manager::validate_custom_core_path(&CoreType::SingBox, p)?;
+        }
+        if let Some(p) = settings.custom_xray_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            crate::core_manager::validate_custom_core_path(&CoreType::Xray, p)?;
+        }
+        if let Some(p) = settings.custom_pattcore_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            crate::core_manager::validate_custom_core_path(&CoreType::PattCore, p)?;
+        }
         let mut guard = self.settings.lock().await;
+        self.storage.save_settings(&settings)?;
         *guard = settings.clone();
         Ok(settings)
     }

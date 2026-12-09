@@ -93,7 +93,7 @@ app_args=()
 if [[ $build_app -eq 1 ]]; then
   # Match the process name, not the path: the path prefix also matches the
   # "luminad" daemon, and killing the wrong one breaks the tunnel.
-  app_pid=$(pgrep -x lumina | head -n 1 || true)
+  app_pid=$(pgrep -u "$(id -u)" -x lumina | head -n 1 || true)
   if [[ -n $app_pid ]]; then
     mapfile -d '' -t app_args < "/proc/$app_pid/cmdline" || app_args=()
     # Drop the binary itself, keep the flags.
@@ -122,7 +122,7 @@ if [[ $build_app -eq 1 && -n $app_pid ]]; then
   kill -9 "$app_pid" 2>/dev/null || true
   setsid nohup "$install_dir/bin/lumina" "${app_args[@]}" >/dev/null 2>&1 &
   sleep 1
-  if pgrep -x lumina >/dev/null; then
+  if pgrep -u "$(id -u)" -x lumina >/dev/null; then
     note 'desktop app running'
   else
     note 'warning: the desktop app did not come back up; start it with: lumina'

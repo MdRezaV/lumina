@@ -72,9 +72,19 @@ pub fn install_unit() -> Result<PathBuf, String> {
         .parent()
         .map(|dir| dir.join("..").join("web"))
         .filter(|dir| dir.is_dir());
+    let bin_str = bin.display().to_string();
+    if bin_str.contains('\n') || bin_str.contains('\r') {
+        return Err("Invalid luminad binary path containing newline.".to_string());
+    }
     let exec_start = match web_dir {
-        Some(dir) => format!("{} serve --web-dir {}", bin.display(), dir.display()),
-        None => format!("{} serve", bin.display()),
+        Some(dir) => {
+            let dir_str = dir.display().to_string();
+            if dir_str.contains('\n') || dir_str.contains('\r') {
+                return Err("Invalid web directory path containing newline.".to_string());
+            }
+            format!("\"{bin_str}\" serve --web-dir \"{dir_str}\"")
+        }
+        None => format!("\"{bin_str}\" serve"),
     };
 
     let content = format!(
@@ -239,18 +249,30 @@ fn autostart_file_enabled(path: &std::path::Path) -> bool {
     !switched_off
 }
 
+fn quote_desktop_exec(raw: &str) -> String {
+    if raw.chars().any(char::is_whitespace) {
+        format!("\"{raw}\"")
+    } else {
+        raw.to_string()
+    }
+}
+
 fn write_autostart_file(path: &std::path::Path, exec: &str) -> Result<(), String> {
+    if exec.contains('\n') || exec.contains('\r') {
+        return Err("Invalid executable path containing newline.".to_string());
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create autostart dir: {e}"))?;
     }
 
+    let quoted = quote_desktop_exec(exec);
     let content = format!(
         "{AUTOSTART_MARKER}\n\
          [Desktop Entry]\n\
          Type=Application\n\
          Name=Lumina\n\
          Comment=Proxy client\n\
-         Exec={exec} --minimized\n\
+         Exec={quoted} --minimized\n\
          Icon=lumina\n\
          Terminal=false\n\
          X-GNOME-Autostart-enabled=true\n"

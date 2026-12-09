@@ -225,7 +225,7 @@ fn set_password_cli(args: &[String]) -> Result<(), String> {
 
 fn clear_password_cli() -> Result<(), String> {
     let auth = AuthManager::new(default_data_dir())?;
-    auth.disable(None)?;
+    auth.disable_unchecked()?;
     println!("Login authentication disabled.");
     Ok(())
 }

@@ -120,7 +120,7 @@ if [[ $uninstall -eq 1 ]]; then
   profile_file=${HOME}/.profile
   if [[ -f $profile_file ]] && grep -Fq "$path_marker" "$profile_file"; then
     temp_profile="$profile_file.lumina-tmp.$$"
-    sed "/$path_marker/,/$path_marker_end/d" "$profile_file" >"$temp_profile"
+    sed "\|$path_marker|,\|$path_marker_end|d" "$profile_file" >"$temp_profile"
     mv -f -- "$temp_profile" "$profile_file"
     note "removed PATH entry from $profile_file"
   fi
@@ -252,7 +252,7 @@ Type=Application
 Name=Lumina
 GenericName=Proxy Client
 Comment=Cross-platform proxy client with a sing-box core
-Exec=$bin_dir/lumina
+Exec="$bin_dir/lumina"
 Icon=lumina
 Terminal=false
 Categories=Network;Utility;
@@ -278,7 +278,7 @@ if [[ $with_autostart -eq 1 && $server_only -eq 0 ]]; then
 Type=Application
 Name=Lumina
 Comment=Proxy client
-Exec=$bin_dir/lumina --minimized
+Exec="$bin_dir/lumina" --minimized
 Icon=lumina
 Terminal=false
 X-GNOME-Autostart-enabled=true

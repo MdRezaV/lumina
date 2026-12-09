@@ -18,6 +18,7 @@ const SESSION_SHORT_SECS: i64 = 12 * 3600;
 const SESSION_REMEMBER_SECS: i64 = 30 * 24 * 3600;
 const FAILURE_WINDOW_SECS: u64 = 15 * 60;
 const MAX_ATTEMPTS_BEFORE_LOCK: u32 = 5;
+const MAX_TRACKED_IPS: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -51,10 +52,35 @@ struct BruteForceGuard {
 }
 
 impl BruteForceGuard {
-    fn check_locked(&mut self, ip: IpAddr) -> Option<u64> {
-        let now = Instant::now();
+    fn prune(&mut self, now: Instant) {
         self.global_failures
             .retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+        self.by_ip.retain(|_, entry| {
+            let locked = entry.locked_until.map(|u| now < u).unwrap_or(false);
+            let active_window = entry
+                .window_start
+                .map(|w| now.duration_since(w) <= Duration::from_secs(FAILURE_WINDOW_SECS))
+                .unwrap_or(false);
+            locked || active_window
+        });
+        if self.by_ip.len() >= MAX_TRACKED_IPS {
+            // Evict oldest/unlocked entries so the map stays bounded.
+            let drop_keys: Vec<IpAddr> = self
+                .by_ip
+                .iter()
+                .filter(|(_, e)| e.locked_until.map(|u| now >= u).unwrap_or(true))
+                .take(self.by_ip.len() / 4 + 1)
+                .map(|(k, _)| *k)
+                .collect();
+            for k in drop_keys {
+                self.by_ip.remove(&k);
+            }
+        }
+    }
+
+    fn check_locked(&mut self, ip: IpAddr) -> Option<u64> {
+        let now = Instant::now();
+        self.prune(now);
         if self.global_failures.len() >= 60 {
             return Some(30);
         }
@@ -72,6 +98,7 @@ impl BruteForceGuard {
 
     fn record_failure(&mut self, ip: IpAddr) -> Option<u64> {
         let now = Instant::now();
+        self.prune(now);
         self.global_failures.push(now);
         let entry = self.by_ip.entry(ip).or_default();
         if entry
@@ -144,16 +171,8 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-fn write_secret_file(path: &PathBuf, content: &str) -> Result<(), String> {
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, content).map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    }
-    fs::rename(&tmp, path).map_err(|e| format!("Failed to commit {}: {e}", path.display()))?;
-    Ok(())
+fn write_secret_file(path: &std::path::Path, content: &str) -> Result<(), String> {
+    crate::storage::write_atomic_bytes(path, content.as_bytes())
 }
 
 impl AuthManager {
@@ -163,10 +182,21 @@ impl AuthManager {
         let auth_path = base_dir.join("auth.json");
         let sessions_path = base_dir.join("sessions.json");
 
-        let auth: StoredAuth = fs::read_to_string(&auth_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let auth: StoredAuth = match fs::read_to_string(&auth_path) {
+            Ok(s) => serde_json::from_str(&s).map_err(|e| {
+                format!(
+                    "Refusing to start: auth config {} is corrupted ({e})",
+                    auth_path.display()
+                )
+            })?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => StoredAuth::default(),
+            Err(e) => {
+                return Err(format!(
+                    "Refusing to start: failed to read auth config {}: {e}",
+                    auth_path.display()
+                ));
+            }
+        };
 
         let now = Utc::now().timestamp();
         let sessions: Vec<StoredSession> = fs::read_to_string(&sessions_path)
@@ -198,7 +228,8 @@ impl AuthManager {
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.state.lock().map(|s| s.enabled).unwrap_or(false)
+        // Fail closed if the state mutex is poisoned.
+        self.state.lock().map(|s| s.enabled).unwrap_or(true)
     }
 
     pub fn status(&self, token: Option<&str>) -> AuthStatus {
@@ -216,7 +247,7 @@ impl AuthManager {
             auth_required: user.is_none(),
             authenticated: user.is_some(),
             enabled: true,
-            username: user.or_else(|| Some(auth.username.clone())),
+            username: user,
         }
     }
 
@@ -252,15 +283,23 @@ impl AuthManager {
             ));
         }
 
-        let valid = {
+        let (stored_user, stored_hash, salt_bytes) = {
             let auth = self.state.lock().unwrap();
             if !auth.enabled {
                 return Err("Login authentication is not enabled.".to_string());
             }
-            let salt_bytes = hex::decode(&auth.salt).unwrap_or_default();
-            let candidate = hash_password(password, &salt_bytes);
-            auth.username == username.trim() && constant_time_eq(&auth.password_hash, &candidate)
+            (
+                auth.username.clone(),
+                auth.password_hash.clone(),
+                hex::decode(&auth.salt).unwrap_or_default(),
+            )
         };
+
+        let pwd_owned = password.to_string();
+        let candidate = tokio::task::spawn_blocking(move || hash_password(&pwd_owned, &salt_bytes))
+            .await
+            .map_err(|e| format!("Password verification failed: {e}"))?;
+        let valid = stored_user == username.trim() && constant_time_eq(&stored_hash, &candidate);
 
         if !valid {
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -368,19 +407,30 @@ impl AuthManager {
         Ok(())
     }
 
-    pub fn disable(&self, current_password: Option<&str>) -> Result<(), String> {
-        {
+    pub fn disable(&self, current_password: &str) -> Result<(), String> {
+        let (enabled, stored_hash, salt_bytes) = {
             let auth = self.state.lock().unwrap();
-            if auth.enabled {
-                if let Some(pwd) = current_password {
-                    let salt_bytes = hex::decode(&auth.salt).unwrap_or_default();
-                    let candidate = hash_password(pwd, &salt_bytes);
-                    if !constant_time_eq(&auth.password_hash, &candidate) {
-                        return Err("Current password is incorrect.".to_string());
-                    }
-                }
+            (
+                auth.enabled,
+                auth.password_hash.clone(),
+                hex::decode(&auth.salt).unwrap_or_default(),
+            )
+        };
+        if enabled {
+            if current_password.is_empty() {
+                return Err("Current password is required.".to_string());
+            }
+            let candidate = hash_password(current_password, &salt_bytes);
+            if !constant_time_eq(&stored_hash, &candidate) {
+                return Err("Current password is incorrect.".to_string());
             }
         }
+        self.disable_unchecked()
+    }
+
+    /// Disables authentication without verifying the current password.
+    /// Intended strictly for the local `luminad clear-password` CLI command.
+    pub fn disable_unchecked(&self) -> Result<(), String> {
         let cleared = StoredAuth::default();
         self.save_auth(&cleared)?;
         *self.state.lock().unwrap() = cleared;
@@ -441,6 +491,25 @@ mod tests {
         // Even correct password is rejected while locked
         let still_locked = mgr.login(ip, "admin", "correcthorse", false).await.unwrap_err();
         assert!(still_locked.contains("Too many failed"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disable_requires_valid_password_and_corrupt_auth_fails_closed() {
+        let dir = temp_auth_dir("disable-and-corrupt");
+        let mgr = AuthManager::new(dir.clone()).unwrap();
+        mgr.set_password("admin", "secret1234").unwrap();
+
+        assert!(mgr.disable("").is_err());
+        assert!(mgr.disable("wrongpass").is_err());
+        assert!(mgr.is_enabled());
+        assert!(mgr.disable("secret1234").is_ok());
+        assert!(!mgr.is_enabled());
+
+        // Corrupt auth.json must fail closed rather than defaulting to enabled=false
+        fs::write(dir.join("auth.json"), "{ not valid json").unwrap();
+        assert!(AuthManager::new(dir.clone()).is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

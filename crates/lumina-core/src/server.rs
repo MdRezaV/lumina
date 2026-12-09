@@ -120,13 +120,15 @@ fn extract_token(headers: &HeaderMap, query_token: Option<&str>) -> Option<Strin
 }
 
 fn client_ip(headers: &HeaderMap, addr: SocketAddr) -> IpAddr {
-    if let Some(fwd) = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .and_then(|s| s.trim().parse::<IpAddr>().ok())
-    {
-        return fwd;
+    if addr.ip().is_loopback() {
+        if let Some(fwd) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .and_then(|s| s.trim().parse::<IpAddr>().ok())
+        {
+            return fwd;
+        }
     }
     addr.ip()
 }
@@ -171,9 +173,15 @@ async fn auth_login(
         .await
     {
         Ok(res) => {
+            let is_https = headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.eq_ignore_ascii_case("https"))
+                .unwrap_or(false);
+            let secure_attr = if is_https { "; Secure" } else { "" };
             let cookie = format!(
-                "{COOKIE_NAME}={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
-                res.token, res.max_age_secs
+                "{COOKIE_NAME}={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{}",
+                res.token, res.max_age_secs, secure_attr
             );
             let mut resp = ok_json(&res);
             if let Ok(val) = HeaderValue::from_str(&cookie) {
@@ -247,7 +255,10 @@ async fn auth_disable(
     if let Err(resp) = check_auth(&rt, &headers, None) {
         return resp;
     }
-    match rt.auth.disable(req.current_password.as_deref()) {
+    let Some(pwd) = req.current_password.as_deref().filter(|p| !p.is_empty()) else {
+        return err_json(StatusCode::BAD_REQUEST, "Current password is required.");
+    };
+    match rt.auth.disable(pwd) {
         Ok(()) => ok_json(json!({ "enabled": false })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
@@ -273,6 +284,7 @@ fn str_arg(args: &Value, key: &str) -> Result<String, String> {
 
 async fn handle_command(
     State(rt): State<Arc<LuminaRuntime>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<CommandRequest>,
 ) -> Response {
@@ -400,10 +412,18 @@ async fn handle_command(
             )
             .map_err(|e| e.to_string());
             match parsed {
-                Ok(s) => rt
-                    .save_settings(s)
-                    .await
-                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                Ok(s) => {
+                    let touches_custom_paths = s.custom_core_path.as_deref().is_some_and(|p| !p.trim().is_empty())
+                        || s.custom_xray_path.as_deref().is_some_and(|p| !p.trim().is_empty())
+                        || s.custom_pattcore_path.as_deref().is_some_and(|p| !p.trim().is_empty());
+                    if touches_custom_paths && !addr.ip().is_loopback() && !rt.auth.is_enabled() {
+                        Err("Modifying custom core paths from a remote address requires authentication to be enabled.".to_string())
+                    } else {
+                        rt.save_settings(s)
+                            .await
+                            .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+                    }
+                }
                 Err(e) => Err(e),
             }
         }
