@@ -107,6 +107,7 @@ export function HomePage() {
     setActiveProfile,
     setActiveGroup,
     testNodeLatency,
+    testSetupLatency,
     updateProfileSubscription,
     saveSettings,
     updateSetup,
@@ -121,6 +122,10 @@ export function HomePage() {
   const stats = useLuminaStats();
 
   const [pinging, setPinging] = useState(false);
+  const [setupPinging, setSetupPinging] = useState<Record<string, boolean>>({});
+  const [setupLatencies, setSetupLatencies] = useState<
+    Record<string, { latencyMs: number | null; error?: string | null }>
+  >({});
   const [updatingSub, setUpdatingSub] = useState(false);
   const [leakModalOpen, setLeakModalOpen] = useState(false);
   const [lanModalOpen, setLanModalOpen] = useState(false);
@@ -173,6 +178,30 @@ export function HomePage() {
       await testNodeLatency(pingTarget.profileId, pingTarget.nodeId);
     } finally {
       setPinging(false);
+    }
+  };
+
+  const handlePingSetup = async (setupId: string, setupName: string) => {
+    if (setupPinging[setupId]) return;
+    setSetupPinging((prev) => ({ ...prev, [setupId]: true }));
+    try {
+      const res = await testSetupLatency(setupId);
+      setSetupLatencies((prev) => ({
+        ...prev,
+        [setupId]: { latencyMs: res.latencyMs ?? null, error: res.error },
+      }));
+      if (res.error) {
+        showToast(`${setupName}: ${res.error}`, "error");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setSetupLatencies((prev) => ({
+        ...prev,
+        [setupId]: { latencyMs: null, error: msg },
+      }));
+      showToast(`${setupName}: ${msg}`, "error");
+    } finally {
+      setSetupPinging((prev) => ({ ...prev, [setupId]: false }));
     }
   };
 
@@ -661,6 +690,42 @@ export function HomePage() {
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
+                          {(() => {
+                            const isPinging = Boolean(setupPinging[setup.id]);
+                            const measured = setupLatencies[setup.id];
+                            const tone = latencyTone(measured?.latencyMs);
+                            const label = isPinging
+                              ? "···"
+                              : measured?.error
+                                ? "Error"
+                                : measured
+                                  ? tone.label
+                                  : "Ping";
+                            const colorClass = measured?.error
+                              ? "text-danger"
+                              : measured
+                                ? tone.colorClass
+                                : "text-muted-foreground";
+                            return (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handlePingSetup(setup.id, setup.name)
+                                }
+                                disabled={isPinging}
+                                aria-label={`Test latency of ${setup.name}`}
+                                title={
+                                  measured?.error
+                                    ? measured.error
+                                    : `Test ${setup.name}`
+                                }
+                                className="flex items-center gap-2 rounded-md px-1.5 py-1 font-mono text-xs tabular-nums transition-colors hover:bg-muted"
+                              >
+                                <SignalBars latencyMs={measured?.latencyMs} />
+                                <span className={colorClass}>{label}</span>
+                              </button>
+                            );
+                          })()}
                           <StatusChip status={setup.status} />
                           <Button
                             type="button"

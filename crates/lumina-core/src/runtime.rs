@@ -1202,6 +1202,103 @@ impl LuminaRuntime {
         Ok(())
     }
 
+    /// Tests whether a setup endpoint is healthy and measures its latency.
+    /// When the setup is running, probes through its local proxy port end-to-end;
+    /// otherwise tests the setup's active target node directly.
+    pub async fn test_setup_latency(&self, setup_id: &str) -> Result<LatencyTestResult, String> {
+        let setup = self
+            .setups
+            .lock()
+            .await
+            .iter()
+            .find(|s| s.id == setup_id)
+            .cloned()
+            .ok_or_else(|| "Endpoint not found.".to_string())?;
+
+        let (connected, listen_port) = {
+            let core_opt = self.cores.lock().await.get(setup_id).cloned();
+            if let Some(core) = core_opt {
+                let guard = core.lock().await;
+                let is_up = guard.connection.status == ConnectionStatus::Connected;
+                let port = if setup.http_port > 0 {
+                    setup.http_port
+                } else {
+                    setup.mixed_port
+                };
+                (is_up && port > 0, port)
+            } else {
+                (false, 0)
+            }
+        };
+
+        if connected {
+            let (test_url, timeout_ms) = {
+                let s = self.settings.lock().await;
+                (
+                    s.connection_test_url.clone(),
+                    s.latency_test_timeout_ms.clamp(500, 30_000) as u64,
+                )
+            };
+            return match crate::latency::test_latency_via_http_proxy(
+                listen_port,
+                timeout_ms,
+                &test_url,
+            )
+            .await
+            {
+                Ok(ms) => Ok(LatencyTestResult {
+                    latency_ms: Some(ms),
+                    error: None,
+                }),
+                Err(err) => Ok(LatencyTestResult {
+                    latency_ms: None,
+                    error: Some(err),
+                }),
+            };
+        }
+
+        let target = {
+            let groups = self.groups.lock().await.clone();
+            let profiles = self.profiles.lock().await.clone();
+            if let Some(gid) = setup.group_id.as_deref() {
+                groups
+                    .iter()
+                    .find(|g| g.id == gid)
+                    .and_then(|g| {
+                        let servers = group_servers(g, &profiles);
+                        let pool = if servers.kept.is_empty() {
+                            &servers.all
+                        } else {
+                            &servers.kept
+                        };
+                        group_chosen_node(g, pool)
+                            .and_then(|node| pool.iter().find(|(_, n)| n.id == node.id).cloned())
+                            .or_else(|| pool.first().cloned())
+                    })
+                    .map(|(sr, node)| (sr.profile_id, node.id))
+            } else if let Some(pid) = setup.profile_id.as_deref() {
+                profiles
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .and_then(|p| {
+                        p.active_node_id
+                            .clone()
+                            .or_else(|| p.nodes.first().map(|n| n.id.clone()))
+                            .map(|nid| (p.id.clone(), nid))
+                    })
+            } else {
+                None
+            }
+        };
+
+        let Some((profile_id, node_id)) = target else {
+            return Err(
+                "Start this endpoint or assign a profile/group to test it.".to_string()
+            );
+        };
+        self.test_node_latency(profile_id, node_id).await
+    }
+
     pub async fn test_node_latency(
         &self,
         profile_id: String,

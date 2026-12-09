@@ -360,6 +360,13 @@ async fn handle_command(
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
             (Err(e), _) | (_, Err(e)) => Err(e),
         },
+        "test_setup_latency" => match str_arg(args, "setupId") {
+            Ok(id) => rt
+                .test_setup_latency(&id)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+            Err(e) => Err(e),
+        },
         "test_all_latencies" => match str_arg(args, "profileId") {
             Ok(pid) => rt
                 .test_all_latencies(pid)

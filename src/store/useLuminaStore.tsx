@@ -245,6 +245,7 @@ interface LuminaContextValue {
   setActiveProfile: (profileId: string) => Promise<void>;
   selectProxyNode: (profileId: string, nodeId: string) => Promise<void>;
   testNodeLatency: (profileId: string, nodeId: string) => Promise<LatencyTestResult>;
+  testSetupLatency: (setupId: string) => Promise<LatencyTestResult>;
   testAllLatencies: (profileId: string) => Promise<void>;
   testNodeSpeed: (
     profileId: string,
@@ -1139,6 +1140,14 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     };
   }
 
+  const testSetupLatency = useCallback(
+    async (setupId: string): Promise<LatencyTestResult> => {
+      const res = normalizeLatencyResult(await api.testSetupLatency(setupId));
+      return res;
+    },
+    []
+  );
+
   const testNodeLatency = useCallback(
     async (profileId: string, nodeId: string): Promise<LatencyTestResult> => {
       try {
@@ -1769,6 +1778,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       setActiveProfile,
       selectProxyNode,
       testNodeLatency,
+      testSetupLatency,
       testAllLatencies,
       testNodeSpeed,
       startSpeedTest,
@@ -1854,6 +1864,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       setActiveProfile,
       selectProxyNode,
       testNodeLatency,
+      testSetupLatency,
       testAllLatencies,
       testNodeSpeed,
       startSpeedTest,

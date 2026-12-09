@@ -276,6 +276,35 @@ pub async fn test_upload_via_http_proxy(
     Ok((mbps * 100.0).round() / 100.0)
 }
 
+pub async fn test_latency_via_http_proxy(
+    http_port: u16,
+    timeout_ms: u64,
+    test_url: &str,
+) -> Result<u32, String> {
+    let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{http_port}"))
+        .map_err(|e| classify_error(&e.to_string()))?;
+    let client = reqwest::Client::builder()
+        .proxy(proxy)
+        .timeout(Duration::from_millis(timeout_ms.clamp(500, 30_000)))
+        .build()
+        .map_err(|e| classify_error(&e.to_string()))?;
+    let url = if test_url.trim().is_empty() {
+        "http://www.gstatic.com/generate_204"
+    } else {
+        test_url.trim()
+    };
+    let start = Instant::now();
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| classify_error(&e.to_string()))?;
+    if !resp.status().is_success() && resp.status().as_u16() != 204 {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    Ok((start.elapsed().as_millis() as u32).max(1))
+}
+
 pub async fn test_all_nodes_with_secret(
     nodes: &[ProxyNode],
     clash_port: Option<u16>,
