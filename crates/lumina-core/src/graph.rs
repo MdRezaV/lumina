@@ -2723,8 +2723,10 @@ mod tests {
         let fp2 = node_fingerprint(&n2);
         let profiles = vec![make_profile("p1", vec![n1, n2])];
         let setup = make_setup("s1");
-        let mut settings = AppSettings::default();
-        settings.warp_config = Some(make_warp());
+        let settings = AppSettings {
+            warp_config: Some(make_warp()),
+            ..Default::default()
+        };
 
         let graph = RoutingGraph {
             version: 1,
@@ -2983,8 +2985,10 @@ mod tests {
         let n1 = make_node("n1", "Main1", "m1.example.com", 443);
         let profiles = vec![make_profile("p1", vec![n1])];
         let setup = make_setup("s1");
-        let mut settings = AppSettings::default();
-        settings.warp_config = Some(make_warp());
+        let settings = AppSettings {
+            warp_config: Some(make_warp()),
+            ..Default::default()
+        };
 
         // Upstream: Setup -> WARP -> Group
         let upstream_graph = RoutingGraph {
@@ -3134,8 +3138,10 @@ mod tests {
         let fp_eu = node_fingerprint(&n_eu);
         let profiles = vec![make_profile("p1", vec![n_us, n_eu])];
         let setup = make_setup("s1");
-        let mut settings = AppSettings::default();
-        settings.warp_config = Some(make_warp());
+        let settings = AppSettings {
+            warp_config: Some(make_warp()),
+            ..Default::default()
+        };
 
         let graph = RoutingGraph {
             version: 1,
@@ -3843,7 +3849,7 @@ mod tests {
             ],
         };
 
-        let diags = validate_graph(&graph, &[setup.clone()], &profiles, &[], &settings);
+        let diags = validate_graph(&graph, std::slice::from_ref(&setup), &profiles, &[], &settings);
         assert!(diags.is_empty(), "expected no diagnostics, got {diags:?}");
 
         let (sb_cfg, sb_nodes) =

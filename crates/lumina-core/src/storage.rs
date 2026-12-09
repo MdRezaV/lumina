@@ -243,12 +243,14 @@ mod tests {
         let dir = temp_dir("settings");
         let storage = Storage::new(dir.clone()).unwrap();
 
-        let mut settings = AppSettings::default();
-        settings.proxy_sort_by = ProxySortBy::Latency;
-        settings.proxy_protocol_filter = "vless".to_string();
-        settings.show_resting_proxies = true;
-        settings.log_level_filter = "warn".to_string();
-        settings.auto_connect = true;
+        let settings = AppSettings {
+            proxy_sort_by: ProxySortBy::Latency,
+            proxy_protocol_filter: "vless".to_string(),
+            show_resting_proxies: true,
+            log_level_filter: "warn".to_string(),
+            auto_connect: true,
+            ..Default::default()
+        };
         storage.save_settings(&settings).unwrap();
 
         let loaded = storage.load_settings();

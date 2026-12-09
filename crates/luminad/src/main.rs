@@ -174,13 +174,16 @@ async fn serve(args: &[String]) -> Result<(), String> {
         let _ = tokio::signal::ctrl_c().await;
     };
 
+    let server_fut = serve_http(rt, bind, port, web_dir);
+    tokio::pin!(server_fut);
+
     tokio::select! {
-        res = serve_http(rt, bind, port, web_dir) => res,
+        res = &mut server_fut => res,
         _ = shutdown_signal => {
             eprintln!("luminad: shutting down...");
-            // The state is kept: the setups that were up come back up with
-            // the service, with the same groups and the same servers.
+            // Signal HTTP server and background workers, then wait for graceful HTTP drain.
             let _ = rt_shutdown.shutdown().await;
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), server_fut).await;
             Ok(())
         }
     }

@@ -432,7 +432,7 @@ pub fn list_candidates(
             });
         }
     }
-    candidates.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    candidates.sort_by_key(|a| a.name.to_lowercase());
     candidates.truncate(limit);
     candidates
 }
@@ -623,7 +623,7 @@ mod tests {
             vec![node("n1", "1.2.3.4", 443), node("n2", "5.6.7.8", 443)],
         )];
         let group = group_with(GroupKind::UrlTest, GroupPick::Latency);
-        let plans = build_group_plans(&[group.clone()], &profiles);
+        let plans = build_group_plans(std::slice::from_ref(&group), &profiles);
         assert_eq!(plans[0].members.len(), 2);
     }
 

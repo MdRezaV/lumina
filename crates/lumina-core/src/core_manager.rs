@@ -61,6 +61,8 @@ pub struct CoreState {
     pub logs: VecDeque<LogEntry>,
     pub stats_task: Option<tokio::task::JoinHandle<()>>,
     pub clash_api_port: u16,
+    pub clash_secret: Option<String>,
+    pub lifecycle_lock: Arc<Mutex<()>>,
     /// The servers the running configuration knows, by node id.
     pub configured_nodes: HashSet<String>,
     /// The setup this core belongs to.
@@ -76,6 +78,8 @@ impl Default for CoreState {
             logs: VecDeque::with_capacity(MAX_LOGS),
             stats_task: None,
             clash_api_port: 16756,
+            clash_secret: None,
+            lifecycle_lock: Arc::new(Mutex::new(())),
             configured_nodes: HashSet::new(),
             setup_id: None,
         }
@@ -252,6 +256,14 @@ pub fn get_core_info(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
         xray,
         pattcore,
     }
+}
+
+pub async fn get_core_info_async(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
+    let dir = app_data_dir.to_path_buf();
+    let cfg = settings.clone();
+    tokio::task::spawn_blocking(move || get_core_info(&dir, &cfg))
+        .await
+        .unwrap_or_else(|_| get_core_info(app_data_dir, settings))
 }
 
 fn singbox_asset_suffix() -> Result<&'static str, String> {
@@ -435,8 +447,6 @@ pub async fn download_core_binary(
         .map_err(|e| format!("Failed to read archive bytes: {e}"))?;
 
     let bin_dir = app_data_dir.join("bin");
-    fs::create_dir_all(&bin_dir)
-        .map_err(|e| format!("Failed to create bin directory: {e}"))?;
     let expected_bin = match (&core_type, cfg!(target_os = "windows")) {
         (CoreType::SingBox, true) => "sing-box.exe",
         (CoreType::SingBox, false) => "sing-box",
@@ -445,50 +455,67 @@ pub async fn download_core_binary(
     };
     let target_bin = bin_dir.join(bin_name(&core_type));
 
-    if asset.name.ends_with(".tar.gz") {
-        let decoder = GzDecoder::new(bytes.as_ref());
-        let mut archive = Archive::new(decoder);
-        let mut extracted = false;
-        for entry_res in archive
-            .entries()
-            .map_err(|e| format!("Failed to read tar archive: {e}"))?
-        {
-            let mut entry = entry_res.map_err(|e| format!("Archive entry error: {e}"))?;
-            let path = entry
-                .path()
-                .map_err(|e| format!("Invalid archive path: {e}"))?
-                .to_path_buf();
-            if path.file_name().and_then(|n| n.to_str()) == Some(expected_bin) {
-                let mut buf = Vec::new();
-                entry
-                    .read_to_end(&mut buf)
-                    .map_err(|e| format!("Failed to extract {label}: {e}"))?;
-                fs::write(&target_bin, &buf)
-                    .map_err(|e| format!("Failed to write {label} binary: {e}"))?;
-                extracted = true;
-                break;
+    let asset_name = asset.name.clone();
+    let core_type_for_extract = core_type.clone();
+    let bin_dir_for_extract = bin_dir.clone();
+    let target_bin_for_extract = target_bin.clone();
+    let bytes_for_extract = bytes.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        fs::create_dir_all(&bin_dir_for_extract)
+            .map_err(|e| format!("Failed to create bin directory: {e}"))?;
+        if asset_name.ends_with(".tar.gz") {
+            let decoder = GzDecoder::new(bytes_for_extract.as_ref());
+            let mut archive = Archive::new(decoder);
+            let mut extracted = false;
+            for entry_res in archive
+                .entries()
+                .map_err(|e| format!("Failed to read tar archive: {e}"))?
+            {
+                let mut entry = entry_res.map_err(|e| format!("Archive entry error: {e}"))?;
+                let path = entry
+                    .path()
+                    .map_err(|e| format!("Invalid archive path: {e}"))?
+                    .to_path_buf();
+                if path.file_name().and_then(|n| n.to_str()) == Some(expected_bin) {
+                    let mut buf = Vec::new();
+                    entry
+                        .read_to_end(&mut buf)
+                        .map_err(|e| format!("Failed to extract {label}: {e}"))?;
+                    fs::write(&target_bin_for_extract, &buf)
+                        .map_err(|e| format!("Failed to write {label} binary: {e}"))?;
+                    extracted = true;
+                    break;
+                }
             }
+            if !extracted {
+                return Err(format!("Could not find {expected_bin} binary inside downloaded archive"));
+            }
+        } else if asset_name.ends_with(".zip") {
+            let extra = match core_type_for_extract {
+                CoreType::Xray | CoreType::PattCore => &["geoip.dat", "geosite.dat"][..],
+                CoreType::SingBox => &[][..],
+            };
+            extract_from_zip(
+                bytes_for_extract.as_ref(),
+                &bin_dir_for_extract,
+                expected_bin,
+                &target_bin_for_extract,
+                extra,
+            )?;
+        } else {
+            return Err(format!("Unsupported archive format: {asset_name}"));
         }
-        if !extracted {
-            return Err(format!("Could not find {expected_bin} binary inside downloaded archive"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(&target_bin_for_extract, perms)
+                .map_err(|e| format!("Failed to chmod {label}: {e}"))?;
         }
-    } else if asset.name.ends_with(".zip") {
-        let extra = match core_type {
-            CoreType::Xray | CoreType::PattCore => &["geoip.dat", "geosite.dat"][..],
-            CoreType::SingBox => &[][..],
-        };
-        extract_from_zip(bytes.as_ref(), &bin_dir, expected_bin, &target_bin, extra)?;
-    } else {
-        return Err(format!("Unsupported archive format: {}", asset.name));
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(&target_bin, perms)
-            .map_err(|e| format!("Failed to chmod {label}: {e}"))?;
-    }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Extraction task failed: {e}"))??;
 
     {
         let mut guard = core.lock().await;
@@ -501,7 +528,7 @@ pub async fn download_core_binary(
         );
     }
 
-    Ok(get_core_info(app_data_dir, settings))
+    Ok(get_core_info_async(app_data_dir, settings).await)
 }
 
 fn parse_xray_stat_value(val: &Option<serde_json::Value>) -> u64 {
@@ -512,24 +539,28 @@ fn parse_xray_stat_value(val: &Option<serde_json::Value>) -> u64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn start_core(
     core: &SharedCore,
     events: &EventSender,
     app_data_dir: &Path,
     settings: &AppSettings,
-    config_json: serde_json::Value,
+    mut config_json: serde_json::Value,
     profile_id: String,
     node_id: Option<String>,
     node_name: Option<String>,
     setup_id: Option<String>,
 ) -> Result<(), String> {
+    let lifecycle = { core.lock().await.lifecycle_lock.clone() };
+    let _op_guard = lifecycle.lock().await;
+
     // The setup is stamped on the core before anything is stopped, so the
     // events of the old run still carry the setup they belong to.
     {
         let mut guard = core.lock().await;
         guard.setup_id = setup_id.clone();
     }
-    stop_core(core, events, false).await?;
+    stop_core_inner(core, events, false).await?;
 
     let core_type = settings.core_type.clone();
     let label = core_label(&core_type);
@@ -537,6 +568,20 @@ pub async fn start_core(
     let bin = find_core_binary(app_data_dir, settings, &core_type).ok_or_else(|| {
         format!("{label} core is not installed. Download it from Home or Settings.")
     })?;
+
+    let clash_secret = if core_type == CoreType::SingBox {
+        let secret = uuid::Uuid::new_v4().to_string();
+        if let Some(clash_api) = config_json
+            .get_mut("experimental")
+            .and_then(|e| e.get_mut("clash_api"))
+            .and_then(|c| c.as_object_mut())
+        {
+            clash_api.insert("secret".to_string(), serde_json::json!(secret));
+        }
+        Some(secret)
+    } else {
+        None
+    };
 
     let config_name = match setup_id.as_deref() {
         Some(id) => format!("runtime-config-{id}.json"),
@@ -552,6 +597,7 @@ pub async fn start_core(
         let mut guard = core.lock().await;
         guard.setup_id = setup_id.clone();
         guard.active_core = core_type.clone();
+        guard.clash_secret = clash_secret.clone();
         guard.connection = ConnectionSnapshot {
             status: ConnectionStatus::Connecting,
             error: None,
@@ -664,8 +710,61 @@ pub async fn start_core(
     let bin_for_stats = bin.clone();
     let stats_core_type = core_type.clone();
     let stats_setup_id = setup_id.clone();
+    let stats_clash_secret = clash_secret.clone();
+
+    // Stamp Connected + Child BEFORE spawning stats_task so stats_task never sees a stale Disconnected state.
+    {
+        let mut guard = core.lock().await;
+        if let Some(old_stats) = guard.stats_task.take() {
+            old_stats.abort();
+        }
+        guard.child = Some(child);
+        guard.connection = ConnectionSnapshot {
+            status: ConnectionStatus::Connected,
+            error: None,
+            active_profile_id: Some(profile_id),
+            active_node_id: node_id,
+            active_node_name: node_name,
+            connected_since: Some(now_ts),
+            active_group_id: None,
+            active_group_name: None,
+            setup_id: setup_id.clone(),
+        };
+        emit_status(&guard, events);
+        push_log(
+            &mut guard,
+            Some(events),
+            LogLevel::Info,
+            "core",
+            format!("Connected successfully ({label})"),
+        );
+    }
 
     let stats_task = tokio::spawn(async move {
+        let check_child_exit = || {
+            let core_ref = Arc::clone(&core_for_stats);
+            let events_ref = events_for_stats.clone();
+            async move {
+                let mut guard = core_ref.lock().await;
+                if guard.connection.status != ConnectionStatus::Connected {
+                    return false;
+                }
+                if let Some(ref mut child) = guard.child {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        guard.child = None;
+                        let msg = format!("{label} exited unexpectedly ({status})");
+                        guard.connection.status = ConnectionStatus::Error;
+                        guard.connection.error = Some(msg.clone());
+                        guard.connection.connected_since = None;
+                        emit_status(&guard, &events_ref);
+                        push_log(&mut guard, Some(&events_ref), LogLevel::Error, "core", msg);
+                        return false;
+                    }
+                }
+                true
+            }
+        };
+
         match stats_core_type {
             CoreType::SingBox => {
                 let client = reqwest::Client::new();
@@ -674,18 +773,26 @@ pub async fn start_core(
                 let url = format!("http://127.0.0.1:{api_port}/traffic");
 
                 loop {
-                    match client.get(&url).send().await {
+                    let mut req = client.get(&url);
+                    if let Some(ref sec) = stats_clash_secret {
+                        req = req.bearer_auth(sec);
+                    }
+                    match req.send().await {
                         Ok(mut resp) if resp.status().is_success() => {
-                            let mut buf = String::new();
+                            let mut buf: Vec<u8> = Vec::new();
                             while let Ok(Some(chunk)) = resp.chunk().await {
-                                buf.push_str(&String::from_utf8_lossy(&chunk));
-                                while let Some(pos) = buf.find('\n') {
-                                    let line = buf[..pos].trim().to_string();
-                                    buf.drain(..=pos);
-                                    if line.is_empty() {
+                                if buf.len().saturating_add(chunk.len()) > 65_536 {
+                                    buf.clear();
+                                }
+                                buf.extend_from_slice(&chunk);
+                                while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                                    let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
+                                    let line = String::from_utf8_lossy(&line_bytes);
+                                    let trimmed = line.trim();
+                                    if trimmed.is_empty() {
                                         continue;
                                     }
-                                    if let Ok(t) = serde_json::from_str::<ClashTraffic>(&line) {
+                                    if let Ok(t) = serde_json::from_str::<ClashTraffic>(trimmed) {
                                         total_up += t.up;
                                         total_down += t.down;
                                         let uptime = (Utc::now().timestamp() - now_ts).max(0) as u64;
@@ -707,11 +814,7 @@ pub async fn start_core(
                         }
                     }
 
-                    let still_running = {
-                        let guard = core_for_stats.lock().await;
-                        guard.connection.status == ConnectionStatus::Connected
-                    };
-                    if !still_running {
+                    if !check_child_exit().await {
                         break;
                     }
                 }
@@ -722,14 +825,13 @@ pub async fn start_core(
                 let server_arg = format!("127.0.0.1:{api_port}");
 
                 loop {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
 
-                    let still_running = {
-                        let guard = core_for_stats.lock().await;
-                        guard.connection.status == ConnectionStatus::Connected
-                    };
-                    if !still_running {
+                    if !check_child_exit().await {
                         break;
+                    }
+                    if events_for_stats.receiver_count() == 0 {
+                        continue;
                     }
 
                     let output = Command::new(&bin_for_stats)
@@ -805,33 +907,23 @@ pub async fn start_core(
 
     {
         let mut guard = core.lock().await;
-        guard.child = Some(child);
         guard.stats_task = Some(stats_task);
-        guard.connection = ConnectionSnapshot {
-            status: ConnectionStatus::Connected,
-            error: None,
-            active_profile_id: Some(profile_id),
-            active_node_id: node_id,
-            active_node_name: node_name,
-            connected_since: Some(now_ts),
-            active_group_id: None,
-            active_group_name: None,
-            setup_id: setup_id.clone(),
-        };
-        emit_status(&guard, events);
-        push_log(
-            &mut guard,
-            Some(events),
-            LogLevel::Info,
-            "core",
-            format!("Connected successfully ({label})"),
-        );
     }
 
     Ok(())
 }
 
 pub async fn stop_core(
+    core: &SharedCore,
+    events: &EventSender,
+    clear_proxy: bool,
+) -> Result<(), String> {
+    let lifecycle = { core.lock().await.lifecycle_lock.clone() };
+    let _op_guard = lifecycle.lock().await;
+    stop_core_inner(core, events, clear_proxy).await
+}
+
+async fn stop_core_inner(
     core: &SharedCore,
     events: &EventSender,
     clear_proxy: bool,
@@ -887,16 +979,21 @@ pub async fn stop_core(
     Ok(())
 }
 
-pub async fn switch_active_proxy(clash_port: u16, tag: &str) -> Result<(), String> {
+pub async fn switch_active_proxy_with_secret(
+    clash_port: u16,
+    tag: &str,
+    clash_secret: Option<&str>,
+) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
     let url = format!("http://127.0.0.1:{clash_port}/proxies/proxy");
-    client
-        .put(url)
-        .json(&serde_json::json!({ "name": tag }))
-        .send()
+    let mut req = client.put(url).json(&serde_json::json!({ "name": tag }));
+    if let Some(secret) = clash_secret.filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(secret);
+    }
+    req.send()
         .await
         .map_err(|e| format!("Failed to switch proxy via Clash API: {e}"))?
         .error_for_status()
@@ -904,11 +1001,16 @@ pub async fn switch_active_proxy(clash_port: u16, tag: &str) -> Result<(), Strin
     Ok(())
 }
 
+pub async fn switch_active_proxy(clash_port: u16, tag: &str) -> Result<(), String> {
+    switch_active_proxy_with_secret(clash_port, tag, None).await
+}
+
 /// Points a group at one of its servers while the tunnel stays up.
-pub async fn switch_group_proxy(
+pub async fn switch_group_proxy_with_secret(
     clash_port: u16,
     group: &str,
     member_tag: &str,
+    clash_secret: Option<&str>,
 ) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
@@ -916,13 +1018,22 @@ pub async fn switch_group_proxy(
         .map_err(|e| format!("HTTP client error: {e}"))?;
     let encoded_group = url::form_urlencoded::byte_serialize(group.as_bytes()).collect::<String>();
     let url = format!("http://127.0.0.1:{clash_port}/proxies/{encoded_group}");
-    client
-        .put(url)
-        .json(&serde_json::json!({ "name": member_tag }))
-        .send()
+    let mut req = client.put(url).json(&serde_json::json!({ "name": member_tag }));
+    if let Some(secret) = clash_secret.filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(secret);
+    }
+    req.send()
         .await
         .map_err(|e| format!("Failed to switch group server via Clash API: {e}"))?
         .error_for_status()
         .map_err(|e| format!("Clash API rejected the group switch: {e}"))?;
     Ok(())
+}
+
+pub async fn switch_group_proxy(
+    clash_port: u16,
+    group: &str,
+    member_tag: &str,
+) -> Result<(), String> {
+    switch_group_proxy_with_secret(clash_port, group, member_tag, None).await
 }

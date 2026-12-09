@@ -142,9 +142,9 @@ pub fn clear_system_proxy() -> Result<(), String> {
         match output {
             Ok(out) if !out.status.success() => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
-                return Err(format!("gsettings clear failed: {}", stderr.trim()));
+                Err(format!("gsettings clear failed: {}", stderr.trim()))
             }
-            Err(e) => return Err(format!("Failed to run gsettings: {e}")),
+            Err(e) => Err(format!("Failed to run gsettings: {e}")),
             _ => Ok(()),
         }
     }

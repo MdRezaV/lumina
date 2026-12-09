@@ -61,51 +61,75 @@ fn should_minimize_to_tray() -> bool {
 }
 
 #[tauri::command]
-fn get_local_service_status() -> ServiceStatus {
-    service::service_status()
+async fn get_local_service_status() -> ServiceStatus {
+    tauri::async_runtime::spawn_blocking(service::service_status)
+        .await
+        .unwrap_or_else(|_| service::service_status())
 }
 
 #[tauri::command]
-fn start_local_service() -> Result<ServiceStatus, String> {
-    service::start_service()?;
-    Ok(service::service_status())
+async fn start_local_service() -> Result<ServiceStatus, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        service::start_service()?;
+        Ok(service::service_status())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
-fn stop_local_service() -> Result<ServiceStatus, String> {
-    service::stop_service()?;
-    Ok(service::service_status())
+async fn stop_local_service() -> Result<ServiceStatus, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        service::stop_service()?;
+        Ok(service::service_status())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
-fn restart_local_service() -> Result<ServiceStatus, String> {
-    service::restart_service()?;
-    Ok(service::service_status())
+async fn restart_local_service() -> Result<ServiceStatus, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        service::restart_service()?;
+        Ok(service::service_status())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
-fn set_local_boot_enabled(enabled: bool) -> Result<ServiceStatus, String> {
-    if enabled {
-        service::enable_on_boot()?;
-    } else {
-        service::disable_on_boot()?;
-    }
-    Ok(service::service_status())
+async fn set_local_boot_enabled(enabled: bool) -> Result<ServiceStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if enabled {
+            service::enable_on_boot()?;
+        } else {
+            service::disable_on_boot()?;
+        }
+        Ok(service::service_status())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
-fn get_app_autostart_status() -> AppAutostartStatus {
-    service::app_autostart_status()
+async fn get_app_autostart_status() -> AppAutostartStatus {
+    tauri::async_runtime::spawn_blocking(service::app_autostart_status)
+        .await
+        .unwrap_or_else(|_| service::app_autostart_status())
 }
 
 #[tauri::command]
-fn set_app_autostart_enabled(enabled: bool) -> Result<AppAutostartStatus, String> {
-    if enabled {
-        service::enable_app_autostart()?;
-    } else {
-        service::disable_app_autostart()?;
-    }
-    Ok(service::app_autostart_status())
+async fn set_app_autostart_enabled(enabled: bool) -> Result<AppAutostartStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if enabled {
+            service::enable_app_autostart()?;
+        } else {
+            service::disable_app_autostart()?;
+        }
+        Ok(service::app_autostart_status())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

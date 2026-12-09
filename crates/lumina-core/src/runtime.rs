@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -12,15 +12,15 @@ use crate::auth::AuthManager;
 use crate::config_gen::{generate_singbox_config, node_tag};
 use crate::core_manager::{
     download_core_binary, emit_status, find_core_binary, get_core_info as query_core_info,
-    push_log, start_core, stop_core, switch_active_proxy, switch_group_proxy, CoreState,
-    EventSender, SharedCore,
+    push_log, start_core, stop_core, switch_active_proxy, switch_active_proxy_with_secret,
+    switch_group_proxy_with_secret, CoreState, EventSender, SharedCore,
 };
 use crate::groups::{
     build_group_plans, build_group_views, group_chosen_node, group_primary_node, group_servers,
     group_tag, node_fingerprint, pick_test_servers, plan_group, rank_servers, PolicyNode,
 };
 use crate::latency::{
-    classify_error, get_clash_group_now, test_all_nodes, test_speed_via_http_proxy,
+    classify_error, get_clash_group_now_with_secret, test_all_nodes, test_speed_via_http_proxy,
     test_upload_via_http_proxy,
 };
 use crate::models::{
@@ -62,6 +62,35 @@ pub struct LuminaRuntime {
     /// The setups that are up.
     pub connected_setups: Arc<Mutex<HashSet<String>>>,
     pub graph: Arc<Mutex<RoutingGraph>>,
+    pub http_client: reqwest::Client,
+    pub shutdown_tx: tokio::sync::watch::Sender<bool>,
+}
+
+struct AtomicFlagGuard(Arc<AtomicBool>);
+
+impl Drop for AtomicFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+struct GroupRunningGuard {
+    set: Arc<Mutex<HashSet<String>>>,
+    group_id: String,
+}
+
+impl Drop for GroupRunningGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.set.try_lock() {
+            guard.remove(&self.group_id);
+        } else {
+            let set = Arc::clone(&self.set);
+            let gid = self.group_id.clone();
+            tokio::spawn(async move {
+                set.lock().await.remove(&gid);
+            });
+        }
+    }
 }
 
 /// Fill in the missing country codes and give every server its own id.
@@ -276,6 +305,12 @@ impl LuminaRuntime {
             }
         };
 
+        let (shutdown_tx, _) = tokio::sync::watch::channel(false);
+        let http_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
         Ok(Self {
             storage,
             profiles: Arc::new(Mutex::new(profiles)),
@@ -290,6 +325,8 @@ impl LuminaRuntime {
             group_running: Arc::new(Mutex::new(HashSet::new())),
             connected_setups: Arc::new(Mutex::new(connected)),
             graph: Arc::new(Mutex::new(graph)),
+            http_client,
+            shutdown_tx,
         })
     }
 
@@ -447,11 +484,19 @@ impl LuminaRuntime {
             }
         }
 
+        let clash_secret = {
+            let core = self.core_for(setup_id).await;
+            let secret = core.lock().await.clash_secret.clone();
+            secret
+        };
         for (_, node_id) in candidates.iter().take(3) {
             let Some(node) = nodes.iter().find(|n| &n.id == node_id) else {
                 continue;
             };
-            if switch_active_proxy(clash_port, &node_tag(node)).await.is_err() {
+            if switch_active_proxy_with_secret(clash_port, &node_tag(node), clash_secret.as_deref())
+                .await
+                .is_err()
+            {
                 continue;
             }
             if !self.tunnel_works(setup_id).await {
@@ -527,8 +572,19 @@ impl LuminaRuntime {
     /// At boot the desktop session may not exist yet, and the proxy settings
     /// can be cleared by the session itself or by another application.
     pub async fn system_proxy_watchdog(self: Arc<Self>) {
+        let mut shutdown_rx = self.shutdown_tx.subscribe();
         loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+            if *shutdown_rx.borrow() {
+                break;
+            }
             let settings = {
                 let guard = self.settings.lock().await;
                 guard.clone()
@@ -547,12 +603,20 @@ impl LuminaRuntime {
             if !connected {
                 continue;
             }
-            if system_proxy_matches("127.0.0.1", setup.http_port) {
+            let http_port = setup.http_port;
+            let mixed_port = setup.mixed_port;
+            let matches = tokio::task::spawn_blocking(move || system_proxy_matches("127.0.0.1", http_port))
+                .await
+                .unwrap_or(false);
+            if matches {
                 continue;
             }
-            if let Err(err) =
-                apply_system_proxy("127.0.0.1", setup.http_port, setup.mixed_port)
-            {
+            let apply_res = tokio::task::spawn_blocking(move || {
+                apply_system_proxy("127.0.0.1", http_port, mixed_port)
+            })
+            .await
+            .unwrap_or_else(|e| Err(format!("Task failed: {e}")));
+            if let Err(err) = apply_res {
                 let mut guard = core.lock().await;
                 push_log(
                     &mut guard,
@@ -668,8 +732,11 @@ impl LuminaRuntime {
             logs.extend(guard.logs.iter().cloned());
         }
         logs.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
-        logs.truncate(600);
-        let core_info = query_core_info(&self.app_data_dir(), &settings);
+        if logs.len() > 600 {
+            let excess = logs.len() - 600;
+            logs.drain(..excess);
+        }
+        let core_info = crate::core_manager::get_core_info_async(&self.app_data_dir(), &settings).await;
         let graph = self.graph.lock().await.clone();
 
         Ok(BootstrapState {
@@ -849,20 +916,19 @@ impl LuminaRuntime {
         // does not change its configuration. An old node is only ever handed
         // out once: a subscription can list the same endpoint twice under
         // different names, and those entries must not share an id.
-        let previous_nodes = profile.nodes.clone();
+        let mut prev_by_fp: HashMap<String, VecDeque<ProxyNode>> = HashMap::new();
+        for old in profile.nodes.drain(..) {
+            prev_by_fp.entry(node_fingerprint(&old)).or_default().push_back(old);
+        }
         let mut nodes = nodes;
-        let mut claimed_old_ids: HashSet<String> = HashSet::new();
         for node in nodes.iter_mut() {
             let fingerprint = node_fingerprint(node);
-            if let Some(old) = previous_nodes.iter().find(|old| {
-                node_fingerprint(old) == fingerprint && !claimed_old_ids.contains(&old.id)
-            }) {
-                claimed_old_ids.insert(old.id.clone());
-                node.id = old.id.clone();
+            if let Some(old) = prev_by_fp.get_mut(&fingerprint).and_then(|q| q.pop_front()) {
+                node.id = old.id;
                 node.latency_ms = old.latency_ms;
                 node.speed_mbps = old.speed_mbps;
                 node.upload_mbps = old.upload_mbps;
-                node.last_error = old.last_error.clone();
+                node.last_error = old.last_error;
             }
         }
 
@@ -903,7 +969,13 @@ impl LuminaRuntime {
         if !name.trim().is_empty() {
             profile.name = name.trim().to_string();
         }
-        profile.url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        let cleaned_url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        if let Some(ref u) = cleaned_url {
+            if !u.starts_with("http://") && !u.starts_with("https://") {
+                return Err("Subscription URL must start with http:// or https://".to_string());
+            }
+        }
+        profile.url = cleaned_url;
         if let Some(hours) = auto_update_hours {
             profile.auto_update_hours = hours.min(168);
         }
@@ -1043,7 +1115,7 @@ impl LuminaRuntime {
         };
 
         let core = self.default_core().await;
-        let (is_connected, clash_port, active_core) = {
+        let (is_connected, clash_port, clash_secret, active_core) = {
             let mut guard = core.lock().await;
             let connected = guard.connection.status == ConnectionStatus::Connected;
             if connected && guard.connection.active_profile_id.as_deref() == Some(&profile_id) {
@@ -1051,13 +1123,23 @@ impl LuminaRuntime {
                 guard.connection.active_node_name = Some(selected_name);
                 emit_status(&guard, &self.events);
             }
-            (connected, guard.clash_api_port, guard.active_core.clone())
+            (
+                connected,
+                guard.clash_api_port,
+                guard.clash_secret.clone(),
+                guard.active_core.clone(),
+            )
         };
 
         if is_connected {
             match active_core {
                 CoreType::SingBox => {
-                    let _ = switch_active_proxy(clash_port, &selected_tag).await;
+                    let _ = switch_active_proxy_with_secret(
+                        clash_port,
+                        &selected_tag,
+                        clash_secret.as_deref(),
+                    )
+                    .await;
                 }
                 CoreType::Xray | CoreType::PattCore => {
                     if let Some(id) = default_id {
@@ -1074,28 +1156,29 @@ impl LuminaRuntime {
         profile_id: String,
         node_id: String,
     ) -> Result<LatencyTestResult, String> {
-        let (node, clash_port) = {
+        let node = {
             let profiles = self.profiles.lock().await;
             let profile = profiles
                 .iter()
                 .find(|p| p.id == profile_id)
                 .ok_or_else(|| "Profile not found".to_string())?;
-            let node = profile
+            profile
                 .nodes
                 .iter()
                 .find(|n| n.id == node_id)
                 .cloned()
-                .ok_or_else(|| "Node not found".to_string())?;
+                .ok_or_else(|| "Node not found".to_string())?
+        };
+        let (clash_port, clash_secret) = {
             let core = self.default_core().await;
             let guard = core.lock().await;
-            let port = if guard.connection.status == ConnectionStatus::Connected
+            if guard.connection.status == ConnectionStatus::Connected
                 && guard.active_core == CoreType::SingBox
             {
-                Some(guard.clash_api_port)
+                (Some(guard.clash_api_port), guard.clash_secret.clone())
             } else {
-                None
-            };
-            (node, port)
+                (None, None)
+            }
         };
 
         let (test_url, timeout_ms, concurrency, retries, prefer_tcp) = {
@@ -1108,13 +1191,7 @@ impl LuminaRuntime {
                 s.prefer_tcp_ping,
             )
         };
-        let default_chain_active = self
-            .default_group_id()
-            .await
-            .and_then(|gid| {
-                // Checked synchronously below via try_lock or awaited before.
-                Some(gid)
-            });
+        let default_chain_active = self.default_group_id().await;
         let has_active_chain = match default_chain_active {
             Some(gid) => self
                 .groups
@@ -1132,9 +1209,10 @@ impl LuminaRuntime {
             clash_port
         };
         let node_name = node.name.clone();
-        let result = test_all_nodes(
+        let result = crate::latency::test_all_nodes_with_secret(
             &[node],
             effective_clash_port,
+            clash_secret.as_deref(),
             timeout_ms,
             &test_url,
             concurrency,
@@ -1174,22 +1252,24 @@ impl LuminaRuntime {
         &self,
         profile_id: String,
     ) -> Result<HashMap<String, LatencyTestResult>, String> {
-        let (nodes, clash_port) = {
+        let nodes = {
             let profiles = self.profiles.lock().await;
             let profile = profiles
                 .iter()
                 .find(|p| p.id == profile_id)
                 .ok_or_else(|| "Profile not found".to_string())?;
+            profile.nodes.clone()
+        };
+        let (clash_port, clash_secret) = {
             let core = self.default_core().await;
             let guard = core.lock().await;
-            let port = if guard.connection.status == ConnectionStatus::Connected
+            if guard.connection.status == ConnectionStatus::Connected
                 && guard.active_core == CoreType::SingBox
             {
-                Some(guard.clash_api_port)
+                (Some(guard.clash_api_port), guard.clash_secret.clone())
             } else {
-                None
-            };
-            (profile.nodes.clone(), port)
+                (None, None)
+            }
         };
 
         let (test_url, timeout_ms, concurrency, retries, prefer_tcp) = {
@@ -1202,13 +1282,7 @@ impl LuminaRuntime {
                 s.prefer_tcp_ping,
             )
         };
-        let default_chain_active = self
-            .default_group_id()
-            .await
-            .and_then(|gid| {
-                // Checked synchronously below via try_lock or awaited before.
-                Some(gid)
-            });
+        let default_chain_active = self.default_group_id().await;
         let has_active_chain = match default_chain_active {
             Some(gid) => self
                 .groups
@@ -1225,9 +1299,10 @@ impl LuminaRuntime {
         } else {
             clash_port
         };
-        let results = test_all_nodes(
+        let results = crate::latency::test_all_nodes_with_secret(
             &nodes,
             effective_clash_port,
+            clash_secret.as_deref(),
             timeout_ms,
             &test_url,
             concurrency,
@@ -1275,9 +1350,11 @@ impl LuminaRuntime {
         profile_id: String,
         node_id: String,
     ) -> Result<SpeedTestNodeResult, String> {
+        let default_http_port = self.default_setup().await.map(|s| s.http_port);
         let (
             use_existing_singbox,
             clash_port,
+            clash_secret,
             http_port,
             prev_tag,
             direction,
@@ -1303,7 +1380,8 @@ impl LuminaRuntime {
             (
                 existing,
                 guard.clash_api_port,
-                settings.http_port,
+                guard.clash_secret.clone(),
+                default_http_port.unwrap_or(settings.http_port),
                 prev,
                 settings.speed_test_direction.clone(),
                 bytes,
@@ -1322,7 +1400,10 @@ impl LuminaRuntime {
 
         let mut ephemeral: Option<(tokio::process::Child, PathBuf)> = None;
         let (effective_clash_port, effective_http_port) = if use_existing_singbox {
-            if let Err(raw) = switch_active_proxy(clash_port, &target_tag).await {
+            if let Err(raw) =
+                switch_active_proxy_with_secret(clash_port, &target_tag, clash_secret.as_deref())
+                    .await
+            {
                 let err = classify_error(&raw);
                 if node_id != "auto" {
                     let mut profiles = self.profiles.lock().await;
@@ -1362,9 +1443,8 @@ impl LuminaRuntime {
             if node_id != "auto" {
                 profile.active_node_id = Some(node_id.clone());
             }
-            let eph_mixed = pick_free_port()?;
-            let eph_http = pick_free_port()?;
-            let eph_api = pick_free_port()?;
+            let eph_ports = pick_free_ports(3)?;
+            let (eph_mixed, eph_http, eph_api) = (eph_ports[0], eph_ports[1], eph_ports[2]);
             let mut eph_settings = settings_snapshot.clone();
             eph_settings.proxy_mode = ProxyMode::ProxyOnly;
             eph_settings.allow_lan = false;
@@ -1396,6 +1476,7 @@ impl LuminaRuntime {
                 if let Err(raw) = switch_active_proxy(eph_api, &target_tag).await {
                     if let Some((mut child, path)) = ephemeral.take() {
                         let _ = child.kill().await;
+                        let _ = child.wait().await;
                         let _ = std::fs::remove_file(path);
                     }
                     let err = classify_error(&raw);
@@ -1434,7 +1515,12 @@ impl LuminaRuntime {
         };
 
         if use_existing_singbox {
-            let _ = switch_active_proxy(effective_clash_port, &prev_tag).await;
+            let _ = switch_active_proxy_with_secret(
+                effective_clash_port,
+                &prev_tag,
+                clash_secret.as_deref(),
+            )
+            .await;
         }
         if let Some((mut child, path)) = ephemeral.take() {
             let _ = child.kill().await;
@@ -1494,13 +1580,20 @@ impl LuminaRuntime {
         size_mb: u32,
         limit: u32,
     ) -> Result<(), String> {
-        if self.speed_test_running.load(Ordering::SeqCst) {
+        if self
+            .speed_test_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
             return Err("A speed test is already running.".to_string());
         }
+        let running_guard = AtomicFlagGuard(Arc::clone(&self.speed_test_running));
 
+        let default_http_port = self.default_setup().await.map(|s| s.http_port);
         let (
             use_existing_singbox,
             clash_port,
+            clash_secret,
             http_port,
             prev_tag,
             speed_timeout,
@@ -1528,7 +1621,8 @@ impl LuminaRuntime {
             (
                 existing,
                 guard.clash_api_port,
-                settings.http_port,
+                guard.clash_secret.clone(),
+                default_http_port.unwrap_or(settings.http_port),
                 prev,
                 settings.speed_test_timeout_secs as u64,
                 settings.speed_test_download_url.clone(),
@@ -1548,10 +1642,8 @@ impl LuminaRuntime {
         }
 
         self.speed_test_cancel.store(false, Ordering::SeqCst);
-        self.speed_test_running.store(true, Ordering::SeqCst);
 
         let cancel_flag = Arc::clone(&self.speed_test_cancel);
-        let running_flag = Arc::clone(&self.speed_test_running);
         let profiles_arc = Arc::clone(&self.profiles);
         let storage_arc = Arc::clone(&self.storage);
         let core_arc = self.default_core().await;
@@ -1560,6 +1652,7 @@ impl LuminaRuntime {
         let size_bytes = (size_mb.clamp(1, 50) as usize) * 1_000_000;
 
         tokio::spawn(async move {
+            let _running_guard = running_guard;
             let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
                 running: true,
                 profile_id: profile_id.clone(),
@@ -1583,7 +1676,8 @@ impl LuminaRuntime {
                     )
                 };
                 if let Some(profile) = profile_opt {
-                    if let (Ok(m), Ok(h), Ok(a)) = (pick_free_port(), pick_free_port(), pick_free_port()) {
+                    if let Ok(ports) = pick_free_ports(3) {
+                        let (m, h, a) = (ports[0], ports[1], ports[2]);
                         let mut eph_settings = settings_snapshot.clone();
                         eph_settings.proxy_mode = ProxyMode::ProxyOnly;
                         eph_settings.allow_lan = false;
@@ -1621,7 +1715,13 @@ impl LuminaRuntime {
                 let mut node_error: Option<String> = None;
 
                 if use_existing_singbox {
-                    if let Err(raw) = switch_active_proxy(clash_port, &tag).await {
+                    if let Err(raw) = switch_active_proxy_with_secret(
+                        clash_port,
+                        &tag,
+                        None,
+                    )
+                    .await
+                    {
                         node_error = Some(classify_error(&raw));
                     } else {
                         let mut errs: Vec<String> = Vec::new();
@@ -1677,8 +1777,9 @@ impl LuminaRuntime {
                     };
                     if let Some(ref mut profile) = profile_opt {
                         profile.active_node_id = Some(nid.clone());
-                        match (pick_free_port(), pick_free_port(), pick_free_port()) {
-                            (Ok(m), Ok(h), Ok(a)) => {
+                        match pick_free_ports(3) {
+                            Ok(ports) => {
+                                let (m, h, a) = (ports[0], ports[1], ports[2]);
                                 let mut eph_settings = settings_snapshot.clone();
                                 eph_settings.proxy_mode = ProxyMode::ProxyOnly;
                                 eph_settings.allow_lan = false;
@@ -1741,7 +1842,9 @@ impl LuminaRuntime {
                                 n.last_error = None;
                             }
                         }
-                        let _ = storage_arc.save_profiles(&profiles);
+                        if idx % 10 == 9 || idx + 1 == total {
+                            let _ = storage_arc.save_profiles(&profiles);
+                        }
                     }
                 }
 
@@ -1773,14 +1876,22 @@ impl LuminaRuntime {
             }
 
             if use_existing_singbox {
-                let _ = switch_active_proxy(clash_port, &prev_tag).await;
+                let _ = switch_active_proxy_with_secret(
+                    clash_port,
+                    &prev_tag,
+                    clash_secret.as_deref(),
+                )
+                .await;
             }
             if let Some((mut child, path, _, _)) = shared_ephemeral {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 let _ = std::fs::remove_file(path);
             }
-            running_flag.store(false, Ordering::SeqCst);
+            {
+                let profiles = profiles_arc.lock().await;
+                let _ = storage_arc.save_profiles(&profiles);
+            }
             let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
                 running: false,
                 profile_id,
@@ -1806,9 +1917,14 @@ impl LuminaRuntime {
         size_mb: u32,
         limit: u32,
     ) -> Result<(), String> {
-        if self.speed_test_running.load(Ordering::SeqCst) {
+        if self
+            .speed_test_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
             return Err("A speed test is already running.".to_string());
         }
+        let running_guard = AtomicFlagGuard(Arc::clone(&self.speed_test_running));
 
         let groups = self.groups.lock().await.clone();
         let profiles = self.profiles.lock().await.clone();
@@ -1878,7 +1994,6 @@ impl LuminaRuntime {
         let use_existing_singbox = false;
 
         self.speed_test_cancel.store(false, Ordering::SeqCst);
-        self.speed_test_running.store(true, Ordering::SeqCst);
 
         {
             let mut groups = self.groups.lock().await.clone();
@@ -1889,7 +2004,6 @@ impl LuminaRuntime {
         }
 
         let cancel_flag = Arc::clone(&self.speed_test_cancel);
-        let running_flag = Arc::clone(&self.speed_test_running);
         let profiles_arc = Arc::clone(&self.profiles);
         let storage_arc = Arc::clone(&self.storage);
         let core_arc = self.default_core().await;
@@ -1900,6 +2014,7 @@ impl LuminaRuntime {
         let runtime_arc = Arc::clone(self);
 
         tokio::spawn(async move {
+            let _running_guard = running_guard;
             let _ = events_tx.send(LuminaEvent::SpeedProgress(SpeedTestProgress {
                 running: true,
                 profile_id: progress_group_id.clone(),
@@ -1916,8 +2031,8 @@ impl LuminaRuntime {
             // A core of its own with every server of the group.
             let mut shared_ephemeral: Option<(tokio::process::Child, PathBuf, u16, u16)> = None;
             if !use_existing_singbox && settings_snapshot.core_type == CoreType::SingBox {
-                if let (Ok(m), Ok(h), Ok(a)) = (pick_free_port(), pick_free_port(), pick_free_port())
-                {
+                if let Ok(ports) = pick_free_ports(3) {
+                    let (m, h, a) = (ports[0], ports[1], ports[2]);
                     let mut eph_settings = settings_snapshot.clone();
                     eph_settings.proxy_mode = ProxyMode::ProxyOnly;
                     eph_settings.allow_lan = false;
@@ -1962,7 +2077,13 @@ impl LuminaRuntime {
                 let mut node_error: Option<String> = None;
 
                 if use_existing_singbox {
-                    if let Err(raw) = switch_active_proxy(clash_port, &tag).await {
+                    if let Err(raw) = switch_active_proxy_with_secret(
+                        clash_port,
+                        &tag,
+                        None,
+                    )
+                    .await
+                    {
                         node_error = Some(classify_error(&raw));
                     } else {
                         let (d, u, errs) = measure_speed(http_port, size_bytes, speed_timeout, &direction, &down_url, &up_url, &cancel_flag).await;
@@ -1992,8 +2113,9 @@ impl LuminaRuntime {
                     eph_settings.allow_lan = false;
                     eph_settings.auto_select = false;
                     apply_chain_to_settings(&mut eph_settings, &group_chain);
-                    match (pick_free_port(), pick_free_port(), pick_free_port()) {
-                        (Ok(m), Ok(h), Ok(a)) => {
+                    match pick_free_ports(3) {
+                        Ok(ports) => {
+                            let (m, h, a) = (ports[0], ports[1], ports[2]);
                             eph_settings.mixed_port = m;
                             eph_settings.http_port = h;
                             eph_settings.clash_api_port = a;
@@ -2053,7 +2175,9 @@ impl LuminaRuntime {
                             }
                         }
                     }
-                    let _ = storage_arc.save_profiles(&profiles);
+                    if idx % 10 == 9 || idx + 1 == total {
+                        let _ = storage_arc.save_profiles(&profiles);
+                    }
                 }
 
                 if let Some(ref err) = node_error {
@@ -2088,7 +2212,10 @@ impl LuminaRuntime {
                 let _ = child.wait().await;
                 let _ = std::fs::remove_file(path);
             }
-            running_flag.store(false, Ordering::SeqCst);
+            {
+                let profiles = profiles_arc.lock().await;
+                let _ = storage_arc.save_profiles(&profiles);
+            }
             // The speeds are known now: promote the fastest server for non-manual
             // groups and switch connected setups to it.
             {
@@ -2136,12 +2263,13 @@ impl LuminaRuntime {
 
     /// The server the automatic selection is carrying the traffic with.
     pub async fn get_active_auto_node(&self) -> Result<Option<ActiveAutoNode>, String> {
-        let (is_connected, clash_port, active_profile_id, active_core) = {
+        let (is_connected, clash_port, clash_secret, active_profile_id, active_core) = {
             let core = self.default_core().await;
             let guard = core.lock().await;
             (
                 guard.connection.status == ConnectionStatus::Connected,
                 guard.clash_api_port,
+                guard.clash_secret.clone(),
                 guard.connection.active_profile_id.clone(),
                 guard.active_core.clone(),
             )
@@ -2149,7 +2277,9 @@ impl LuminaRuntime {
         if !is_connected || active_core != CoreType::SingBox {
             return Ok(None);
         }
-        let Some(now_tag) = get_clash_group_now(clash_port, "auto").await else {
+        let Some(now_tag) =
+            get_clash_group_now_with_secret(clash_port, "auto", clash_secret.as_deref()).await
+        else {
             return Ok(None);
         };
         let node_id = now_tag.strip_prefix("node-").unwrap_or(&now_tag).to_string();
@@ -2627,6 +2757,7 @@ impl LuminaRuntime {
     /// and the same servers: only a connection that was closed on purpose
     /// stays closed.
     pub async fn shutdown(&self) -> Result<(), String> {
+        let _ = self.shutdown_tx.send(true);
         let mut last_error = None;
         for setup in self.setup_list().await {
             let core = self.core_for(&setup.id).await;
@@ -3109,6 +3240,7 @@ impl LuminaRuntime {
         // to the system before the new default takes over.
         let core = self.core_for(&setup_id).await;
         stop_core(&core, &self.events, was_default).await?;
+        self.cores.lock().await.remove(&setup_id);
         self.connected_setups.lock().await.remove(&setup_id);
 
         // Remove any Input block for this setup (and its incident edges) from the canvas graph.
@@ -3173,8 +3305,8 @@ impl LuminaRuntime {
     }
 
     async fn store_groups(&self, groups: Vec<ProxyGroup>) -> Result<(), String> {
-        self.storage.save_groups(&groups)?;
         let mut guard = self.groups.lock().await;
+        self.storage.save_groups(&groups)?;
         *guard = groups;
         Ok(())
     }
@@ -3469,11 +3601,12 @@ impl LuminaRuntime {
                 return Err("A run is already in progress for this group.".to_string());
             }
         }
-        let outcome = self
-            .run_group_policy_inner(group_id, refresh_subscriptions)
-            .await;
-        self.group_running.lock().await.remove(group_id);
-        outcome
+        let _guard = GroupRunningGuard {
+            set: Arc::clone(&self.group_running),
+            group_id: group_id.to_string(),
+        };
+        self.run_group_policy_inner(group_id, refresh_subscriptions)
+            .await
     }
 
     async fn run_group_policy_inner(
@@ -3706,14 +3839,19 @@ impl LuminaRuntime {
         // Every setup that carries the group is pointed at the same server.
         let mut last_error = None;
         for (core, clash_port) in self.cores_using_group(group_id).await {
-            let active_core = {
+            let (active_core, clash_secret) = {
                 let guard = core.lock().await;
-                guard.active_core.clone()
+                (guard.active_core.clone(), guard.clash_secret.clone())
             };
             match active_core {
                 CoreType::SingBox => {
-                    if let Err(err) =
-                        switch_group_proxy(clash_port, &group_tag(group_id), &node_tag(&chosen)).await
+                    if let Err(err) = switch_group_proxy_with_secret(
+                        clash_port,
+                        &group_tag(group_id),
+                        &node_tag(&chosen),
+                        clash_secret.as_deref(),
+                    )
+                    .await
                     {
                         let setup_id = core.lock().await.setup_id.clone();
                         if let Some(id) = setup_id {
@@ -3782,14 +3920,19 @@ impl LuminaRuntime {
 
         let mut last_error = None;
         for (core, clash_port) in self.cores_using_group(group_id).await {
-            let active_core = {
+            let (active_core, clash_secret) = {
                 let guard = core.lock().await;
-                guard.active_core.clone()
+                (guard.active_core.clone(), guard.clash_secret.clone())
             };
             match active_core {
                 CoreType::SingBox => {
-                    if let Err(err) =
-                        switch_group_proxy(clash_port, &group_tag(group_id), &node_tag(&node)).await
+                    if let Err(err) = switch_group_proxy_with_secret(
+                        clash_port,
+                        &group_tag(group_id),
+                        &node_tag(&node),
+                        clash_secret.as_deref(),
+                    )
+                    .await
                     {
                         last_error = Some(err);
                     }
@@ -3876,7 +4019,8 @@ impl LuminaRuntime {
         };
 
         if clash_port.is_none() && has_chain {
-            if let (Ok(m), Ok(h), Ok(a)) = (pick_free_port(), pick_free_port(), pick_free_port()) {
+            if let Ok(ports) = pick_free_ports(3) {
+                let (m, h, a) = (ports[0], ports[1], ports[2]);
                 let all_profiles = self.profiles.lock().await.clone();
                 let groups = self.groups.lock().await.clone();
                 let plans = build_group_plans(&groups, &all_profiles);
@@ -3937,10 +4081,21 @@ impl LuminaRuntime {
 
     /// Keeps the automatic groups healthy, minute by minute.
     pub async fn group_auto_worker(self: Arc<Self>) {
+        let mut shutdown_rx = self.shutdown_tx.subscribe();
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
         ticker.tick().await;
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = ticker.tick() => {}
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+            if *shutdown_rx.borrow() {
+                break;
+            }
             for (group_id, refresh) in self.due_group_runs().await {
                 let runtime = Arc::clone(&self);
                 tokio::spawn(async move {
@@ -4173,14 +4328,25 @@ async fn measure_speed(
     (down, up, errs)
 }
 
+fn pick_free_ports(count: usize) -> Result<Vec<u16>, String> {
+    let mut listeners = Vec::with_capacity(count);
+    let mut ports = Vec::with_capacity(count);
+    for _ in 0..count {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("Failed to bind ephemeral port: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("Failed to read ephemeral port: {e}"))?
+            .port();
+        ports.push(port);
+        listeners.push(listener);
+    }
+    drop(listeners);
+    Ok(ports)
+}
+
 fn pick_free_port() -> Result<u16, String> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| format!("Failed to bind ephemeral port: {e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("Failed to read ephemeral port: {e}"))?
-        .port();
-    Ok(port)
+    Ok(pick_free_ports(1)?[0])
 }
 
 /// A port nobody uses yet: not one of the setups, and not one the machine
@@ -4204,10 +4370,10 @@ async fn spawn_ephemeral_core(
     let bin = find_core_binary(app_data_dir, settings, &settings.core_type).ok_or_else(|| {
         "Proxy core is not installed. Download it first from Home or Settings.".to_string()
     })?;
-    let config_path = app_data_dir.join(format!("speedtest-{tag_id}.json"));
+    let config_path = app_data_dir.join(format!("speedtest-{tag_id}-{}.json", Uuid::new_v4()));
     let config_str = serde_json::to_string_pretty(&config_json)
         .map_err(|e| format!("Failed to serialize speedtest config: {e}"))?;
-    std::fs::write(&config_path, config_str)
+    crate::storage::write_atomic_bytes(&config_path, config_str.as_bytes())
         .map_err(|e| format!("Failed to write speedtest config: {e}"))?;
 
     let mut cmd = tokio::process::Command::new(&bin);

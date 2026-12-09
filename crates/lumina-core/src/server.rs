@@ -498,7 +498,7 @@ async fn handle_command(
             Err(e) => Err(e),
         },
         "export_setup_config" => match str_arg(args, "setupId") {
-            Ok(id) => rt.export_setup_config(&id).await.map(|v| Value::String(v)),
+            Ok(id) => rt.export_setup_config(&id).await.map(Value::String),
             Err(e) => Err(e),
         },
         "clear_logs" => rt.clear_logs().await.map(|_| Value::Null),
@@ -715,7 +715,10 @@ async fn sse_events(
             let json = serde_json::to_string(&ev).unwrap_or_default();
             Some(Ok(Event::default().event(name).data(json)))
         }
-        Err(_) => None,
+        Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
+            let payload = serde_json::json!({ "skipped": skipped }).to_string();
+            Some(Ok(Event::default().event("resync").data(payload)))
+        }
     });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
@@ -762,6 +765,7 @@ pub async fn serve_http(
     port: u16,
     web_dir: Option<PathBuf>,
 ) -> Result<(), String> {
+    let mut shutdown_rx = rt.shutdown_tx.subscribe();
     let addr = SocketAddr::new(bind, port);
     let router = build_router(rt, web_dir);
     let listener = tokio::net::TcpListener::bind(addr)
@@ -772,6 +776,13 @@ pub async fn serve_http(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
+    .with_graceful_shutdown(async move {
+        while !*shutdown_rx.borrow() {
+            if shutdown_rx.changed().await.is_err() {
+                break;
+            }
+        }
+    })
     .await
     .map_err(|e| format!("HTTP server error: {e}"))
 }

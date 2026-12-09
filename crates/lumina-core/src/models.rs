@@ -119,6 +119,7 @@ impl GroupKind {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(value: &str) -> GroupKind {
         match value.trim().to_ascii_lowercase().as_str() {
             "select" => GroupKind::Select,
@@ -158,6 +159,7 @@ impl GroupPick {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(value: &str) -> GroupPick {
         match value.trim().to_ascii_lowercase().as_str() {
             "speed" => GroupPick::Speed,
@@ -356,33 +358,27 @@ pub struct GroupPlan {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub enum ProxyMode {
+    #[default]
     SystemProxy,
     ProxyOnly,
     Tun,
 }
 
-impl Default for ProxyMode {
-    fn default() -> Self {
-        Self::SystemProxy
-    }
-}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub enum RegionPreset {
     Global,
+    #[default]
     BypassLan,
     Iran,
     China,
     Russia,
 }
 
-impl Default for RegionPreset {
-    fn default() -> Self {
-        Self::BypassLan
-    }
-}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -415,45 +411,36 @@ pub struct RouteRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub enum ThemeMode {
     System,
+    #[default]
     Dark,
     Light,
     Black,
 }
 
-impl Default for ThemeMode {
-    fn default() -> Self {
-        Self::Dark
-    }
-}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub enum ChainStatus {
+    #[default]
     None,
     ExtraSecurity,
     Unblocker,
 }
 
-impl Default for ChainStatus {
-    fn default() -> Self {
-        Self::None
-    }
-}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub enum ChainMode {
+    #[default]
     Warp,
     Profile,
 }
 
-impl Default for ChainMode {
-    fn default() -> Self {
-        Self::Warp
-    }
-}
 
 fn default_warp_host() -> String {
     "162.159.192.1".to_string()
@@ -485,17 +472,14 @@ fn default_listen_host() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub enum SpeedTestDirection {
+    #[default]
     Download,
     Upload,
     Both,
 }
 
-impl Default for SpeedTestDirection {
-    fn default() -> Self {
-        Self::Download
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -864,7 +848,9 @@ impl Default for AppSettings {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub enum ConnectionStatus {
+    #[default]
     Disconnected,
     Connecting,
     Connected,
@@ -872,11 +858,6 @@ pub enum ConnectionStatus {
     Error,
 }
 
-impl Default for ConnectionStatus {
-    fn default() -> Self {
-        Self::Disconnected
-    }
-}
 
 /// The chain of one group: the hops its traffic goes through.
 #[derive(Debug, Clone, Serialize, Deserialize)]
