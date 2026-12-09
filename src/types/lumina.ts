@@ -724,3 +724,21 @@ export interface SavedDaemonHost {
   url: string;
 }
 
+export interface NodeReliability {
+  fingerprint: string;
+  checks: number;
+  successes: number;
+  avgLatencyMs?: number | null;
+  recentLatencies: (number | null)[];
+  reliabilityScore: number;
+  lastChecked: string;
+}
+
+export interface CoreUpdateInfo {
+  coreType: CoreType;
+  installedVersion?: string | null;
+  latestVersion?: string | null;
+  updateAvailable: boolean;
+  releaseUrl?: string | null;
+}
+

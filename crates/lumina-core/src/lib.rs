@@ -14,6 +14,7 @@ pub mod server;
 pub mod service;
 pub mod storage;
 pub mod system_proxy;
+pub mod telemetry;
 pub mod warp;
 pub mod xray_config;
 

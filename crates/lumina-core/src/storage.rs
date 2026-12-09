@@ -173,6 +173,21 @@ impl Storage {
     pub fn save_graph(&self, graph: &crate::graph::RoutingGraph) -> Result<(), String> {
         self.write_json_atomic("graph.json", graph)
     }
+
+    pub fn load_telemetry(&self) -> std::collections::HashMap<String, crate::models::NodeReliability> {
+        let path = self.base_dir.join("telemetry.json");
+        let Ok(content) = fs::read_to_string(&path) else {
+            return std::collections::HashMap::new();
+        };
+        serde_json::from_str(&content).unwrap_or_default()
+    }
+
+    pub fn save_telemetry(
+        &self,
+        telemetry: &std::collections::HashMap<String, crate::models::NodeReliability>,
+    ) -> Result<(), String> {
+        self.write_json_atomic("telemetry.json", telemetry)
+    }
 }
 
 /// Groups used to hold a list of servers; they now follow subscriptions. The

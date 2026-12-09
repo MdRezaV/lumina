@@ -1286,3 +1286,26 @@ pub struct BackupBundle {
     pub groups: Vec<ProxyGroup>,
     pub graph: crate::graph::RoutingGraph,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeReliability {
+    pub fingerprint: String,
+    pub checks: u32,
+    pub successes: u32,
+    pub avg_latency_ms: Option<u32>,
+    #[serde(default)]
+    pub recent_latencies: Vec<Option<u32>>,
+    pub reliability_score: f64,
+    pub last_checked: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoreUpdateInfo {
+    pub core_type: CoreType,
+    pub installed_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub release_url: Option<String>,
+}

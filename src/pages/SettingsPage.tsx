@@ -47,6 +47,7 @@ import type {
   AppSettings,
   CoreLogLevel,
   CoreType,
+  CoreUpdateInfo,
   KillSwitchStatus,
   MuxProtocol,
   NetworkInfo,
@@ -1285,6 +1286,8 @@ export function SettingsPage() {
                   ))}
                 </div>
 
+                <CoreUpdateRow coreType={draft.coreType} coreLabel={coreLabel} />
+
                 <Field>
                   <FieldLabel htmlFor="custom-core-path">
                     Custom {coreLabel} binary path (optional)
@@ -2042,5 +2045,106 @@ function WifiAutoSwitchCard() {
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function CoreUpdateRow({
+  coreType,
+  coreLabel,
+}: {
+  coreType: CoreType;
+  coreLabel: string;
+}) {
+  const { refreshBootstrap, showToast } = useLumina();
+  const [checking, setChecking] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
+  const [info, setInfo] = useState<CoreUpdateInfo | null>(null);
+
+  const handleCheck = async () => {
+    setChecking(true);
+    try {
+      const res = await api.checkCoreUpdate(coreType);
+      setInfo(res);
+      showToast(
+        res.updateAvailable
+          ? `Update available for ${coreLabel}: ${res.latestVersion}`
+          : `${coreLabel} is up to date`,
+        res.updateAvailable ? "info" : "success"
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const handleUpgrade = async () => {
+    setUpgrading(true);
+    try {
+      const updated = await api.upgradeCore(coreType);
+      await refreshBootstrap();
+      setInfo((prev) =>
+        prev
+          ? {
+              ...prev,
+              installedVersion: updated.version ?? prev.latestVersion,
+              updateAvailable: false,
+            }
+          : prev
+      );
+      showToast(`Upgraded ${coreLabel} successfully`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setUpgrading(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-hairline bg-panel px-4 py-3">
+      <div className="min-w-0">
+        <div className="flex items-center gap-2 text-[13px] font-medium">
+          <span>Core updates ({coreLabel})</span>
+          {info ? (
+            <Badge variant={info.updateAvailable ? "default" : "secondary"}>
+              {info.updateAvailable
+                ? `Update ${info.latestVersion ?? ""}`
+                : "Up to date"}
+            </Badge>
+          ) : null}
+        </div>
+        <div className="text-[11px] text-muted-foreground">
+          {info
+            ? `Installed: ${info.installedVersion ?? "none"} · Latest: ${info.latestVersion ?? "unknown"}`
+            : "Check GitHub releases and upgrade with automatic rollback on failure."}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={checking || upgrading}
+          onClick={() => void handleCheck()}
+        >
+          <RotateCw
+            className={checking ? "size-3.5 animate-spin" : "size-3.5"}
+            aria-hidden="true"
+          />
+          Check updates
+        </Button>
+        <Button
+          type="button"
+          variant={info?.updateAvailable ? "default" : "outline"}
+          size="sm"
+          disabled={checking || upgrading}
+          onClick={() => void handleUpgrade()}
+        >
+          <Download className="size-3.5" aria-hidden="true" />
+          {upgrading ? "Upgrading..." : "Upgrade with rollback"}
+        </Button>
+      </div>
+    </div>
   );
 }

@@ -1159,3 +1159,115 @@ pub async fn close_all_clash_connections(
         .map_err(|e| format!("Clash API rejected closing all connections: {e}"))?;
     Ok(())
 }
+
+pub fn core_github_repo(core_type: &CoreType) -> &'static str {
+    match core_type {
+        CoreType::SingBox => "SagerNet/sing-box",
+        CoreType::Xray => "XTLS/Xray-core",
+        CoreType::PattCore => "patterniha/Xray-core",
+    }
+}
+
+fn normalize_version_tag(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches('v')
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+pub async fn check_core_update(
+    app_data_dir: &Path,
+    settings: &AppSettings,
+    core_type: &CoreType,
+) -> Result<crate::models::CoreUpdateInfo, String> {
+    let mut check_settings = settings.clone();
+    check_settings.core_type = core_type.clone();
+    let info = get_core_info(app_data_dir, &check_settings);
+    let installed_version = info.version.as_deref().map(normalize_version_tag).filter(|s| !s.is_empty());
+
+    let repo = core_github_repo(core_type);
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent("Lumina")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let release: serde_json::Value = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to query GitHub releases: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("GitHub API error: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse release metadata: {e}"))?;
+
+    let latest_raw = release
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+    let latest_version = latest_raw.as_deref().map(normalize_version_tag).filter(|s| !s.is_empty());
+    let release_url = release
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+
+    let update_available = match (&installed_version, &latest_version) {
+        (Some(inst), Some(lat)) => inst != lat,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+
+    Ok(crate::models::CoreUpdateInfo {
+        core_type: core_type.clone(),
+        installed_version,
+        latest_version,
+        update_available,
+        release_url,
+    })
+}
+
+pub async fn upgrade_core_with_rollback(
+    app_data_dir: &Path,
+    settings: &AppSettings,
+    core_type: &CoreType,
+    core: &SharedCore,
+    events: &EventSender,
+) -> Result<CoreInfo, String> {
+    let existing = find_core_binary(app_data_dir, settings, core_type);
+    let backup_path = existing.as_ref().map(|p| {
+        let mut s = p.as_os_str().to_os_string();
+        s.push(".bak");
+        std::path::PathBuf::from(s)
+    });
+
+    if let (Some(orig), Some(bak)) = (&existing, &backup_path) {
+        if orig.exists() {
+            std::fs::copy(orig, bak)
+                .map_err(|e| format!("Failed to create backup before upgrade: {e}"))?;
+        }
+    }
+
+    let res = download_core_binary(app_data_dir, settings, core_type.clone(), None, core, events).await;
+    match res {
+        Ok(info) => {
+            if let Some(bak) = &backup_path {
+                let _ = std::fs::remove_file(bak);
+            }
+            Ok(info)
+        }
+        Err(err) => {
+            if let (Some(orig), Some(bak)) = (&existing, &backup_path) {
+                if bak.exists() {
+                    let _ = std::fs::copy(bak, orig);
+                    let _ = std::fs::remove_file(bak);
+                    return Err(format!("Upgrade failed ({err}); rolled back to previous binary."));
+                }
+            }
+            Err(err)
+        }
+    }
+}

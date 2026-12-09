@@ -28,11 +28,12 @@ use crate::latency::{
 use crate::models::{
     ActiveAutoNode, ActiveConnection, ActiveConnectionsSnapshot, AppSettings, BackupBundle,
     BootstrapState, ChainConfig, ChainMode, ChainStatus, ConnectionSnapshot, ConnectionStatus,
-    CoreInfo, CoreType, GroupAutoPolicy, GroupKind, GroupView, KillSwitchStatus, LanShareInfo,
-    LatencyTestResult, LeakTestEndpoint, LeakTestResult, LogEntry, LogLevel, LuminaEvent,
-    NetworkInfo, PersistedState, Profile, ProxyGroup, ProxyMode, ProxyNode, RouteRule,
-    RouteTestResult, ServerRef, ServiceStatus, Setup, SetupView, SpeedTestDirection,
-    SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig, XrayGroupPlan,
+    CoreInfo, CoreType, CoreUpdateInfo, GroupAutoPolicy, GroupKind, GroupView, KillSwitchStatus,
+    LanShareInfo, LatencyTestResult, LeakTestEndpoint, LeakTestResult, LogEntry, LogLevel,
+    LuminaEvent, NetworkInfo, NodeReliability, PersistedState, Profile, ProxyGroup, ProxyMode,
+    ProxyNode, RouteRule, RouteTestResult, ServerRef, ServiceStatus, Setup, SetupView,
+    SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
+    XrayGroupPlan,
 };
 use crate::parser::{
     decode_profile_title, detect_country_code, parse_content, parse_subscription_userinfo,
@@ -65,6 +66,7 @@ pub struct LuminaRuntime {
     /// The setups that are up.
     pub connected_setups: Arc<Mutex<HashSet<String>>>,
     pub graph: Arc<Mutex<RoutingGraph>>,
+    pub telemetry: Arc<Mutex<HashMap<String, NodeReliability>>>,
     pub http_client: reqwest::Client,
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
@@ -308,6 +310,7 @@ impl LuminaRuntime {
             }
         };
 
+        let telemetry = storage.load_telemetry();
         let (shutdown_tx, _) = tokio::sync::watch::channel(false);
         let http_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
@@ -328,6 +331,7 @@ impl LuminaRuntime {
             group_running: Arc::new(Mutex::new(HashSet::new())),
             connected_setups: Arc::new(Mutex::new(connected)),
             graph: Arc::new(Mutex::new(graph)),
+            telemetry: Arc::new(Mutex::new(telemetry)),
             http_client,
             shutdown_tx,
         })
@@ -1269,13 +1273,22 @@ impl LuminaRuntime {
             error: Some("No test result".to_string()),
         });
 
-        let mut profiles = self.profiles.lock().await;
-        if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
-            if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node_id) {
-                n.latency_ms = res.latency_ms;
-                n.last_error = res.error.clone();
+        let mut tested_fp: Option<String> = None;
+        {
+            let mut profiles = self.profiles.lock().await;
+            if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+                if let Some(n) = profile.nodes.iter_mut().find(|n| n.id == node_id) {
+                    n.latency_ms = res.latency_ms;
+                    n.last_error = res.error.clone();
+                    tested_fp = Some(node_fingerprint(n));
+                }
+                let _ = self.storage.save_profiles(&profiles);
             }
-            let _ = self.storage.save_profiles(&profiles);
+        }
+        if let Some(fp) = tested_fp {
+            let mut tel = self.telemetry.lock().await;
+            crate::telemetry::record_sample(&mut tel, &fp, res.latency_ms);
+            let _ = self.storage.save_telemetry(&tel);
         }
 
         if let Some(ref err) = res.error {
@@ -1357,21 +1370,32 @@ impl LuminaRuntime {
 
         let mut fail_count = 0usize;
         let mut first_error: Option<String> = None;
-        let mut profiles = self.profiles.lock().await;
-        if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
-            for n in &mut profile.nodes {
-                if let Some(res) = results.get(&n.id) {
-                    n.latency_ms = res.latency_ms;
-                    n.last_error = res.error.clone();
-                    if let Some(ref err) = res.error {
-                        fail_count += 1;
-                        if first_error.is_none() {
-                            first_error = Some(format!("{}: {}", n.name, err));
+        let mut tel_samples: Vec<(String, Option<u32>)> = Vec::new();
+        {
+            let mut profiles = self.profiles.lock().await;
+            if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+                for n in &mut profile.nodes {
+                    if let Some(res) = results.get(&n.id) {
+                        n.latency_ms = res.latency_ms;
+                        n.last_error = res.error.clone();
+                        tel_samples.push((node_fingerprint(n), res.latency_ms));
+                        if let Some(ref err) = res.error {
+                            fail_count += 1;
+                            if first_error.is_none() {
+                                first_error = Some(format!("{}: {}", n.name, err));
+                            }
                         }
                     }
                 }
+                let _ = self.storage.save_profiles(&profiles);
             }
-            let _ = self.storage.save_profiles(&profiles);
+        }
+        if !tel_samples.is_empty() {
+            let mut tel = self.telemetry.lock().await;
+            for (fp, lat) in tel_samples {
+                crate::telemetry::record_sample(&mut tel, &fp, lat);
+            }
+            let _ = self.storage.save_telemetry(&tel);
         }
 
         if fail_count > 0 {
@@ -4832,6 +4856,44 @@ impl LuminaRuntime {
             }
             _ => Ok(None),
         }
+    }
+
+    pub async fn get_node_reliability(&self) -> HashMap<String, NodeReliability> {
+        let tel = self.telemetry.lock().await;
+        let profiles = self.profiles.lock().await;
+        let mut out = tel.clone();
+        for p in profiles.iter() {
+            for n in &p.nodes {
+                let fp = node_fingerprint(n);
+                if let Some(entry) = tel.get(&fp) {
+                    out.insert(n.id.clone(), entry.clone());
+                }
+            }
+        }
+        out
+    }
+
+    pub async fn check_core_update(
+        &self,
+        core_type: Option<CoreType>,
+    ) -> Result<CoreUpdateInfo, String> {
+        let settings = self.settings.lock().await.clone();
+        let target = core_type.unwrap_or_else(|| settings.core_type.clone());
+        crate::core_manager::check_core_update(&self.app_data_dir(), &settings, &target).await
+    }
+
+    pub async fn upgrade_core(&self, core_type: Option<CoreType>) -> Result<CoreInfo, String> {
+        let settings = self.settings.lock().await.clone();
+        let target = core_type.unwrap_or_else(|| settings.core_type.clone());
+        let core = self.default_core().await;
+        crate::core_manager::upgrade_core_with_rollback(
+            &self.app_data_dir(),
+            &settings,
+            &target,
+            &core,
+            &self.events,
+        )
+        .await
     }
 }
 

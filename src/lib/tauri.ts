@@ -10,6 +10,7 @@ import type {
   ConnectionSnapshot,
   CoreInfo,
   CoreType,
+  CoreUpdateInfo,
   GroupAutoPolicy,
   GroupKind,
   GroupView,
@@ -20,6 +21,7 @@ import type {
   LeakTestResult,
   LogEntry,
   NetworkInfo,
+  NodeReliability,
   Profile,
   RouteRule,
   RouteTestResult,
@@ -481,6 +483,12 @@ export const api = {
   importBackup: (bundle: BackupBundle) =>
     callCommand<BootstrapState>("import_backup", { bundle }),
   getCurrentNetwork: () => callCommand<NetworkInfo>("get_current_network"),
+  getNodeReliability: () =>
+    callCommand<Record<string, NodeReliability>>("get_node_reliability"),
+  checkCoreUpdate: (coreType?: CoreType) =>
+    callCommand<CoreUpdateInfo>("check_core_update", { coreType }),
+  upgradeCore: (coreType?: CoreType) =>
+    callCommand<CoreInfo>("upgrade_core", { coreType }),
 };
 
 const SAVED_HOSTS_KEY = "lumina.savedHosts";

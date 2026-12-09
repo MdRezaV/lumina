@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useState } from "react"
 import {
   Activity,
   Check,
@@ -31,9 +31,10 @@ import {
 import { SelectField } from "../components/SelectField"
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group"
 import { displayName, latencyTone } from "../lib/format";
+import { api } from "../lib/tauri";
 import { useSpeedTestProgress } from "../store/liveStore";
 import { useLumina } from "../store/useLuminaStore";
-import type { ProxyNode, ProxySortBy } from "../types/lumina";
+import type { NodeReliability, ProxyNode, ProxySortBy } from "../types/lumina";
 
 const COUNTRY_NAMES: Record<string, string> = {
   DE: "Germany",
@@ -69,6 +70,7 @@ const ALL_COUNTRIES = "all";
 
 interface ProxyCardProps {
   node: ProxyNode;
+  reliability?: NodeReliability;
   isSelected: boolean;
   isCurrentSpeedTarget: boolean;
   isTesting: boolean;
@@ -80,6 +82,7 @@ interface ProxyCardProps {
 
 const ProxyCard = memo(function ProxyCard({
   node,
+  reliability,
   isSelected,
   isCurrentSpeedTarget,
   isTesting,
@@ -117,6 +120,24 @@ const ProxyCard = memo(function ProxyCard({
         <div className="flex items-center justify-between gap-2">
           <span className="truncate text-sm font-medium">{displayName(node.name)}</span>
           <div className="flex shrink-0 items-center gap-1.5">
+            {reliability && reliability.checks > 0 && (
+              <span
+                title={`${reliability.successes}/${reliability.checks} checks${
+                  reliability.avgLatencyMs != null
+                    ? ` · avg ${reliability.avgLatencyMs} ms`
+                    : ""
+                }`}
+                className={`rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                  reliability.reliabilityScore >= 80
+                    ? "text-success"
+                    : reliability.reliabilityScore >= 50
+                      ? "text-warning"
+                      : "text-danger"
+                }`}
+              >
+                {Math.round(reliability.reliabilityScore)}%
+              </span>
+            )}
             {node.countryCode && (
               <span className="font-mono text-[11px] text-muted-foreground">
                 {node.countryCode}
@@ -220,6 +241,20 @@ export function ProxiesPage() {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testingSpeedId, setTestingSpeedId] = useState<string | null>(null);
   const [speedModalOpen, setSpeedModalOpen] = useState(false);
+  const [reliabilityMap, setReliabilityMap] = useState<
+    Record<string, NodeReliability>
+  >({});
+
+  const refreshReliability = useCallback(() => {
+    void api
+      .getNodeReliability()
+      .then(setReliabilityMap)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshReliability();
+  }, [refreshReliability]);
 
   const availableProtocols = useMemo(() => {
     if (!activeProfile) return [];
@@ -324,6 +359,7 @@ export function ProxiesPage() {
   const handleTestAll = async () => {
     try {
       await testAllLatencies(activeProfile.id);
+      refreshReliability();
     } catch (err) {
       showToast(String(err), "error");
     }
@@ -391,6 +427,7 @@ export function ProxiesPage() {
       <ProxyCard
         key={node.id}
         node={node}
+        reliability={reliabilityMap[node.id]}
         isSelected={isSelected}
         isCurrentSpeedTarget={isCurrentSpeedTarget}
         isTesting={testingId === node.id}

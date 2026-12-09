@@ -791,6 +791,26 @@ async fn handle_command(
         }
         "get_current_network" => serde_json::to_value(rt.get_current_network().await)
             .map_err(|e| e.to_string()),
+        "get_node_reliability" => serde_json::to_value(rt.get_node_reliability().await)
+            .map_err(|e| e.to_string()),
+        "check_core_update" => {
+            let core_type = args
+                .get("coreType")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<crate::models::CoreType>(v).ok());
+            rt.check_core_update(core_type)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+        }
+        "upgrade_core" => {
+            let core_type = args
+                .get("coreType")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<crate::models::CoreType>(v).ok());
+            rt.upgrade_core(core_type)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+        }
         other => Err(format!("Unknown command: {other}")),
     };
 
