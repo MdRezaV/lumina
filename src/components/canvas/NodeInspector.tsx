@@ -302,6 +302,39 @@ function getNodeSockets(data: GraphNodeData): {
       };
     case "frame":
       return { inputs: [], outputs: [] };
+    case "block":
+      return {
+        inputs: [
+          {
+            id: "in",
+            label: "In",
+            kind: "traffic",
+            description:
+              "Receives traffic from a Router branch or Setup and drops or rejects it.",
+          },
+        ],
+        outputs: [],
+      };
+    case "dns":
+      return {
+        inputs: [
+          {
+            id: "in",
+            label: "In",
+            kind: "traffic",
+            description:
+              "Receives traffic from a Setup and applies this DNS override before forwarding.",
+          },
+        ],
+        outputs: [
+          {
+            id: "out",
+            label: "Out",
+            kind: "traffic",
+            description: "Forwards traffic to a Router, Group, Balancer, or Server.",
+          },
+        ],
+      };
   }
 }
 
@@ -324,6 +357,10 @@ function getNodeDisplayName(n: CanvasFlowNode): string {
       return d.label || "Balancer";
     case "frame":
       return d.label || "Frame";
+    case "block":
+      return d.label || "Block";
+    case "dns":
+      return d.label || "Custom DNS";
   }
 }
 
@@ -373,6 +410,10 @@ export function NodeInspector({
         return d.label || "Balancer";
       case "frame":
         return d.label || "Frame";
+      case "block":
+        return d.label || "Block";
+      case "dns":
+        return d.label || "Custom DNS";
     }
   })();
 
@@ -444,6 +485,18 @@ export function NodeInspector({
           )}
           {d.kind === "frame" && (
             <FrameInspector
+              data={d}
+              onChange={(next) => onUpdateData(node.id, next)}
+            />
+          )}
+          {d.kind === "block" && (
+            <BlockInspector
+              data={d}
+              onChange={(next) => onUpdateData(node.id, next)}
+            />
+          )}
+          {d.kind === "dns" && (
+            <DnsInspector
               data={d}
               onChange={(next) => onUpdateData(node.id, next)}
             />
@@ -2182,6 +2235,117 @@ function FrameInspector({
             <SelectItem value="warning">Warning</SelectItem>
           </SelectContent>
         </Select>
+      </div>
+      <div className="flex items-center justify-between rounded-lg border border-hairline bg-field px-3 py-2.5">
+        <div>
+          <div className="text-[12px] font-medium">Collapse frame</div>
+          <div className="text-[11px] text-muted-foreground">
+            Hide child blocks to simplify large topologies
+          </div>
+        </div>
+        <Switch
+          checked={Boolean(data.collapsed)}
+          onCheckedChange={(checked) =>
+            onChange({ ...data, collapsed: checked })
+          }
+        />
+      </div>
+    </div>
+  );
+}
+
+function BlockInspector({
+  data,
+  onChange,
+}: {
+  data: Extract<GraphNodeData, { kind: "block" }>;
+  onChange: (next: GraphNodeData) => void;
+}) {
+  return (
+    <div className="space-y-4">
+      <div className="space-y-1.5">
+        <Label>Label</Label>
+        <Input
+          value={data.label ?? ""}
+          placeholder="Ad / Sinkhole Block"
+          onChange={(e) =>
+            onChange({ ...data, label: e.target.value || null })
+          }
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label>Response mode</Label>
+        <Select
+          value={data.response ?? "reject"}
+          onValueChange={(v) =>
+            onChange({ ...data, response: v as "drop" | "reject" })
+          }
+        >
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="reject">Reject (reset / ICMP)</SelectItem>
+            <SelectItem value="drop">Drop (silent)</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+    </div>
+  );
+}
+
+function DnsInspector({
+  data,
+  onChange,
+}: {
+  data: Extract<GraphNodeData, { kind: "dns" }>;
+  onChange: (next: GraphNodeData) => void;
+}) {
+  return (
+    <div className="space-y-4">
+      <div className="space-y-1.5">
+        <Label>Label</Label>
+        <Input
+          value={data.label ?? ""}
+          placeholder="Custom DNS"
+          onChange={(e) =>
+            onChange({ ...data, label: e.target.value || null })
+          }
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label>Remote DNS</Label>
+        <Input
+          className="font-mono text-[12px]"
+          value={data.remoteDns ?? ""}
+          placeholder="https://1.1.1.1/dns-query"
+          onChange={(e) =>
+            onChange({ ...data, remoteDns: e.target.value || null })
+          }
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label>Direct DNS</Label>
+        <Input
+          className="font-mono text-[12px]"
+          value={data.directDns ?? ""}
+          placeholder="1.1.1.1"
+          onChange={(e) =>
+            onChange({ ...data, directDns: e.target.value || null })
+          }
+        />
+      </div>
+      <div className="flex items-center justify-between rounded-lg border border-hairline bg-field px-3 py-2.5">
+        <div>
+          <div className="text-[12px] font-medium">Fake-IP</div>
+          <div className="text-[11px] text-muted-foreground">
+            Return synthetic IPs for faster DNS resolution
+          </div>
+        </div>
+        <Switch
+          checked={Boolean(data.fakeIp)}
+          onCheckedChange={(checked) => onChange({ ...data, fakeIp: checked })}
+        />
       </div>
     </div>
   );

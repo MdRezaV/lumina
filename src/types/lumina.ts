@@ -507,6 +507,19 @@ export type GraphNodeData =
       label: string;
       note?: string | null;
       tone?: string | null;
+      collapsed?: boolean;
+    }
+  | {
+      kind: "block";
+      label?: string | null;
+      response?: "drop" | "reject" | null;
+    }
+  | {
+      kind: "dns";
+      label?: string | null;
+      remoteDns?: string | null;
+      directDns?: string | null;
+      fakeIp?: boolean;
     };
 
 export interface GraphNode {

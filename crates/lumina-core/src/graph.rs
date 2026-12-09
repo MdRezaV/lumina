@@ -201,6 +201,24 @@ pub enum GraphNodeData {
         note: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tone: Option<String>,
+        #[serde(default)]
+        collapsed: bool,
+    },
+    Block {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        response: Option<String>,
+    },
+    Dns {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(rename = "remoteDns", default, skip_serializing_if = "Option::is_none")]
+        remote_dns: Option<String>,
+        #[serde(rename = "directDns", default, skip_serializing_if = "Option::is_none")]
+        direct_dns: Option<String>,
+        #[serde(rename = "fakeIp", default)]
+        fake_ip: bool,
     },
 }
 
@@ -446,6 +464,40 @@ pub fn validate_graph(
                     });
                 }
             }
+            GraphNodeData::Block { label, .. } => {
+                let has_out = graph
+                    .edges
+                    .iter()
+                    .any(|e| e.kind == GraphEdgeKind::Traffic && e.source == node.id);
+                if has_out {
+                    diagnostics.push(GraphDiagnostic {
+                        severity: "warning".into(),
+                        node_id: Some(node.id.clone()),
+                        edge_id: None,
+                        message: format!(
+                            "Block '{}' is a terminal sinkhole; outgoing connections are ignored.",
+                            label.as_deref().unwrap_or("Block")
+                        ),
+                    });
+                }
+            }
+            GraphNodeData::Dns { label, .. } => {
+                let has_out = graph
+                    .edges
+                    .iter()
+                    .any(|e| e.kind == GraphEdgeKind::Traffic && e.source == node.id);
+                if !has_out {
+                    diagnostics.push(GraphDiagnostic {
+                        severity: "warning".into(),
+                        node_id: Some(node.id.clone()),
+                        edge_id: None,
+                        message: format!(
+                            "DNS '{}' has no connected output.",
+                            label.as_deref().unwrap_or("DNS")
+                        ),
+                    });
+                }
+            }
             GraphNodeData::Router { .. } | GraphNodeData::Frame { .. } => {}
         }
     }
@@ -534,12 +586,14 @@ pub fn validate_graph(
                         | GraphNodeData::Router { .. }
                         | GraphNodeData::Balancer { .. }
                         | GraphNodeData::Frame { .. }
+                        | GraphNodeData::Block { .. }
+                        | GraphNodeData::Dns { .. }
                 ) {
                     diagnostics.push(GraphDiagnostic {
                         severity: "error".into(),
                         node_id: Some(src.id.clone()),
                         edge_id: Some(edge.id.clone()),
-                        message: "Setup, Router, Balancer, and Frame blocks cannot be group members."
+                        message: "Setup, Router, Balancer, DNS, Block, and Frame blocks cannot be group members."
                             .into(),
                     });
                 }
@@ -719,6 +773,7 @@ pub fn seed_graph_from_legacy(
                     label: setup.name.clone(),
                     note: Some(format!("SOCKS :{} · HTTP :{}", setup.mixed_port, setup.http_port)),
                     tone: None,
+                    collapsed: false,
                 },
             });
             Some(fid)
@@ -1517,6 +1572,17 @@ impl<'a> SingboxCompiler<'a> {
                     }
                     tag
                 }
+                GraphNodeData::Block { .. } => "block".to_string(),
+                GraphNodeData::Dns { label, .. } => {
+                    let out_edge = outgoing_traffic_edge(self.graph, &node.id, "out")
+                        .ok_or_else(|| {
+                            format!(
+                                "DNS '{}' has no connected output.",
+                                label.as_deref().unwrap_or("DNS")
+                            )
+                        })?;
+                    return self.compile_hop(&out_edge.target, upstream_detour);
+                }
                 GraphNodeData::Router { .. } => {
                     return Err("Router blocks cannot be chained after another hop.".to_string());
                 }
@@ -1696,6 +1762,47 @@ impl<'a> SingboxCompiler<'a> {
     }
 }
 
+fn resolve_leading_dns<'a>(
+    graph: &'a RoutingGraph,
+    node_map: &HashMap<&'a str, &'a GraphNode>,
+    start_node: &'a GraphNode,
+    settings: &mut AppSettings,
+) -> Result<&'a GraphNode, String> {
+    let mut cur = start_node;
+    let mut seen = HashSet::new();
+    while let GraphNodeData::Dns {
+        label,
+        remote_dns,
+        direct_dns,
+        fake_ip,
+    } = &cur.data
+    {
+        if !seen.insert(cur.id.clone()) {
+            return Err("Cycle detected in DNS blocks.".to_string());
+        }
+        if let Some(r) = remote_dns.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            settings.remote_dns = r.to_string();
+        }
+        if let Some(d) = direct_dns.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            settings.direct_dns = d.to_string();
+        }
+        if *fake_ip {
+            settings.fake_ip = true;
+        }
+        let out_edge = outgoing_traffic_edge(graph, &cur.id, "out").ok_or_else(|| {
+            format!(
+                "DNS '{}' has no connected output.",
+                label.as_deref().unwrap_or("DNS")
+            )
+        })?;
+        cur = node_map
+            .get(out_edge.target.as_str())
+            .copied()
+            .ok_or_else(|| "DNS block connects to a missing block.".to_string())?;
+    }
+    Ok(cur)
+}
+
 pub fn compile_graph_to_singbox(
     graph: &RoutingGraph,
     setup: &Setup,
@@ -1743,6 +1850,14 @@ pub fn compile_graph_to_singbox(
     let node_map: HashMap<&str, &GraphNode> =
         graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
 
+    let first_target = node_map
+        .get(first_edge.target.as_str())
+        .copied()
+        .ok_or_else(|| "Setup connects to a missing block.".to_string())?;
+    let mut effective_settings = settings.clone();
+    let target_node = resolve_leading_dns(graph, &node_map, first_target, &mut effective_settings)?;
+    let settings = &effective_settings;
+
     let mut compiler = SingboxCompiler {
         graph,
         node_map,
@@ -1763,12 +1878,6 @@ pub fn compile_graph_to_singbox(
         json!({ "action": "sniff" }),
         json!({ "protocol": "dns", "action": "hijack-dns" }),
     ];
-
-    let target_node = compiler
-        .node_map
-        .get(first_edge.target.as_str())
-        .copied()
-        .ok_or_else(|| "Setup connects to a missing block.".to_string())?;
 
     let route_final = match &target_node.data {
         GraphNodeData::Router {
@@ -1851,7 +1960,11 @@ pub fn compile_graph_to_singbox(
                             .get(branch_id)
                             .cloned()
                             .unwrap_or_else(|| default_tag.clone());
-                        obj["outbound"] = json!(out_tag);
+                        if out_tag == "block" {
+                            obj["action"] = json!("reject");
+                        } else {
+                            obj["outbound"] = json!(out_tag);
+                        }
                     }
                 }
                 route_rules.push(obj);
@@ -2240,6 +2353,17 @@ impl<'a> XrayCompiler<'a> {
                 is_balancer = true;
                 bal_tag
             }
+            GraphNodeData::Block { .. } => "block".to_string(),
+            GraphNodeData::Dns { label, .. } => {
+                let out_edge = outgoing_traffic_edge(self.graph, &node.id, "out")
+                    .ok_or_else(|| {
+                        format!(
+                            "DNS '{}' has no connected output.",
+                            label.as_deref().unwrap_or("DNS")
+                        )
+                    })?;
+                return self.compile_hop(&out_edge.target, dialer_proxy);
+            }
             _ => return Err("Unsupported block in Xray chain.".to_string()),
         };
 
@@ -2293,6 +2417,13 @@ pub fn compile_graph_to_xray(
 
     let node_map: HashMap<&str, &GraphNode> =
         graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let first_target = node_map
+        .get(first_edge.target.as_str())
+        .copied()
+        .ok_or_else(|| "Setup connects to a missing block.".to_string())?;
+    let mut effective_settings = settings.clone();
+    let target_node = resolve_leading_dns(graph, &node_map, first_target, &mut effective_settings)?;
+    let settings = &effective_settings;
     let mut used_tags = HashSet::from([
         "direct".to_string(),
         "block".to_string(),
@@ -2329,12 +2460,6 @@ pub fn compile_graph_to_xray(
         "inboundTag": ["api"],
         "outboundTag": "api"
     })];
-
-    let target_node = compiler
-        .node_map
-        .get(first_edge.target.as_str())
-        .copied()
-        .ok_or_else(|| "Setup connects to a missing block.".to_string())?;
 
     let set_xray_target = |rule_obj: &mut Value, target: &str, balancers: &HashSet<String>| {
         if balancers.contains(target) {
@@ -3989,5 +4114,142 @@ mod tests {
         );
         assert!(compile_graph_to_singbox(&graph, &setup, &profiles, &[], &settings).is_err());
         assert!(compile_graph_to_xray(&graph, &setup, &profiles, &[], &settings).is_err());
+    }
+
+    #[test]
+    fn compiles_dns_override_and_block_sinkhole_in_singbox() {
+        let mut setup = Setup::default();
+        setup.id = "s1".into();
+        setup.default = false;
+        let profiles = vec![make_profile(
+            "p1",
+            vec![make_node("n1", "Node1", "1.2.3.4", 443)],
+        )];
+        let settings = AppSettings::default();
+        let graph = RoutingGraph {
+            version: 1,
+            nodes: vec![
+                GraphNode {
+                    id: "setup1".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Setup {
+                        setup_id: "s1".into(),
+                        label: None,
+                        listen_host: None,
+                        mixed_port: Some(12334),
+                        http_port: None,
+                    },
+                },
+                GraphNode {
+                    id: "dns1".into(),
+                    x: 100.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Dns {
+                        label: Some("Custom DNS".into()),
+                        remote_dns: Some("https://9.9.9.9/dns-query".into()),
+                        direct_dns: Some("9.9.9.9".into()),
+                        fake_ip: true,
+                    },
+                },
+                GraphNode {
+                    id: "router1".into(),
+                    x: 200.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Router {
+                        label: None,
+                        region_preset: RegionPreset::Global,
+                        bypass_lan: false,
+                        rules: vec![GraphRouteRule {
+                            id: "r1".into(),
+                            enabled: true,
+                            match_type: RuleMatchType::DomainSuffix,
+                            value: "ads.example".into(),
+                            target: "ads".into(),
+                            note: None,
+                        }],
+                        branches: vec![GraphBranch {
+                            id: "ads".into(),
+                            label: "Ads".into(),
+                        }],
+                    },
+                },
+                GraphNode {
+                    id: "block1".into(),
+                    x: 300.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Block {
+                        label: Some("Sinkhole".into()),
+                        response: Some("reject".into()),
+                    },
+                },
+                GraphNode {
+                    id: "sub1".into(),
+                    x: 300.0,
+                    y: 120.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Subscription {
+                        profile_id: "p1".into(),
+                        selection_mode: SubscriptionSelectionMode::Active,
+                        active_node_id: Some("n1".into()),
+                    },
+                },
+            ],
+            edges: vec![
+                GraphEdge {
+                    id: "e1".into(),
+                    source: "setup1".into(),
+                    source_handle: "out".into(),
+                    target: "dns1".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+                GraphEdge {
+                    id: "e2".into(),
+                    source: "dns1".into(),
+                    source_handle: "out".into(),
+                    target: "router1".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+                GraphEdge {
+                    id: "e3".into(),
+                    source: "router1".into(),
+                    source_handle: "branch:ads".into(),
+                    target: "block1".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+                GraphEdge {
+                    id: "e4".into(),
+                    source: "router1".into(),
+                    source_handle: "default".into(),
+                    target: "sub1".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+            ],
+        };
+
+        let compiled = compile_graph_to_singbox(&graph, &setup, &profiles, &[], &settings)
+            .expect("compile ok")
+            .expect("some config");
+        let compiled_str = compiled.0.to_string();
+        assert!(compiled_str.contains("9.9.9.9"));
+        assert!(compiled_str.contains("\"action\":\"reject\""));
     }
 }

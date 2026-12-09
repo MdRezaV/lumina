@@ -6,9 +6,13 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import {
+  Ban,
+  ChevronDown,
+  ChevronRight,
   Copy,
   FolderSync,
   GitFork,
+  Globe,
   Layers,
   Network,
   Play,
@@ -95,6 +99,7 @@ function NodeShell({
   selected,
   hasError,
   hasWarning,
+  liveActive,
   primaryAccent,
   icon: Icon,
   roleLabel,
@@ -106,6 +111,7 @@ function NodeShell({
   selected?: boolean;
   hasError?: boolean;
   hasWarning?: boolean;
+  liveActive?: boolean;
   primaryAccent?: boolean;
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
   roleLabel: string;
@@ -121,6 +127,7 @@ function NodeShell({
         selected
           ? "border-primary-strong ring-1 ring-primary-strong/30"
           : "border-hairline",
+        liveActive && !hasError && !selected && "border-success/60 ring-1 ring-success/40",
         hasError && "border-danger ring-1 ring-danger/30",
         !hasError && hasWarning && "border-warning"
       )}
@@ -163,11 +170,12 @@ function PillBadge({ children }: { children: React.ReactNode }) {
 }
 
 function useNodeDiagFlags(id: string) {
-  const { diagnosticsByNodeId } = useCanvasContext();
+  const { diagnosticsByNodeId, liveOverlay, activeNodeIds } = useCanvasContext();
   const diags = diagnosticsByNodeId.get(id);
   const hasError = diags?.some((d) => d.severity === "error") ?? false;
   const hasWarning = diags?.some((d) => d.severity === "warning") ?? false;
-  return { hasError, hasWarning };
+  const liveActive = liveOverlay && activeNodeIds.has(id);
+  return { hasError, hasWarning, liveActive };
 }
 
 export const SetupNode = memo(function SetupNode({
@@ -620,10 +628,14 @@ export const RouterNode = memo(function RouterNode({
 });
 
 export const FrameNode = memo(function FrameNode({
+  id,
   data,
   selected,
 }: NodeProps) {
   const d = data as Extract<GraphNodeData, { kind: "frame" }>;
+  const { frameChildCounts, onToggleFrameCollapse } = useCanvasContext();
+  const collapsed = Boolean(d.collapsed);
+  const childCount = frameChildCounts.get(id) ?? 0;
 
   const toneClass =
     d.tone === "primary"
@@ -645,19 +657,41 @@ export const FrameNode = memo(function FrameNode({
       <NodeResizer
         minWidth={280}
         minHeight={180}
-        isVisible={selected}
+        isVisible={Boolean(selected && !collapsed)}
         lineClassName="border-primary-strong"
         handleClassName="size-3 rounded-sm bg-primary-strong border border-card"
       />
-      <div className="flex items-center justify-between border-b border-hairline/60 px-4 py-2">
-        <span className="font-heading text-[12px] font-medium leading-normal text-foreground">
-          {d.label || "Frame"}
-        </span>
-        {d.note ? (
-          <span className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
-            {d.note}
+      <div className="flex items-center justify-between gap-2 border-b border-hairline/60 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFrameCollapse(id);
+            }}
+            aria-label={collapsed ? "Expand frame" : "Collapse frame"}
+            className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            {collapsed ? (
+              <ChevronRight className="size-3.5" strokeWidth={1.75} />
+            ) : (
+              <ChevronDown className="size-3.5" strokeWidth={1.75} />
+            )}
+          </button>
+          <span className="truncate font-heading text-[12px] font-medium leading-normal text-foreground">
+            {d.label || "Frame"}
           </span>
-        ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {collapsed && childCount > 0 ? (
+            <PillBadge>{childCount} nodes</PillBadge>
+          ) : null}
+          {d.note ? (
+            <span className="max-w-[160px] truncate font-mono text-[11px] tabular-nums text-muted-foreground">
+              {d.note}
+            </span>
+          ) : null}
+        </div>
       </div>
     </div>
   );
@@ -677,13 +711,14 @@ export const BalancerNode = memo(function BalancerNode({
   selected,
 }: NodeProps) {
   const d = data as Extract<GraphNodeData, { kind: "balancer" }>;
-  const { hasError, hasWarning } = useNodeDiagFlags(id);
+  const { hasError, hasWarning, liveActive } = useNodeDiagFlags(id);
 
   return (
     <NodeShell
       selected={selected}
       hasError={hasError}
       hasWarning={hasWarning}
+      liveActive={liveActive}
       icon={GitFork}
       roleLabel="Balancer"
       title={d.label || "Balancer"}
@@ -707,6 +742,72 @@ export const BalancerNode = memo(function BalancerNode({
   );
 });
 
+export const BlockNode = memo(function BlockNode({
+  id,
+  data,
+  selected,
+}: NodeProps) {
+  const d = data as Extract<GraphNodeData, { kind: "block" }>;
+  const { hasError, hasWarning, liveActive } = useNodeDiagFlags(id);
+
+  return (
+    <NodeShell
+      selected={selected}
+      hasError={hasError}
+      hasWarning={hasWarning}
+      liveActive={liveActive}
+      icon={Ban}
+      roleLabel="Sinkhole"
+      title={d.label || "Block"}
+      badge={<PillBadge>{d.response === "drop" ? "Drop" : "Reject"}</PillBadge>}
+      body={
+        <div className="text-[11px] text-muted-foreground">
+          Drops or rejects matched traffic before it leaves the machine.
+        </div>
+      }
+      sockets={<SocketRow left={{ id: "in", label: "In", kind: "traffic" }} />}
+    />
+  );
+});
+
+export const DnsNode = memo(function DnsNode({
+  id,
+  data,
+  selected,
+}: NodeProps) {
+  const d = data as Extract<GraphNodeData, { kind: "dns" }>;
+  const { hasError, hasWarning, liveActive } = useNodeDiagFlags(id);
+
+  return (
+    <NodeShell
+      selected={selected}
+      hasError={hasError}
+      hasWarning={hasWarning}
+      liveActive={liveActive}
+      icon={Globe}
+      roleLabel="DNS"
+      title={d.label || "Custom DNS"}
+      badge={d.fakeIp ? <PillBadge>Fake-IP</PillBadge> : undefined}
+      body={
+        <div className="space-y-1 text-[11px] text-muted-foreground">
+          <div className="truncate font-mono text-foreground">
+            {d.remoteDns || "Default remote DNS"}
+          </div>
+          {d.directDns ? (
+            <div className="truncate font-mono">Direct: {d.directDns}</div>
+          ) : null}
+        </div>
+      }
+      sockets={
+        <SocketRow
+          left={{ id: "in", label: "In", kind: "traffic" }}
+          right={{ id: "out", label: "Out", kind: "traffic" }}
+        />
+      }
+    />
+  );
+});
+
 export const CANVAS_NODE_TYPES = {
   lumina_setup: SetupNode,
   lumina_group: GroupNode,
@@ -716,4 +817,6 @@ export const CANVAS_NODE_TYPES = {
   lumina_router: RouterNode,
   lumina_balancer: BalancerNode,
   lumina_frame: FrameNode,
+  lumina_block: BlockNode,
+  lumina_dns: DnsNode,
 };

@@ -18,22 +18,33 @@ export function toFlowNodes(nodes: GraphNode[]): CanvasFlowNode[] {
     return af - bf;
   });
 
-  return sorted.map((n) => ({
-    id: n.id,
-    type: `lumina_${n.data.kind}`,
-    position: { x: n.x, y: n.y },
-    data: { ...n.data },
-    parentId: n.parentId ?? undefined,
-    ...(n.data.kind === "frame"
-      ? {
-          style: {
-            width: n.width ?? 640,
-            height: n.height ?? 320,
-          },
-          zIndex: -1,
-        }
-      : {}),
-  }));
+  const collapsedFrames = new Set(
+    sorted
+      .filter((n) => n.data.kind === "frame" && Boolean(n.data.collapsed))
+      .map((n) => n.id)
+  );
+
+  return sorted.map((n) => {
+    const isCollapsedFrame = n.data.kind === "frame" && Boolean(n.data.collapsed);
+    const isHiddenChild = Boolean(n.parentId && collapsedFrames.has(n.parentId));
+    return {
+      id: n.id,
+      type: `lumina_${n.data.kind}`,
+      position: { x: n.x, y: n.y },
+      data: { ...n.data },
+      parentId: n.parentId ?? undefined,
+      hidden: isHiddenChild,
+      ...(n.data.kind === "frame"
+        ? {
+            style: {
+              width: isCollapsedFrame ? Math.min(n.width ?? 640, 320) : (n.width ?? 640),
+              height: isCollapsedFrame ? 56 : (n.height ?? 320),
+            },
+            zIndex: -1,
+          }
+        : {}),
+    };
+  });
 }
 
 export function toFlowEdges(edges: GraphEdge[]): CanvasFlowEdge[] {
@@ -135,7 +146,11 @@ function getNodeSize(node: CanvasFlowNode): { width: number; height: number } {
       break;
     case "server":
     case "warp":
-      height = 204;
+    case "block":
+      height = 188;
+      break;
+    case "dns":
+      height = 216;
       break;
     case "balancer":
       height = 224;

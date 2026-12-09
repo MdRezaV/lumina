@@ -14,22 +14,31 @@ import {
   type IsValidConnection,
 } from "@xyflow/react";
 import {
+  Activity,
   AlertCircle,
+  Ban,
   CheckCircle2,
   ChevronDown,
+  Download,
   FolderSync,
   Frame,
   GitFork,
+  Globe,
   Layers,
   LayoutGrid,
   Map as MapIcon,
+  MoreHorizontal,
   Network,
   Plus,
+  Redo2,
   RotateCcw,
   Route,
   Save,
   Server,
   Shield,
+  Sparkles,
+  Undo2,
+  Upload,
 } from "lucide-react";
 import { CanvasProvider, type CanvasContextValue } from "@/components/canvas/CanvasContext";
 import {
@@ -104,6 +113,8 @@ const ALL_BLOCK_ITEMS: {
   ...EXIT_ITEMS,
   { kind: "router", label: "Router (Split Rules)", icon: Route },
   { kind: "balancer", label: "Balancer (Round-robin / Strategy)", icon: GitFork },
+  { kind: "dns", label: "DNS (Custom / Fake-IP)", icon: Globe },
+  { kind: "block", label: "Block / Sinkhole", icon: Ban },
   { kind: "frame", label: "Frame", icon: Frame },
 ];
 
@@ -145,6 +156,12 @@ function CanvasWorkspace() {
   const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [showMiniMap, setShowMiniMap] = useState(false);
+  const [liveOverlay, setLiveOverlay] = useState(true);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const historyPastRef = useRef<{ nodes: CanvasFlowNode[]; edges: CanvasFlowEdge[] }[]>([]);
+  const historyFutureRef = useRef<{ nodes: CanvasFlowNode[]; edges: CanvasFlowEdge[] }[]>([]);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const [updatingProfileIds, setUpdatingProfileIds] = useState<Set<string>>(
     () => new Set()
   );
@@ -207,8 +224,50 @@ function CanvasWorkspace() {
     [nodes, selectedNodeId]
   );
 
+  const pushHistory = useCallback(() => {
+    const snap = {
+      nodes: reactFlow.getNodes().map((n) => ({ ...n, data: { ...n.data } })),
+      edges: reactFlow.getEdges().map((e) => ({ ...e })),
+    };
+    historyPastRef.current = [...historyPastRef.current.slice(-39), snap];
+    historyFutureRef.current = [];
+    setCanUndo(true);
+    setCanRedo(false);
+  }, [reactFlow]);
+
+  const handleUndo = useCallback(() => {
+    const prev = historyPastRef.current.pop();
+    if (!prev) return;
+    const cur = {
+      nodes: reactFlow.getNodes().map((n) => ({ ...n, data: { ...n.data } })),
+      edges: reactFlow.getEdges().map((e) => ({ ...e })),
+    };
+    historyFutureRef.current = [...historyFutureRef.current, cur];
+    setNodes(prev.nodes);
+    setEdges(prev.edges);
+    setCanUndo(historyPastRef.current.length > 0);
+    setCanRedo(true);
+    setDirty(true);
+  }, [reactFlow, setNodes, setEdges]);
+
+  const handleRedo = useCallback(() => {
+    const next = historyFutureRef.current.pop();
+    if (!next) return;
+    const cur = {
+      nodes: reactFlow.getNodes().map((n) => ({ ...n, data: { ...n.data } })),
+      edges: reactFlow.getEdges().map((e) => ({ ...e })),
+    };
+    historyPastRef.current = [...historyPastRef.current, cur];
+    setNodes(next.nodes);
+    setEdges(next.edges);
+    setCanUndo(true);
+    setCanRedo(historyFutureRef.current.length > 0);
+    setDirty(true);
+  }, [reactFlow, setNodes, setEdges]);
+
   const onPatchNodeData = useCallback(
     (nodeId: string, nextData: GraphNodeData) => {
+      pushHistory();
       setNodes((nds) =>
         nds.map((n) =>
           n.id === nodeId
@@ -221,7 +280,37 @@ function CanvasWorkspace() {
       );
       setDirty(true);
     },
-    [setNodes]
+    [pushHistory, setNodes]
+  );
+
+  const onToggleFrameCollapse = useCallback(
+    (frameId: string) => {
+      pushHistory();
+      setNodes((nds) => {
+        const frame = nds.find((n) => n.id === frameId);
+        if (!frame || frame.data.kind !== "frame") return nds;
+        const nextCollapsed = !Boolean(frame.data.collapsed);
+        return nds.map((n) => {
+          if (n.id === frameId && n.data.kind === "frame") {
+            return {
+              ...n,
+              data: { ...n.data, collapsed: nextCollapsed },
+              style: {
+                ...n.style,
+                width: nextCollapsed ? 300 : 640,
+                height: nextCollapsed ? 56 : 320,
+              },
+            };
+          }
+          if (n.parentId === frameId) {
+            return { ...n, hidden: nextCollapsed };
+          }
+          return n;
+        });
+      });
+      setDirty(true);
+    },
+    [pushHistory, setNodes]
   );
 
   const onCopyEndpoint = useCallback(
@@ -255,6 +344,62 @@ function CanvasWorkspace() {
     [showToast, updateProfileSubscription]
   );
 
+  const { activeSetupIds, activeNodeIds, activeEdgeIds, frameChildCounts } = useMemo(() => {
+    const connectedSetups = new Set(
+      setups.filter((s) => s.status === "connected").map((s) => s.id)
+    );
+    const activeNodes = new Set<string>();
+    const activeEdges = new Set<string>();
+    const childCounts = new Map<string, number>();
+
+    const outByNode = new Map<string, CanvasFlowEdge[]>();
+    for (const e of edges) {
+      if ((e.data?.kind ?? "traffic") === "traffic") {
+        const list = outByNode.get(e.source) ?? [];
+        list.push(e);
+        outByNode.set(e.source, list);
+      }
+    }
+
+    const queue: string[] = [];
+    for (const n of nodes) {
+      if (n.parentId) {
+        childCounts.set(n.parentId, (childCounts.get(n.parentId) ?? 0) + 1);
+      }
+      if (n.data.kind === "setup" && connectedSetups.has(n.data.setupId)) {
+        activeNodes.add(n.id);
+        queue.push(n.id);
+      }
+    }
+
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const edge of outByNode.get(cur) ?? []) {
+        activeEdges.add(edge.id);
+        if (!activeNodes.has(edge.target)) {
+          activeNodes.add(edge.target);
+          queue.push(edge.target);
+        }
+      }
+    }
+
+    return {
+      activeSetupIds: connectedSetups,
+      activeNodeIds: activeNodes,
+      activeEdgeIds: activeEdges,
+      frameChildCounts: childCounts,
+    };
+  }, [setups, nodes, edges]);
+
+  const displayEdges = useMemo(() => {
+    const hiddenNodeIds = new Set(nodes.filter((n) => n.hidden).map((n) => n.id));
+    return edges.map((e) => ({
+      ...e,
+      hidden: hiddenNodeIds.has(e.source) || hiddenNodeIds.has(e.target),
+      animated: liveOverlay && activeEdgeIds.has(e.id),
+    }));
+  }, [edges, nodes, liveOverlay, activeEdgeIds]);
+
   const canvasContextValue = useMemo<CanvasContextValue>(() => {
     const setupsById = new Map(setups.map((s) => [s.id, s]));
     const profilesById = new Map(profiles.map((p) => [p.id, p]));
@@ -276,6 +421,11 @@ function CanvasWorkspace() {
       defaultWarpPort: settings.warpConfig?.endpointPort ?? 2408,
       updatingProfileIds,
       diagnosticsByNodeId,
+      liveOverlay,
+      activeSetupIds,
+      activeNodeIds,
+      frameChildCounts,
+      onToggleFrameCollapse,
       onPatchNodeData,
       onConnectSetup: (id) => void connectSetup(id),
       onDisconnectSetup: (id) => void disconnectSetup(id),
@@ -394,6 +544,21 @@ function CanvasWorkspace() {
             label: "Frame",
             note: null,
             tone: null,
+            collapsed: false,
+          };
+        case "block":
+          return {
+            kind: "block",
+            label: "Ad / Sinkhole Block",
+            response: "reject",
+          };
+        case "dns":
+          return {
+            kind: "dns",
+            label: "Custom DNS",
+            remoteDns: "https://1.1.1.1/dns-query",
+            directDns: "1.1.1.1",
+            fakeIp: false,
           };
       }
     },
@@ -403,6 +568,7 @@ function CanvasWorkspace() {
   const addBlock = useCallback(
     async (kind: BlockKind, screenPos?: { x: number; y: number }) => {
       try {
+        pushHistory();
         const id = `${kind}-${crypto.randomUUID().slice(0, 8)}`;
         const flowPos = reactFlow.screenToFlowPosition(
           screenPos ?? {
@@ -509,6 +675,7 @@ function CanvasWorkspace() {
 
   const onConnect = useCallback(
     (params: Connection) => {
+      pushHistory();
       const isMember =
         params.sourceHandle === "pool" && params.targetHandle === "members";
       const kind = isMember ? "member" : "traffic";
@@ -618,6 +785,7 @@ function CanvasWorkspace() {
   );
 
   const handleAutoLayout = useCallback(() => {
+    pushHistory();
     setNodes((nds) => autoLayoutNodes(nds, reactFlow.getEdges()));
     setDirty(true);
     if (fitViewTimerRef.current !== null) {
@@ -627,7 +795,358 @@ function CanvasWorkspace() {
       fitViewTimerRef.current = null;
       void reactFlow.fitView(FIT_VIEW_OPTIONS);
     }, 30);
-  }, [reactFlow, setNodes]);
+  }, [pushHistory, reactFlow, setNodes]);
+
+  const applyTemplate = useCallback(
+    async (
+      templateId: "streaming" | "doubleHop" | "failover" | "adblockDns"
+    ) => {
+      try {
+        const nextPort = 12440 + advancedSetups.length * 2;
+        const labelMap: Record<typeof templateId, string> = {
+          streaming: "Streaming Unblocker",
+          doubleHop: "Double-Hop Privacy",
+          failover: "Failover Multi-Sub",
+          adblockDns: "Ad-Block + Split DNS",
+        };
+        const createdSetup = await api.createSetup(
+          labelMap[templateId],
+          nextPort,
+          nextPort + 1
+        );
+        await refreshSetups();
+
+        pushHistory();
+        const uid = () => crypto.randomUUID().slice(0, 8);
+        const frameId = `frame-${uid()}`;
+        const setupNodeId = `setup-${uid()}`;
+        const firstProfileId = profiles[0]?.id ?? "";
+        const firstGroup = groups[0]?.group;
+
+        const newNodes: CanvasFlowNode[] = [
+          {
+            id: frameId,
+            type: "lumina_frame",
+            position: { x: 64, y: 64 },
+            style: { width: 920, height: 320 },
+            zIndex: -1,
+            data: {
+              kind: "frame",
+              label: labelMap[templateId],
+              note: `SOCKS :${nextPort}`,
+              tone: "primary",
+              collapsed: false,
+            },
+          },
+          {
+            id: setupNodeId,
+            type: "lumina_setup",
+            parentId: frameId,
+            position: { x: 32, y: 64 },
+            data: {
+              kind: "setup",
+              setupId: createdSetup.id,
+              label: labelMap[templateId],
+              listenHost: "127.0.0.1",
+              mixedPort: nextPort,
+              httpPort: nextPort + 1,
+            },
+          },
+        ];
+        const newEdges: CanvasFlowEdge[] = [];
+        const addEdgeObj = (
+          source: string,
+          sourceHandle: string,
+          target: string,
+          targetHandle: string,
+          kind: "traffic" | "member" = "traffic"
+        ) => {
+          newEdges.push({
+            id: `e-${uid()}`,
+            source,
+            sourceHandle,
+            target,
+            targetHandle,
+            type: "default",
+            animated: false,
+            className:
+              kind === "member" ? "lumina-edge-member" : "lumina-edge-traffic",
+            data: { kind },
+          });
+        };
+
+        if (templateId === "streaming") {
+          const routerId = `router-${uid()}`;
+          const subId = `sub-${uid()}`;
+          const warpId = `warp-${uid()}`;
+          newNodes.push(
+            {
+              id: routerId,
+              type: "lumina_router",
+              parentId: frameId,
+              position: { x: 360, y: 64 },
+              data: {
+                kind: "router",
+                label: "Bypass LAN",
+                regionPreset: "bypassLan",
+                bypassLan: true,
+                rules: [],
+                branches: [],
+              },
+            },
+            {
+              id: subId,
+              type: "lumina_subscription",
+              parentId: frameId,
+              position: { x: 680, y: 64 },
+              data: {
+                kind: "subscription",
+                profileId: firstProfileId,
+                selectionMode: "auto",
+                activeNodeId: null,
+              },
+            },
+            {
+              id: warpId,
+              type: "lumina_warp",
+              parentId: frameId,
+              position: { x: 1000, y: 64 },
+              data: {
+                kind: "warp",
+                label: "Cloudflare WARP",
+                endpointHost: null,
+                endpointPort: null,
+                mtu: null,
+              },
+            }
+          );
+          addEdgeObj(setupNodeId, "out", routerId, "in");
+          addEdgeObj(routerId, "default", subId, "in");
+          addEdgeObj(subId, "next", warpId, "in");
+        } else if (templateId === "doubleHop") {
+          const grpId = `group-${uid()}`;
+          const warpId = `warp-${uid()}`;
+          newNodes.push(
+            {
+              id: grpId,
+              type: "lumina_group",
+              parentId: frameId,
+              position: { x: 360, y: 64 },
+              data: {
+                kind: "group",
+                groupId: firstGroup?.id ?? null,
+                name: firstGroup?.name ?? "Entry Group",
+                groupKind: firstGroup?.kind ?? "urlTest",
+                activeFingerprint: null,
+              },
+            },
+            {
+              id: warpId,
+              type: "lumina_warp",
+              parentId: frameId,
+              position: { x: 700, y: 64 },
+              data: {
+                kind: "warp",
+                label: "Exit WARP",
+                endpointHost: null,
+                endpointPort: null,
+                mtu: null,
+              },
+            }
+          );
+          addEdgeObj(setupNodeId, "out", grpId, "in");
+          addEdgeObj(grpId, "next", warpId, "in");
+        } else if (templateId === "failover") {
+          const balId = `balancer-${uid()}`;
+          const sub1Id = `sub-${uid()}`;
+          const sub2Id = `sub-${uid()}`;
+          newNodes.push(
+            {
+              id: balId,
+              type: "lumina_balancer",
+              parentId: frameId,
+              position: { x: 360, y: 64 },
+              data: {
+                kind: "balancer",
+                label: "Failover Balancer",
+                strategy: "fallback",
+                intervalSecs: 180,
+                toleranceMs: 50,
+              },
+            },
+            {
+              id: sub1Id,
+              type: "lumina_subscription",
+              parentId: frameId,
+              position: { x: 700, y: 24 },
+              data: {
+                kind: "subscription",
+                profileId: profiles[0]?.id ?? "",
+                selectionMode: "auto",
+                activeNodeId: null,
+              },
+            },
+            {
+              id: sub2Id,
+              type: "lumina_subscription",
+              parentId: frameId,
+              position: { x: 700, y: 260 },
+              data: {
+                kind: "subscription",
+                profileId: profiles[1]?.id ?? profiles[0]?.id ?? "",
+                selectionMode: "auto",
+                activeNodeId: null,
+              },
+            }
+          );
+          addEdgeObj(setupNodeId, "out", balId, "in");
+          addEdgeObj(balId, "out", sub1Id, "in");
+          addEdgeObj(balId, "out", sub2Id, "in");
+        } else {
+          const dnsId = `dns-${uid()}`;
+          const routerId = `router-${uid()}`;
+          const blockId = `block-${uid()}`;
+          const subId = `sub-${uid()}`;
+          newNodes.push(
+            {
+              id: dnsId,
+              type: "lumina_dns",
+              parentId: frameId,
+              position: { x: 360, y: 64 },
+              data: {
+                kind: "dns",
+                label: "Fake-IP DNS",
+                remoteDns: "https://1.1.1.1/dns-query",
+                directDns: "1.1.1.1",
+                fakeIp: true,
+              },
+            },
+            {
+              id: routerId,
+              type: "lumina_router",
+              parentId: frameId,
+              position: { x: 680, y: 64 },
+              data: {
+                kind: "router",
+                label: "Ad Filter",
+                regionPreset: "bypassLan",
+                bypassLan: true,
+                rules: [
+                  {
+                    id: `r-${uid()}`,
+                    enabled: true,
+                    matchType: "domainKeyword",
+                    value: "doubleclick",
+                    target: "ads",
+                    note: "Block ads",
+                  },
+                ],
+                branches: [{ id: "ads", label: "Ads" }],
+              },
+            },
+            {
+              id: blockId,
+              type: "lumina_block",
+              parentId: frameId,
+              position: { x: 1000, y: 24 },
+              data: {
+                kind: "block",
+                label: "Sinkhole",
+                response: "reject",
+              },
+            },
+            {
+              id: subId,
+              type: "lumina_subscription",
+              parentId: frameId,
+              position: { x: 1000, y: 240 },
+              data: {
+                kind: "subscription",
+                profileId: firstProfileId,
+                selectionMode: "auto",
+                activeNodeId: null,
+              },
+            }
+          );
+          addEdgeObj(setupNodeId, "out", dnsId, "in");
+          addEdgeObj(dnsId, "out", routerId, "in");
+          addEdgeObj(routerId, "branch:ads", blockId, "in");
+          addEdgeObj(routerId, "default", subId, "in");
+        }
+
+        const mergedEdges = [...reactFlow.getEdges(), ...newEdges];
+        const mergedNodes = autoLayoutNodes(
+          [...reactFlow.getNodes(), ...newNodes],
+          mergedEdges
+        );
+        setNodes(mergedNodes);
+        setEdges(mergedEdges);
+        setDirty(true);
+        showToast(`Added ${labelMap[templateId]} template`, "success");
+        setTimeout(() => void reactFlow.fitView(FIT_VIEW_OPTIONS), 40);
+      } catch (err) {
+        showToast(String(err), "error");
+      }
+    },
+    [
+      advancedSetups.length,
+      groups,
+      profiles,
+      pushHistory,
+      reactFlow,
+      refreshSetups,
+      setEdges,
+      setNodes,
+      showToast,
+    ]
+  );
+
+  const handleExportJson = useCallback(() => {
+    const exported = fromFlowState(
+      reactFlow.getNodes(),
+      reactFlow.getEdges(),
+      graph.version || 1
+    );
+    const blob = new Blob([JSON.stringify(exported, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "lumina-canvas.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Exported canvas JSON", "success");
+  }, [graph.version, reactFlow, showToast]);
+
+  const handleImportJson = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text) as {
+          version?: number;
+          nodes?: unknown[];
+          edges?: unknown[];
+        };
+        if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
+          throw new Error("Invalid canvas JSON: expected nodes and edges arrays");
+        }
+        pushHistory();
+        setNodes(toFlowNodes(parsed.nodes as Parameters<typeof toFlowNodes>[0]));
+        setEdges(toFlowEdges(parsed.edges as Parameters<typeof toFlowEdges>[0]));
+        setSelectedNodeId(null);
+        setDirty(true);
+        showToast(`Imported ${parsed.nodes.length} nodes`, "success");
+        setTimeout(() => void reactFlow.fitView(FIT_VIEW_OPTIONS), 40);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+    [pushHistory, reactFlow, setEdges, setNodes, showToast]
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -642,6 +1161,20 @@ function CanvasWorkspace() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         void handleSave(true);
+        return;
+      }
+      if (!inInput && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        return;
+      }
+      if (!inInput && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        handleRedo();
         return;
       }
       if (!inInput && e.shiftKey && e.key.toUpperCase() === "A") {
@@ -838,12 +1371,74 @@ function CanvasWorkspace() {
                     <Route className="mr-2 size-4 text-muted-foreground" strokeWidth={1.5} />
                     Router (split rules)
                   </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void addBlock("balancer")}>
+                    <GitFork className="mr-2 size-4 text-muted-foreground" strokeWidth={1.5} />
+                    Balancer
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void addBlock("dns")}>
+                    <Globe className="mr-2 size-4 text-muted-foreground" strokeWidth={1.5} />
+                    DNS (Custom / Fake-IP)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void addBlock("block")}>
+                    <Ban className="mr-2 size-4 text-muted-foreground" strokeWidth={1.5} />
+                    Block / Sinkhole
+                  </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => void addBlock("frame")}>
                     <Frame className="mr-2 size-4 text-muted-foreground" strokeWidth={1.5} />
                     Frame
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" variant="outline">
+                    <Sparkles className="mr-2 size-4" strokeWidth={1.5} />
+                    Templates
+                    <ChevronDown className="ml-2 size-4 text-muted-foreground" strokeWidth={1.5} />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => void applyTemplate("streaming")}>
+                    Streaming Unblocker (Router + Sub + WARP)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void applyTemplate("doubleHop")}>
+                    Double-Hop Privacy (Group + WARP)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void applyTemplate("failover")}>
+                    Failover Multi-Sub Balancer
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void applyTemplate("adblockDns")}>
+                    Ad-Block + Split DNS (Fake-IP + Sinkhole)
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" variant="outline" aria-label="Canvas JSON actions">
+                    <MoreHorizontal className="size-4" strokeWidth={1.5} />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={handleExportJson}>
+                    <Download className="mr-2 size-4 text-muted-foreground" strokeWidth={1.5} />
+                    Export JSON
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => importInputRef.current?.click()}>
+                    <Upload className="mr-2 size-4 text-muted-foreground" strokeWidth={1.5} />
+                    Import JSON
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => void handleImportJson(e)}
+              />
 
               <Button
                 size="sm"
@@ -871,12 +1466,13 @@ function CanvasWorkspace() {
           <div className="relative min-w-0 flex-1">
             <ReactFlow
               nodes={nodes}
-              edges={edges}
+              edges={displayEdges}
               nodeTypes={CANVAS_NODE_TYPES}
               defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onNodesDelete={(deleted) => {
+                pushHistory();
                 setDirty(true);
                 const deletedIds = new Set(deleted.map((d) => d.id));
                 const remaining = reactFlow
@@ -884,7 +1480,10 @@ function CanvasWorkspace() {
                   .filter((n) => !deletedIds.has(n.id));
                 cleanupDeletedSetupNodes(deleted, remaining);
               }}
-              onEdgesDelete={() => setDirty(true)}
+              onEdgesDelete={() => {
+                pushHistory();
+                setDirty(true);
+              }}
               onConnect={onConnect}
               isValidConnection={isValidConnection}
               onNodeClick={(_, n) => {
@@ -941,6 +1540,26 @@ function CanvasWorkspace() {
               <Button
                 size="sm"
                 variant="ghost"
+                disabled={!canUndo}
+                onClick={handleUndo}
+                aria-label="Undo"
+                title="Undo (Ctrl+Z)"
+              >
+                <Undo2 className="size-4 text-muted-foreground" strokeWidth={1.5} />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!canRedo}
+                onClick={handleRedo}
+                aria-label="Redo"
+                title="Redo (Ctrl+Y)"
+              >
+                <Redo2 className="size-4 text-muted-foreground" strokeWidth={1.5} />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
                 onClick={() => void reactFlow.zoomTo(1, { duration: 0 })}
                 title="Reset zoom to 100%"
                 className="font-mono text-[11px] tabular-nums"
@@ -950,6 +1569,16 @@ function CanvasWorkspace() {
               <Button size="sm" variant="ghost" onClick={handleAutoLayout}>
                 <LayoutGrid className="mr-2 size-4 text-muted-foreground" strokeWidth={1.5} />
                 Auto-layout
+              </Button>
+              <Button
+                size="sm"
+                variant={liveOverlay ? "secondary" : "ghost"}
+                onClick={() => setLiveOverlay((v) => !v)}
+                aria-label="Toggle live traffic overlay"
+                aria-pressed={liveOverlay}
+                title="Toggle live traffic overlay"
+              >
+                <Activity className="size-4 text-muted-foreground" strokeWidth={1.5} />
               </Button>
               <Button
                 size="sm"

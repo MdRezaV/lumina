@@ -693,6 +693,39 @@ fn evaluate_graph_route(
                 });
                 Some("next".to_string())
             }
+            GraphNodeData::Block { label, response } => {
+                let lbl = label.clone().unwrap_or_else(|| "Block".to_string());
+                action = "block".to_string();
+                last_outbound = lbl.clone();
+                path.push(RouteTestStep {
+                    node_id: Some(node.id.clone()),
+                    kind: "block".to_string(),
+                    label: lbl,
+                    detail: response.clone().unwrap_or_else(|| "reject".to_string()),
+                });
+                None
+            }
+            GraphNodeData::Dns {
+                label,
+                remote_dns,
+                fake_ip,
+                ..
+            } => {
+                let lbl = label.clone().unwrap_or_else(|| "DNS".to_string());
+                let detail = match (remote_dns.as_deref(), *fake_ip) {
+                    (Some(r), true) if !r.is_empty() => format!("{r} (Fake-IP)"),
+                    (Some(r), false) if !r.is_empty() => r.to_string(),
+                    (_, true) => "Fake-IP".to_string(),
+                    _ => "Custom DNS".to_string(),
+                };
+                path.push(RouteTestStep {
+                    node_id: Some(node.id.clone()),
+                    kind: "dns".to_string(),
+                    label: lbl,
+                    detail,
+                });
+                Some("out".to_string())
+            }
             GraphNodeData::Frame { .. } => None,
         };
 
