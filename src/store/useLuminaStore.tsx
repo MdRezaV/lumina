@@ -218,7 +218,7 @@ interface LuminaContextValue {
   toggleConnect: () => Promise<void>;
   addProfileFromContent: (name: string, content: string) => Promise<void>;
   addProfileFromUrl: (name: string, url: string) => Promise<void>;
-  updateProfileSubscription: (profileId: string) => Promise<void>;
+  updateProfileSubscription: (profileId: string, autoSelect?: boolean) => Promise<Profile>;
   updateProfileMeta: (
     profileId: string,
     name: string,
@@ -968,13 +968,29 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateProfileSubscription = useCallback(
-    async (profileId: string) => {
-      const updated = await api.updateProfileSubscription(profileId);
+    async (profileId: string, autoSelect?: boolean) => {
+      const updated = await api.updateProfileSubscription(profileId, autoSelect);
       setProfiles((prev) =>
         prev.map((p) => (p.id === profileId ? updated : p))
       );
       void api.getGroups().then(setGroups).catch(() => {});
-      showToast(`Updated "${updated.name}"`, "success");
+      void api.getSetups().then(setSetups).catch(() => {});
+      if (autoSelect) {
+        void api.getGraph().then(setGraph).catch(() => {});
+      }
+      const chosen = updated.activeNodeId
+        ? updated.nodes.find((n) => n.id === updated.activeNodeId)
+        : undefined;
+      if (autoSelect && chosen) {
+        const latPart = chosen.latencyMs != null ? ` (${chosen.latencyMs} ms)` : "";
+        showToast(
+          `Updated & selected fastest: ${chosen.name}${latPart}`,
+          "success"
+        );
+      } else {
+        showToast(`Updated "${updated.name}"`, "success");
+      }
+      return updated;
     },
     [showToast]
   );

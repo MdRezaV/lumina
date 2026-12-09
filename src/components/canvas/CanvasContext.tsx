@@ -26,7 +26,7 @@ export interface CanvasContextValue {
   onConnectSetup: (setupId: string) => void;
   onDisconnectSetup: (setupId: string) => void;
   onRunGroupPolicy: (groupId: string) => void;
-  onUpdateProfile: (profileId: string) => void;
+  onUpdateProfile: (profileId: string, autoSelect?: boolean) => void;
   onCopyEndpoint: (endpoint: string) => void;
 }
 

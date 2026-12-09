@@ -43,8 +43,9 @@ use crate::storage::Storage;
 use crate::system_proxy::{apply_system_proxy, clear_system_proxy, system_proxy_matches};
 use crate::graph::{
     active_group_ids_for_connected_setups, compile_graph_to_singbox, compile_graph_to_xray,
-    seed_graph_from_legacy, setup_ids_using_group_in_graph, validate_graph, GraphEdgeKind,
-    GraphNodeData, GraphSaveResult, RoutingGraph,
+    profile_has_auto_subscription_node, seed_graph_from_legacy, setup_ids_using_group_in_graph,
+    setup_ids_using_profile_in_graph, validate_graph, GraphEdgeKind, GraphNodeData,
+    GraphSaveResult, RoutingGraph, SubscriptionSelectionMode,
 };
 use crate::warp::register_warp;
 use crate::xray_config::generate_xray_config;
@@ -893,9 +894,65 @@ impl LuminaRuntime {
     }
 
     pub async fn update_profile_subscription(&self, profile_id: String) -> Result<Profile, String> {
-        let updated = self
+        self.update_profile_subscription_with_options(profile_id, false)
+            .await
+    }
+
+    pub async fn update_profile_subscription_with_options(
+        &self,
+        profile_id: String,
+        auto_select_best: bool,
+    ) -> Result<Profile, String> {
+        let mut updated = self
             .update_profile_subscription_inner(profile_id.clone())
             .await?;
+
+        let has_auto_canvas_node = {
+            let graph = self.graph.lock().await;
+            profile_has_auto_subscription_node(&graph, &profile_id)
+        };
+        let should_auto_test = auto_select_best || has_auto_canvas_node;
+
+        if should_auto_test && !updated.nodes.is_empty() {
+            let _ = self.test_all_latencies(profile_id.clone()).await;
+
+            let best_node_id = {
+                let mut profiles = self.profiles.lock().await;
+                if let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) {
+                    let best = pick_fastest_profile_node(&profile.nodes).map(|n| n.id.clone());
+                    if let Some(ref best_id) = best {
+                        profile.active_node_id = Some(best_id.clone());
+                    }
+                    updated = profile.clone();
+                    let _ = self.storage.save_profiles(&profiles);
+                    best
+                } else {
+                    None
+                }
+            };
+
+            if let Some(ref best_id) = best_node_id {
+                let mut graph = self.graph.lock().await;
+                let mut graph_changed = false;
+                for node in &mut graph.nodes {
+                    if let GraphNodeData::Subscription {
+                        profile_id: pid,
+                        selection_mode: SubscriptionSelectionMode::Auto,
+                        active_node_id,
+                    } = &mut node.data
+                    {
+                        if pid == &profile_id && active_node_id.as_deref() != Some(best_id.as_str())
+                        {
+                            *active_node_id = Some(best_id.clone());
+                            graph_changed = true;
+                        }
+                    }
+                }
+                if graph_changed {
+                    let _ = self.storage.save_graph(&graph);
+                }
+            }
+        }
 
         let profiles_snapshot = self.profiles.lock().await.clone();
         let mut groups = self.groups.lock().await.clone();
@@ -908,9 +965,10 @@ impl LuminaRuntime {
                 affected_group_ids.push(group.id.clone());
             }
         }
+
+        let mut setup_ids = Vec::new();
         if !affected_group_ids.is_empty() {
             self.store_groups(groups).await?;
-            let mut setup_ids = Vec::new();
             for group_id in &affected_group_ids {
                 for id in self.setups_using_group(group_id).await {
                     if !setup_ids.contains(&id) {
@@ -923,9 +981,25 @@ impl LuminaRuntime {
                     }
                 }
             }
-            if !setup_ids.is_empty() {
-                self.reconnect_connected_setups(setup_ids).await;
+        }
+
+        if should_auto_test {
+            let graph = self.graph.lock().await.clone();
+            let setups = self.setups.lock().await.clone();
+            for s in &setups {
+                if s.profile_id.as_deref() == Some(&profile_id) && !setup_ids.contains(&s.id) {
+                    setup_ids.push(s.id.clone());
+                }
             }
+            for sid in setup_ids_using_profile_in_graph(&graph, &profile_id) {
+                if !setup_ids.contains(&sid) {
+                    setup_ids.push(sid);
+                }
+            }
+        }
+
+        if !setup_ids.is_empty() {
+            self.reconnect_connected_setups(setup_ids).await;
         }
 
         Ok(updated)
@@ -4897,6 +4971,19 @@ impl LuminaRuntime {
     }
 }
 
+fn pick_fastest_profile_node(nodes: &[ProxyNode]) -> Option<&ProxyNode> {
+    nodes
+        .iter()
+        .filter(|n| n.latency_ms.is_some() && n.last_error.is_none())
+        .min_by_key(|n| n.latency_ms.unwrap_or(u32::MAX))
+        .or_else(|| {
+            nodes
+                .iter()
+                .filter(|n| n.latency_ms.is_some())
+                .min_by_key(|n| n.latency_ms.unwrap_or(u32::MAX))
+        })
+}
+
 async fn spawn_ephemeral_core(
     app_data_dir: &std::path::Path,
     settings: &AppSettings,
@@ -5312,5 +5399,38 @@ mod tests {
         assert!(remaining_after_clear.iter().any(|s| s.id == default_setup.id));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pick_fastest_profile_node_prefers_healthy_lowest_latency() {
+        let make = |id: &str, latency_ms: Option<u32>, last_error: Option<&str>| ProxyNode {
+            id: id.to_string(),
+            name: id.to_string(),
+            protocol: ProxyProtocol::Vless,
+            server: "1.2.3.4".to_string(),
+            port: 443,
+            uuid_or_password: "u".to_string(),
+            method: None,
+            flow: None,
+            obfs: None,
+            obfs_password: None,
+            congestion_control: None,
+            transport: TransportSettings::default(),
+            tls: TlsSettings::default(),
+            raw_uri: String::new(),
+            latency_ms,
+            speed_mbps: None,
+            upload_mbps: None,
+            last_error: last_error.map(ToString::to_string),
+            country_code: None,
+        };
+
+        let nodes = vec![
+            make("dead", Some(10), Some("timeout")),
+            make("slow", Some(240), None),
+            make("fast", Some(45), None),
+            make("untested", None, None),
+        ];
+        assert_eq!(pick_fastest_profile_node(&nodes).map(|n| n.id.as_str()), Some("fast"));
     }
 }

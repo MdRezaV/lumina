@@ -322,7 +322,7 @@ function CanvasWorkspace() {
   );
 
   const onUpdateProfile = useCallback(
-    async (profileId: string) => {
+    async (profileId: string, autoSelect?: boolean) => {
       setUpdatingProfileIds((prev) => {
         if (prev.has(profileId)) return prev;
         const next = new Set(prev);
@@ -330,7 +330,25 @@ function CanvasWorkspace() {
         return next;
       });
       try {
-        await updateProfileSubscription(profileId);
+        const updated = await updateProfileSubscription(profileId, autoSelect);
+        if (autoSelect && updated.activeNodeId) {
+          const nextActiveId = updated.activeNodeId;
+          setNodes((nds) =>
+            nds.map((n) =>
+              n.data.kind === "subscription" &&
+              n.data.profileId === profileId &&
+              n.data.selectionMode === "auto"
+                ? {
+                    ...n,
+                    data: {
+                      ...n.data,
+                      activeNodeId: nextActiveId,
+                    },
+                  }
+                : n
+            )
+          );
+        }
       } catch (err) {
         showToast(String(err), "error");
       } finally {
@@ -341,7 +359,7 @@ function CanvasWorkspace() {
         });
       }
     },
-    [showToast, updateProfileSubscription]
+    [setNodes, showToast, updateProfileSubscription]
   );
 
   const { activeSetupIds, activeNodeIds, activeEdgeIds, frameChildCounts } = useMemo(() => {
@@ -451,7 +469,7 @@ function CanvasWorkspace() {
           void runGroupPolicy(id, false);
         }
       },
-      onUpdateProfile: (id) => void onUpdateProfile(id),
+      onUpdateProfile: (id, autoSelect) => void onUpdateProfile(id, autoSelect),
       onCopyEndpoint,
     };
   }, [

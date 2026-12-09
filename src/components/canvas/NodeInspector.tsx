@@ -1498,7 +1498,14 @@ function SubscriptionInspector({
     if (!profile?.url || refreshing) return;
     setRefreshing(true);
     try {
-      await updateProfileSubscription(profile.id);
+      const autoSelect = data.selectionMode === "auto";
+      const updated = await updateProfileSubscription(profile.id, autoSelect);
+      if (autoSelect && updated.activeNodeId) {
+        onChange({
+          ...data,
+          activeNodeId: updated.activeNodeId,
+        });
+      }
     } catch (err) {
       showToast(String(err), "error");
     } finally {

@@ -403,13 +403,21 @@ export const SubscriptionNode = memo(function SubscriptionNode({
   const isUpdating = Boolean(profile && updatingProfileIds.has(profile.id));
 
   const resolvedNode = profile
-    ? (d.activeNodeId
-        ? profile.nodes.find((n) => n.id === d.activeNodeId)
-        : undefined) ??
-      (profile.activeNodeId
-        ? profile.nodes.find((n) => n.id === profile.activeNodeId)
-        : undefined) ??
-      profile.nodes[0]
+    ? d.selectionMode === "auto"
+      ? (profile.activeNodeId
+          ? profile.nodes.find((n) => n.id === profile.activeNodeId)
+          : undefined) ??
+        profile.nodes
+          .filter((n) => n.latencyMs != null && !n.lastError)
+          .sort((a, b) => (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999))[0] ??
+        profile.nodes[0]
+      : (d.activeNodeId
+          ? profile.nodes.find((n) => n.id === d.activeNodeId)
+          : undefined) ??
+        (profile.activeNodeId
+          ? profile.nodes.find((n) => n.id === profile.activeNodeId)
+          : undefined) ??
+        profile.nodes[0]
     : undefined;
 
   return (
@@ -448,10 +456,14 @@ export const SubscriptionNode = memo(function SubscriptionNode({
               <button
                 type="button"
                 disabled={isUpdating}
-                title="Update subscription now"
+                title={
+                  d.selectionMode === "auto"
+                    ? "Update subscription, test all, and pick fastest"
+                    : "Update subscription now"
+                }
                 onClick={(e) => {
                   e.stopPropagation();
-                  onUpdateProfile(profile.id);
+                  onUpdateProfile(profile.id, d.selectionMode === "auto");
                 }}
                 className="nodrag inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-hairline bg-secondary px-1.5 text-[10px] font-medium text-secondary-foreground transition-colors hover:bg-accent disabled:opacity-50"
               >
@@ -460,7 +472,9 @@ export const SubscriptionNode = memo(function SubscriptionNode({
                   strokeWidth={1.5}
                 />
                 {isUpdating
-                  ? "Updating"
+                  ? d.selectionMode === "auto"
+                    ? "Testing"
+                    : "Updating"
                   : profile.autoUpdateHours > 0
                     ? `${profile.autoUpdateHours}h`
                     : "Update"}
