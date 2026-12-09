@@ -255,6 +255,12 @@ async fn set_app_autostart_enabled(enabled: bool) -> Result<AppAutostartStatus, 
     .map_err(|e| format!("Task failed: {e}"))?
 }
 
+fn extract_deep_link(args: &[String]) -> Option<String> {
+    args.iter()
+        .find(|a| a.starts_with("lumina://") || a.starts_with("sing-box://"))
+        .cloned()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -262,6 +268,9 @@ pub fn run() {
         // and brings its window forward instead of opening a new one.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             let start_hidden = argv.iter().any(|arg| arg == "--minimized");
+            if let Some(uri) = extract_deep_link(&argv) {
+                let _ = app.emit("lumina-deep-link", serde_json::json!({ "uri": uri }));
+            }
             if start_hidden {
                 return;
             }
@@ -276,7 +285,15 @@ pub fn run() {
         .setup(|app| {
             // The window starts hidden so a session autostart never flashes it
             // on screen; a normal launch brings it up right away.
-            let start_hidden = std::env::args().any(|arg| arg == "--minimized");
+            let args: Vec<String> = std::env::args().collect();
+            let start_hidden = args.iter().any(|arg| arg == "--minimized");
+            if let Some(uri) = extract_deep_link(&args) {
+                let app_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    let _ = app_handle.emit("lumina-deep-link", serde_json::json!({ "uri": uri }));
+                });
+            }
             if let Some(win) = app.get_webview_window("main") {
                 if !start_hidden {
                     let _ = win.show();

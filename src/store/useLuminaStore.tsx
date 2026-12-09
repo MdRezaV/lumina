@@ -10,6 +10,7 @@ import React, {
 import {
   api,
   authApi,
+  deepLinks,
   getServerUrl,
   localService,
   onLogEvent,
@@ -129,6 +130,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   dnsRules: [],
   ruleSets: [],
   killSwitchEnabled: false,
+  networkRules: [],
 };
 
 const VALID_TABS: NavTab[] = [
@@ -1643,6 +1645,32 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       }
     });
   }, [isAuthorized, toggleConnect, connectSetup, disconnectSetup]);
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    return deepLinks.onUri((rawUri) => {
+      try {
+        const parsed = new URL(rawUri);
+        const remoteUrl =
+          parsed.searchParams.get("url") ||
+          (rawUri.startsWith("lumina://") ? rawUri : "");
+        const name =
+          parsed.searchParams.get("name") ||
+          decodeURIComponent(parsed.hash.replace(/^#/, "")) ||
+          "";
+        if (remoteUrl && /^https?:\/\//i.test(remoteUrl)) {
+          window.dispatchEvent(
+            new CustomEvent("lumina-prefill-profile", {
+              detail: { url: remoteUrl, name },
+            })
+          );
+          setAddModalOpen(true);
+        }
+      } catch {
+        // ignore malformed deep link
+      }
+    });
+  }, [isAuthorized]);
 
   // The value of the context only changes when something in it changes, so
   // a consumer only re-renders when the part it reads moved.

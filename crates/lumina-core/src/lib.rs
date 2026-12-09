@@ -6,6 +6,7 @@ pub mod groups;
 pub mod kill_switch;
 pub mod latency;
 pub mod models;
+pub mod network_monitor;
 pub mod parser;
 pub mod route_test;
 pub mod runtime;

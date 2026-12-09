@@ -1,7 +1,9 @@
-import type { ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import {
   Activity,
+  ChevronsUpDown,
   Gauge,
+  Plus,
   Server,
   FolderSync,
   Route,
@@ -12,10 +14,15 @@ import {
   ArrowUp,
   MoreHorizontal,
   Menu,
+  Trash2,
   Workflow,
   type LucideIcon,
 } from "lucide-react"
 import { cn } from "cn"
+import { Input } from "@/components/ui/input"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { loadSavedHosts, saveSavedHosts } from "@/lib/tauri"
+import type { SavedDaemonHost } from "@/types/lumina"
 import {
   Sidebar,
   SidebarContent,
@@ -296,6 +303,126 @@ function MobileBottomBar() {
   );
 }
 
+function HostSwitcher() {
+  const { serverUrl, updateServerUrl, showToast } = useLumina();
+  const [hosts, setHosts] = useState<SavedDaemonHost[]>(() => loadSavedHosts());
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
+
+  const activeHost = hosts.find((h) => h.url === serverUrl);
+
+  const handleAdd = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUrl = url.trim().replace(/\/+$/, "");
+    if (!cleanUrl) return;
+    const next: SavedDaemonHost[] = [
+      ...hosts,
+      {
+        id: crypto.randomUUID(),
+        name: name.trim() || cleanUrl,
+        url: cleanUrl,
+      },
+    ];
+    setHosts(next);
+    saveSavedHosts(next);
+    setName("");
+    setUrl("");
+    void updateServerUrl(cleanUrl);
+    setOpen(false);
+    showToast(`Switched daemon to ${cleanUrl}`, "success");
+  };
+
+  const handleDelete = (id: string) => {
+    const next = hosts.filter((h) => h.id !== id);
+    setHosts(next);
+    saveSavedHosts(next);
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="flex w-full items-center justify-between gap-2 rounded-lg border border-hairline bg-panel px-2.5 py-1.5 text-left text-[11px] transition-colors hover:bg-accent"
+        >
+          <div className="min-w-0">
+            <div className="truncate font-medium text-foreground">
+              {activeHost?.name ?? "Custom daemon"}
+            </div>
+            <div className="truncate font-mono text-[10px] text-muted-foreground">
+              {serverUrl}
+            </div>
+          </div>
+          <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" className="w-72 space-y-3 p-3">
+        <div className="text-[11px] font-medium text-muted-foreground">
+          Saved luminad hosts
+        </div>
+        <div className="space-y-1">
+          {hosts.map((h) => {
+            const active = h.url === serverUrl;
+            return (
+              <div
+                key={h.id}
+                className={cn(
+                  "flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[12px]",
+                  active ? "bg-accent text-accent-foreground" : "hover:bg-muted"
+                )}
+              >
+                <button
+                  type="button"
+                  className="min-w-0 flex-1 text-left"
+                  onClick={() => {
+                    void updateServerUrl(h.url);
+                    setOpen(false);
+                  }}
+                >
+                  <div className="truncate font-medium">{h.name}</div>
+                  <div className="truncate font-mono text-[10px] text-muted-foreground">
+                    {h.url}
+                  </div>
+                </button>
+                {h.id !== "local" && (
+                  <button
+                    type="button"
+                    aria-label={`Remove ${h.name}`}
+                    onClick={() => handleDelete(h.id)}
+                    className="text-muted-foreground hover:text-danger"
+                  >
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <form onSubmit={handleAdd} className="space-y-2 border-t border-hairline pt-2">
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Label (e.g. Home Router)"
+            className="h-7 text-[11px]"
+          />
+          <div className="flex gap-1.5">
+            <Input
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="http://192.168.1.1:17420"
+              className="h-7 font-mono text-[11px]"
+            />
+            <Button type="submit" size="icon-sm" aria-label="Add host">
+              <Plus className="size-3.5" aria-hidden="true" />
+            </Button>
+          </div>
+        </form>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   return (
     <SidebarProvider
@@ -332,7 +459,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           <NavItems />
         </SidebarContent>
 
-        <SidebarFooter className="px-3 pb-3">
+        <SidebarFooter className="gap-2 px-3 pb-3">
+          <HostSwitcher />
           <TunnelSummary />
         </SidebarFooter>
       </Sidebar>

@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react"
+import jsQR from "jsqr"
 import {
   AlertCircle,
   ClipboardPaste,
   FileUp,
   Link2,
   Loader2,
+  QrCode,
 } from "lucide-react"
 import { Button } from "../components/ui/button"
 import {
@@ -22,7 +24,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs"
 import { useLumina } from "../store/useLuminaStore";
 import { useFocusRestore } from "../hooks/useFocusRestore";
 
-type ImportTab = "url" | "paste" | "file";
+type ImportTab = "url" | "paste" | "file" | "qr";
 
 export function AddProfileModal() {
   const {
@@ -57,6 +59,53 @@ export function AddProfileModal() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [addModalOpen, close]);
+
+  useEffect(() => {
+    const onPrefill = (e: Event) => {
+      const detail = (e as CustomEvent<{ url?: string; name?: string }>).detail;
+      if (detail?.url) {
+        setTab("url");
+        setUrl(detail.url);
+      }
+      if (detail?.name) {
+        setName(detail.name);
+      }
+      setError(null);
+    };
+    window.addEventListener("lumina-prefill-profile", onPrefill);
+    return () => window.removeEventListener("lumina-prefill-profile", onPrefill);
+  }, []);
+
+  const handleQrFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setError(null);
+    try {
+      const bitmap = await createImageBitmap(file);
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas 2D context unavailable");
+      ctx.drawImage(bitmap, 0, 0);
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const decoded = jsQR(imgData.data, imgData.width, imgData.height);
+      if (!decoded?.data) {
+        throw new Error("No QR code found in the selected image.");
+      }
+      const text = decoded.data.trim();
+      if (/^https?:\/\//i.test(text)) {
+        setUrl(text);
+        setTab("url");
+      } else {
+        setContent(text);
+        setTab("paste");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   // The dialog stays mounted while it is closed: unmounting the whole tree
   // is what stopped Radix from putting the focus back on the trigger.
@@ -138,6 +187,10 @@ export function AddProfileModal() {
                 <FileUp data-icon="inline-start" />
                 File
               </TabsTrigger>
+              <TabsTrigger value="qr" className="flex-1">
+                <QrCode data-icon="inline-start" />
+                QR image
+              </TabsTrigger>
             </TabsList>
 
             <TabsContent value="url" className="mt-4">
@@ -198,6 +251,24 @@ export function AddProfileModal() {
                     Loaded {content.length} characters
                   </p>
                 )}
+              </Field>
+            </TabsContent>
+
+            <TabsContent value="qr" className="mt-4">
+              <Field>
+                <FieldLabel htmlFor="profile-qr-input">
+                  Upload QR code image (.png, .jpg, .webp)
+                </FieldLabel>
+                <input
+                  id="profile-qr-input"
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => void handleQrFileChange(e)}
+                  className="block w-full cursor-pointer text-[12px] text-muted-foreground file:mr-3 file:rounded-lg file:border file:border-hairline file:bg-field file:px-3 file:py-2 file:text-[12px] file:font-medium file:text-foreground"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  Decoded QR content automatically populates the Address or Paste tab.
+                </p>
               </Field>
             </TabsContent>
           </Tabs>

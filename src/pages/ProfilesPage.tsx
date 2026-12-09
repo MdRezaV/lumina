@@ -1,10 +1,13 @@
 import React, { useState } from "react"
+import QRCode from "qrcode"
 import {
   Check,
+  Copy,
   FolderSync,
   Link2,
   Pencil,
   Plus,
+  QrCode,
   RefreshCw,
   Trash2,
 } from "lucide-react"
@@ -73,6 +76,32 @@ export function ProfilesPage() {
   const [editUrl, setEditUrl] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<Profile | null>(null);
+  const [qrModal, setQrModal] = useState<{
+    name: string;
+    payload: string;
+    svg: string;
+  } | null>(null);
+
+  const openQrShare = async (profile: Profile) => {
+    const payload =
+      profile.url ||
+      profile.nodes.find((n) => n.rawUri)?.rawUri ||
+      "";
+    if (!payload) {
+      showToast("This profile has no URL or shareable node URI", "error");
+      return;
+    }
+    try {
+      const svg = await QRCode.toString(payload, {
+        type: "svg",
+        margin: 1,
+        width: 200,
+      });
+      setQrModal({ name: profile.name, payload, svg });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
 
   const handleUpdate = async (id: string) => {
     setUpdatingId(id);
@@ -257,6 +286,20 @@ export function ProfilesPage() {
                             type="button"
                             variant="ghost"
                             size="icon-sm"
+                            aria-label={`Share ${profile.name} QR`}
+                            title="Share QR code"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void openQrShare(profile);
+                            }}
+                            className="pointer-events-auto text-muted-foreground hover:text-foreground"
+                          >
+                            <QrCode aria-hidden="true" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
                             aria-label={`Edit ${profile.name}`}
                             title="Edit profile"
                             onClick={(e) => {
@@ -374,6 +417,41 @@ export function ProfilesPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <Dialog open={qrModal !== null} onOpenChange={(open) => !open && setQrModal(null)}>
+        <DialogContent className="sm:max-w-[380px]">
+          <DialogHeader>
+            <DialogTitle>Share {qrModal?.name}</DialogTitle>
+            <DialogDescription>
+              Scan this QR code from another device to import this profile.
+            </DialogDescription>
+          </DialogHeader>
+          {qrModal ? (
+            <div className="flex flex-col items-center gap-3">
+              <div
+                className="rounded-lg bg-white p-2.5"
+                dangerouslySetInnerHTML={{ __html: qrModal.svg }}
+              />
+              <div className="w-full truncate rounded-md border border-hairline bg-field px-3 py-2 font-mono text-[11px] text-muted-foreground">
+                {qrModal.payload}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-full"
+                onClick={() => {
+                  void navigator.clipboard.writeText(qrModal.payload);
+                  showToast("Copied profile URI", "info");
+                }}
+              >
+                <Copy className="size-3.5" aria-hidden="true" />
+                Copy URI
+              </Button>
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

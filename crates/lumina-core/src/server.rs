@@ -775,6 +775,22 @@ async fn handle_command(
                 .await
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
         }
+        "export_backup" => rt
+            .export_backup()
+            .await
+            .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+        "import_backup" => {
+            let bundle_val = args.get("bundle").cloned().unwrap_or(Value::Null);
+            match serde_json::from_value::<crate::models::BackupBundle>(bundle_val) {
+                Ok(bundle) => rt
+                    .import_backup(bundle)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                Err(e) => Err(format!("Invalid backup bundle: {e}")),
+            }
+        }
+        "get_current_network" => serde_json::to_value(rt.get_current_network().await)
+            .map_err(|e| e.to_string()),
         other => Err(format!("Unknown command: {other}")),
     };
 

@@ -9,11 +9,16 @@ import {
   Loader2,
   LogOut,
   Play,
+  Plus,
   Power,
   RotateCw,
   Save,
   Square,
+  Trash2,
+  Upload,
+  Wifi,
 } from "lucide-react"
+import { decryptBackupBundle, encryptBackupBundle } from "@/lib/backupCrypto"
 import { PageBody, PageHeader } from "../components/PageHeader"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
@@ -44,6 +49,8 @@ import type {
   CoreType,
   KillSwitchStatus,
   MuxProtocol,
+  NetworkInfo,
+  NetworkRule,
   ThemeMode,
 } from "../types/lumina";
 
@@ -1697,6 +1704,9 @@ export function SettingsPage() {
                 )}
               </CardContent>
             </Card>
+
+            <BackupRestoreCard />
+            <WifiAutoSwitchCard />
           </div>
         </div>
       </PageBody>
@@ -1776,5 +1786,261 @@ function KillSwitchSettingRow() {
         aria-label="Firewall kill switch"
       />
     </Field>
+  );
+}
+
+function BackupRestoreCard() {
+  const { refreshBootstrap, showToast } = useLumina();
+  const [passphrase, setPassphrase] = useState("");
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const handleExport = async () => {
+    setBusy(true);
+    try {
+      const bundle = await api.exportBackup();
+      const text = await encryptBackupBundle(bundle, passphrase);
+      const blob = new Blob([text], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `lumina-backup-${new Date().toISOString().slice(0, 10)}.lumina`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(
+        passphrase.trim() ? "Exported encrypted .lumina backup" : "Exported .lumina backup",
+        "success"
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    try {
+      const raw = await file.text();
+      const bundle = await decryptBackupBundle(raw, passphrase);
+      await api.importBackup(bundle);
+      await refreshBootstrap();
+      showToast("Restored backup bundle", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card className="gap-0 py-0">
+      <CardContent className="flex flex-col gap-4 p-6">
+        <div>
+          <h2 className="font-heading text-sm font-medium">
+            Backup &amp; restore (.lumina)
+          </h2>
+          <p className="mt-1 text-[13px] text-muted-foreground">
+            Export or restore all profiles, setups, groups, routing rules, and canvas topology.
+            Provide a passphrase to encrypt with AES-256-GCM.
+          </p>
+        </div>
+
+        <Field>
+          <FieldLabel htmlFor="backup-passphrase">
+            Encryption passphrase (optional)
+          </FieldLabel>
+          <Input
+            id="backup-passphrase"
+            type="password"
+            value={passphrase}
+            onChange={(e) => setPassphrase(e.target.value)}
+            placeholder="Leave empty for unencrypted JSON"
+          />
+        </Field>
+
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void handleExport()}
+          >
+            <Download data-icon="inline-start" />
+            Export .lumina
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => fileRef.current?.click()}
+          >
+            <Upload data-icon="inline-start" />
+            Import .lumina
+          </Button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".lumina,.json,application/json"
+            className="hidden"
+            onChange={(e) => void handleImport(e)}
+          />
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function WifiAutoSwitchCard() {
+  const { settings, saveSettings, setups, showToast } = useLumina();
+  const [netInfo, setNetInfo] = useState<NetworkInfo | null>(null);
+  const [ssidPattern, setSsidPattern] = useState("");
+  const [action, setAction] = useState<"connect" | "disconnect" | "switchSetup">("connect");
+  const [setupId, setSetupId] = useState("");
+
+  useEffect(() => {
+    void api
+      .getCurrentNetwork()
+      .then(setNetInfo)
+      .catch(() => {});
+  }, []);
+
+  const rules = settings.networkRules ?? [];
+
+  const saveRules = async (next: NetworkRule[]) => {
+    try {
+      await saveSettings({ ...settings, networkRules: next });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ssidPattern.trim()) return;
+    const next: NetworkRule = {
+      id: crypto.randomUUID(),
+      enabled: true,
+      ssidPattern: ssidPattern.trim(),
+      action,
+      setupId: action === "switchSetup" && setupId ? setupId : null,
+    };
+    await saveRules([...rules, next]);
+    setSsidPattern("");
+    showToast("Wi-Fi rule added", "success");
+  };
+
+  return (
+    <Card className="gap-0 py-0">
+      <CardContent className="flex flex-col gap-4 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-heading text-sm font-medium">
+              Wi-Fi auto-switch rules
+            </h2>
+            <p className="mt-1 text-[13px] text-muted-foreground">
+              Automatically connect, disconnect, or switch setups when joining a matching Wi-Fi SSID (supports * wildcards).
+            </p>
+          </div>
+          {netInfo ? (
+            <Badge variant="secondary" className="gap-1.5 font-mono text-[11px]">
+              <Wifi className="size-3" aria-hidden="true" />
+              {netInfo.ssid ?? (netInfo.supported ? "Not on Wi-Fi" : netInfo.backend)}
+            </Badge>
+          ) : null}
+        </div>
+
+        <form
+          onSubmit={handleAdd}
+          className="grid gap-3 md:grid-cols-[minmax(0,1fr)_160px_160px_auto] md:items-end"
+        >
+          <Field>
+            <FieldLabel htmlFor="wifi-ssid-pattern">SSID pattern</FieldLabel>
+            <Input
+              id="wifi-ssid-pattern"
+              value={ssidPattern}
+              onChange={(e) => setSsidPattern(e.target.value)}
+              placeholder="Cafe-* or HomeWiFi"
+            />
+          </Field>
+          <Field>
+            <FieldLabel>Action</FieldLabel>
+            <SelectField
+              value={action}
+              onValueChange={(v) =>
+                setAction(v as "connect" | "disconnect" | "switchSetup")
+              }
+              options={[
+                { value: "connect", label: "Connect" },
+                { value: "disconnect", label: "Disconnect" },
+                { value: "switchSetup", label: "Connect setup" },
+              ]}
+            />
+          </Field>
+          <Field>
+            <FieldLabel>Setup (if switch)</FieldLabel>
+            <SelectField
+              value={setupId || setups[0]?.id || ""}
+              onValueChange={setSetupId}
+              options={
+                setups.length > 0
+                  ? setups.map((s) => ({ value: s.id, label: s.name }))
+                  : [{ value: "", label: "No setups" }]
+              }
+            />
+          </Field>
+          <Button type="submit" disabled={!ssidPattern.trim()}>
+            <Plus className="size-4" aria-hidden="true" />
+            Add rule
+          </Button>
+        </form>
+
+        {rules.length > 0 && (
+          <div className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline">
+            {rules.map((r) => (
+              <div
+                key={r.id}
+                className="flex items-center justify-between gap-3 px-4 py-3"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <Switch
+                    checked={r.enabled}
+                    onCheckedChange={(checked) =>
+                      void saveRules(
+                        rules.map((item) =>
+                          item.id === r.id ? { ...item, enabled: checked } : item
+                        )
+                      )
+                    }
+                    aria-label={`Enable Wi-Fi rule for ${r.ssidPattern}`}
+                  />
+                  <span className="truncate font-mono text-[13px]">
+                    {r.ssidPattern}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant="outline">{r.action}</Badge>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={`Delete Wi-Fi rule for ${r.ssidPattern}`}
+                    onClick={() =>
+                      void saveRules(rules.filter((item) => item.id !== r.id))
+                    }
+                    className="text-muted-foreground hover:text-danger"
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

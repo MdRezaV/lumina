@@ -26,13 +26,13 @@ use crate::latency::{
     test_upload_via_http_proxy,
 };
 use crate::models::{
-    ActiveAutoNode, ActiveConnection, ActiveConnectionsSnapshot, AppSettings, BootstrapState,
-    ChainConfig, ChainMode, ChainStatus, ConnectionSnapshot, ConnectionStatus, CoreInfo, CoreType,
-    GroupAutoPolicy, GroupKind, GroupView, KillSwitchStatus, LanShareInfo, LatencyTestResult,
-    LeakTestEndpoint, LeakTestResult, LogEntry, LogLevel, LuminaEvent, PersistedState, Profile,
-    ProxyGroup, ProxyMode, ProxyNode, RouteRule, RouteTestResult, ServerRef, ServiceStatus, Setup,
-    SetupView, SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo,
-    WarpConfig, XrayGroupPlan,
+    ActiveAutoNode, ActiveConnection, ActiveConnectionsSnapshot, AppSettings, BackupBundle,
+    BootstrapState, ChainConfig, ChainMode, ChainStatus, ConnectionSnapshot, ConnectionStatus,
+    CoreInfo, CoreType, GroupAutoPolicy, GroupKind, GroupView, KillSwitchStatus, LanShareInfo,
+    LatencyTestResult, LeakTestEndpoint, LeakTestResult, LogEntry, LogLevel, LuminaEvent,
+    NetworkInfo, PersistedState, Profile, ProxyGroup, ProxyMode, ProxyNode, RouteRule,
+    RouteTestResult, ServerRef, ServiceStatus, Setup, SetupView, SpeedTestDirection,
+    SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig, XrayGroupPlan,
 };
 use crate::parser::{
     decode_profile_title, detect_country_code, parse_content, parse_subscription_userinfo,
@@ -4122,6 +4122,7 @@ impl LuminaRuntime {
     pub async fn group_auto_worker(self: Arc<Self>) {
         let mut shutdown_rx = self.shutdown_tx.subscribe();
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        let mut last_ssid: Option<String> = None;
         ticker.tick().await;
         loop {
             tokio::select! {
@@ -4182,6 +4183,18 @@ impl LuminaRuntime {
                         );
                     }
                 });
+            }
+            let has_network_rules = !self.settings.lock().await.network_rules.is_empty();
+            if has_network_rules {
+                let info = tokio::task::spawn_blocking(crate::network_monitor::current_network_info)
+                    .await
+                    .ok();
+                if let Some(ssid) = info.and_then(|i| i.ssid) {
+                    if last_ssid.as_deref() != Some(ssid.as_str()) {
+                        last_ssid = Some(ssid.clone());
+                        let _ = self.evaluate_network_auto_switch(&ssid).await;
+                    }
+                }
             }
         }
     }
@@ -4737,6 +4750,88 @@ impl LuminaRuntime {
             self.storage.save_settings(&settings)?;
         }
         Ok(status)
+    }
+
+    pub async fn export_backup(&self) -> Result<BackupBundle, String> {
+        let profiles = self.profiles.lock().await.clone();
+        let settings = self.settings.lock().await.clone();
+        let setups = self.setups.lock().await.clone();
+        let groups = self.groups.lock().await.clone();
+        let graph = self.graph.lock().await.clone();
+        let rules = setups
+            .iter()
+            .find(|s| s.default)
+            .or_else(|| setups.first())
+            .map(|s| s.rules.clone())
+            .unwrap_or_default();
+        Ok(BackupBundle {
+            version: 1,
+            exported_at: Utc::now().to_rfc3339(),
+            profiles,
+            settings,
+            rules,
+            setups,
+            groups,
+            graph,
+        })
+    }
+
+    pub async fn import_backup(&self, bundle: BackupBundle) -> Result<BootstrapState, String> {
+        if bundle.version == 0 {
+            return Err("Invalid backup bundle version".to_string());
+        }
+        self.storage.save_profiles(&bundle.profiles)?;
+        self.storage.save_settings(&bundle.settings)?;
+        self.storage.save_rules(&bundle.rules)?;
+        self.storage.save_setups(&bundle.setups)?;
+        self.storage.save_groups(&bundle.groups)?;
+        self.storage.save_graph(&bundle.graph)?;
+
+        *self.profiles.lock().await = bundle.profiles;
+        *self.settings.lock().await = bundle.settings;
+        *self.setups.lock().await = bundle.setups;
+        *self.groups.lock().await = bundle.groups;
+        *self.graph.lock().await = bundle.graph;
+
+        self.get_bootstrap_state().await
+    }
+
+    pub async fn get_current_network(&self) -> NetworkInfo {
+        tokio::task::spawn_blocking(crate::network_monitor::current_network_info)
+            .await
+            .unwrap_or(NetworkInfo {
+                ssid: None,
+                supported: false,
+                backend: "error".to_string(),
+            })
+    }
+
+    pub async fn evaluate_network_auto_switch(&self, ssid: &str) -> Result<Option<String>, String> {
+        let rules = self.settings.lock().await.network_rules.clone();
+        let Some(matched) = crate::network_monitor::match_network_rule(ssid, &rules) else {
+            return Ok(None);
+        };
+        let action = matched.action.clone();
+        let setup_id = matched.setup_id.clone();
+        match action.as_str() {
+            "connect" => {
+                self.connect().await?;
+                Ok(Some(format!("Connected on Wi-Fi '{ssid}'")))
+            }
+            "disconnect" => {
+                self.disconnect().await?;
+                Ok(Some(format!("Disconnected on Wi-Fi '{ssid}'")))
+            }
+            "switchSetup" => {
+                if let Some(sid) = setup_id {
+                    self.connect_setup(&sid).await?;
+                    Ok(Some(format!("Switched setup on Wi-Fi '{ssid}'")))
+                } else {
+                    Ok(None)
+                }
+            }
+            _ => Ok(None),
+        }
     }
 }
 

@@ -813,6 +813,8 @@ pub struct AppSettings {
     pub rule_sets: Vec<RuleSetSubscription>,
     #[serde(default)]
     pub kill_switch_enabled: bool,
+    #[serde(default)]
+    pub network_rules: Vec<NetworkRule>,
 }
 
 impl Default for AppSettings {
@@ -888,6 +890,7 @@ impl Default for AppSettings {
             dns_rules: Vec::new(),
             rule_sets: Vec::new(),
             kill_switch_enabled: false,
+            network_rules: Vec::new(),
         }
     }
 }
@@ -1249,4 +1252,37 @@ pub struct LanShareInfo {
     pub http_port: u16,
     pub socks_uri: String,
     pub http_uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkRule {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub ssid_pattern: String,
+    pub action: String,
+    #[serde(default)]
+    pub setup_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkInfo {
+    pub ssid: Option<String>,
+    pub supported: bool,
+    pub backend: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupBundle {
+    pub version: u32,
+    pub exported_at: String,
+    pub profiles: Vec<Profile>,
+    pub settings: AppSettings,
+    pub rules: Vec<RouteRule>,
+    pub setups: Vec<Setup>,
+    pub groups: Vec<ProxyGroup>,
+    pub graph: crate::graph::RoutingGraph,
 }

@@ -4,6 +4,7 @@ import type {
   AppAutostartStatus,
   AppSettings,
   AuthStatus,
+  BackupBundle,
   BootstrapState,
   ChainConfig,
   ConnectionSnapshot,
@@ -18,10 +19,12 @@ import type {
   LatencyTestResult,
   LeakTestResult,
   LogEntry,
+  NetworkInfo,
   Profile,
   RouteRule,
   RouteTestResult,
   RoutingGraph,
+  SavedDaemonHost,
   ServiceStatus,
   Setup,
   SetupView,
@@ -474,6 +477,53 @@ export const api = {
     callCommand<KillSwitchStatus>("get_kill_switch_status"),
   setKillSwitch: (enabled: boolean) =>
     callCommand<KillSwitchStatus>("set_kill_switch", { enabled }),
+  exportBackup: () => callCommand<BackupBundle>("export_backup"),
+  importBackup: (bundle: BackupBundle) =>
+    callCommand<BootstrapState>("import_backup", { bundle }),
+  getCurrentNetwork: () => callCommand<NetworkInfo>("get_current_network"),
+};
+
+const SAVED_HOSTS_KEY = "lumina.savedHosts";
+
+export function loadSavedHosts(): SavedDaemonHost[] {
+  const fallback: SavedDaemonHost[] = [
+    { id: "local", name: "Local", url: DEFAULT_SERVER_URL },
+  ];
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(SAVED_HOSTS_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as SavedDaemonHost[];
+    if (!Array.isArray(parsed) || parsed.length === 0) return fallback;
+    return parsed;
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveSavedHosts(hosts: SavedDaemonHost[]): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(SAVED_HOSTS_KEY, JSON.stringify(hosts));
+}
+
+export const deepLinks = {
+  onUri: (cb: (uri: string) => void): (() => void) => {
+    if (!isTauriRuntime()) return () => {};
+    let unlisten: (() => void) | null = null;
+    let cancelled = false;
+    void import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<{ uri?: string }>("lumina-deep-link", (ev) => {
+        if (ev.payload?.uri) cb(ev.payload.uri);
+      }).then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+    );
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  },
 };
 
 // Shared SSE client for /api/events

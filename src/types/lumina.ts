@@ -267,6 +267,7 @@ export interface AppSettings {
   dnsRules?: DnsRule[];
   ruleSets?: RuleSetSubscription[];
   killSwitchEnabled?: boolean;
+  networkRules?: NetworkRule[];
 }
 
 export type ConnectionStatus =
@@ -690,5 +691,36 @@ export interface LanShareInfo {
   httpPort: number;
   socksUri: string;
   httpUri: string;
+}
+
+export interface NetworkRule {
+  id: string;
+  enabled: boolean;
+  ssidPattern: string;
+  action: "connect" | "disconnect" | "switchSetup" | string;
+  setupId?: string | null;
+}
+
+export interface NetworkInfo {
+  ssid?: string | null;
+  supported: boolean;
+  backend: string;
+}
+
+export interface BackupBundle {
+  version: number;
+  exportedAt: string;
+  profiles: Profile[];
+  settings: AppSettings;
+  rules: RouteRule[];
+  setups: Setup[];
+  groups: ProxyGroup[];
+  graph: RoutingGraph;
+}
+
+export interface SavedDaemonHost {
+  id: string;
+  name: string;
+  url: string;
 }
 
