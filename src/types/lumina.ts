@@ -407,6 +407,7 @@ export interface GroupAutoPolicy {
   speedTestSizeMb: number;
   speedTestLimit: number;
   speedTestRandom: boolean;
+  speedTestAliveOnly: boolean;
   speedTestDirection: SpeedTestDirection;
 }
 

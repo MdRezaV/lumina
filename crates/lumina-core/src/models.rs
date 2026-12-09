@@ -200,6 +200,8 @@ pub struct GroupAutoPolicy {
     pub speed_test_limit: u32,
     /// Measure speed test servers in a random order.
     pub speed_test_random: bool,
+    /// Only speed-test servers that are alive (have a passing ping).
+    pub speed_test_alive_only: bool,
     /// What the speed test measures.
     pub speed_test_direction: SpeedTestDirection,
 }
@@ -220,6 +222,7 @@ impl Default for GroupAutoPolicy {
             speed_test_size_mb: 5,
             speed_test_limit: 10,
             speed_test_random: false,
+            speed_test_alive_only: false,
             speed_test_direction: SpeedTestDirection::Download,
         }
     }

@@ -1250,6 +1250,18 @@ function GroupInspector({
                 }
               />
             </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <Label className="text-xs text-muted-foreground">
+                Alive servers only (by ping)
+              </Label>
+              <Switch
+                checked={policy.speedTestAliveOnly}
+                onCheckedChange={(speedTestAliveOnly) =>
+                  void handlePolicyPatch({ speedTestAliveOnly })
+                }
+              />
+            </div>
           </div>
 
           <div className="space-y-2 border-t border-hairline pt-3">

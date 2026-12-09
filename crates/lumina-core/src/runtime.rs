@@ -2012,10 +2012,15 @@ impl LuminaRuntime {
         };
         let mut targets: Vec<(String, ProxyNode)> = pool
             .into_iter()
+            .filter(|(_, node)| !group.auto.speed_test_alive_only || node.latency_ms.is_some())
             .map(|(server_ref, node)| (server_ref.profile_id, node))
             .collect();
         if targets.is_empty() {
-            return Err("This group has no servers to test.".to_string());
+            return Err(if group.auto.speed_test_alive_only {
+                "This group has no alive servers (with a passing ping) to speed test.".to_string()
+            } else {
+                "This group has no servers to test.".to_string()
+            });
         }
         if group.auto.speed_test_random {
             use rand::seq::SliceRandom;
@@ -3620,6 +3625,7 @@ impl LuminaRuntime {
             speed_test_size_mb: policy.speed_test_size_mb.clamp(1, 50),
             speed_test_limit: policy.speed_test_limit.min(100),
             speed_test_random: policy.speed_test_random,
+            speed_test_alive_only: policy.speed_test_alive_only,
             speed_test_direction: policy.speed_test_direction,
         };
 
@@ -4226,14 +4232,19 @@ impl LuminaRuntime {
     /// Measures the speed of the servers of a group, with the settings of the
     /// group.
     pub async fn run_group_speed_test(self: &Arc<Self>, group_id: &str) -> Result<(), String> {
-        let groups = self.groups.lock().await.clone();
-        let group = groups
-            .iter()
-            .find(|g| g.id == group_id)
-            .ok_or_else(|| "Group not found.".to_string())?;
-        let policy = group.auto.clone();
+        let policy = {
+            let groups = self.groups.lock().await;
+            let group = groups
+                .iter()
+                .find(|g| g.id == group_id)
+                .ok_or_else(|| "Group not found.".to_string())?;
+            group.auto.clone()
+        };
         if !policy.speed_test_enabled {
             return Err("The speed test of this group is off.".to_string());
+        }
+        if policy.speed_test_alive_only {
+            let _ = self.run_group_policy(group_id, false).await;
         }
         self.start_group_speed_test(
             group_id.to_string(),
