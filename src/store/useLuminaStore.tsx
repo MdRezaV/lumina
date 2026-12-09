@@ -951,6 +951,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       setProfiles((prev) =>
         prev.map((p) => (p.id === profileId ? updated : p))
       );
+      void api.getGroups().then(setGroups).catch(() => {});
       showToast(`Updated "${updated.name}"`, "success");
     },
     [showToast]

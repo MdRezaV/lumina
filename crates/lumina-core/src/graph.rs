@@ -1661,7 +1661,7 @@ impl<'a> SingboxCompiler<'a> {
         let tag = self.unique_tag(&preferred_group_tag);
 
         let managed = backing_group
-            .map(|g| g.auto.enabled || g.auto.pick != GroupPick::Latency)
+            .map(|g| g.auto.enabled || g.auto.pick != GroupPick::Latency || g.manual_override)
             .unwrap_or(false);
         match effective_kind {
             GroupKind::UrlTest if !managed => {
@@ -3405,6 +3405,7 @@ mod tests {
             kind: GroupKind::UrlTest,
             profile_ids: vec!["p1".into()],
             active_fingerprint: None,
+            manual_override: false,
             auto: GroupAutoPolicy::default(),
             chain: ChainConfig {
                 status: ChainStatus::ExtraSecurity,

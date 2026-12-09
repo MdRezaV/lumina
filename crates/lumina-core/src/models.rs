@@ -236,6 +236,9 @@ pub struct ProxyGroup {
     pub profile_ids: Vec<String>,
     /// Fingerprint of the server a Select group points at.
     pub active_fingerprint: Option<String>,
+    /// True when the user manually selected a server; cleared on the next update.
+    #[serde(default)]
+    pub manual_override: bool,
     pub auto: GroupAutoPolicy,
     pub chain: ChainConfig,
     pub enabled: bool,
@@ -254,6 +257,7 @@ impl Default for ProxyGroup {
             kind: GroupKind::UrlTest,
             profile_ids: Vec::new(),
             active_fingerprint: None,
+            manual_override: false,
             auto: GroupAutoPolicy::default(),
             chain: ChainConfig::default(),
             enabled: true,

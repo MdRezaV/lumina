@@ -201,11 +201,49 @@ pub fn rank_servers(
     ranked
 }
 
+/// The best-ranked server in a group, preferring `kept` servers and falling
+/// back to responsive or all servers when `kept` is empty.
+pub fn best_group_server(group: &ProxyGroup, servers: &GroupServers) -> Option<ServerRef> {
+    if !servers.kept.is_empty() {
+        return rank_servers(group, &servers.kept)
+            .into_iter()
+            .next()
+            .map(|(r, _)| r);
+    }
+    if servers.all.is_empty() {
+        return None;
+    }
+    let responsive: Vec<(ServerRef, ProxyNode)> = servers
+        .all
+        .iter()
+        .filter(|(_, n)| {
+            n.latency_ms.is_some() || n.speed_mbps.is_some() || n.upload_mbps.is_some()
+        })
+        .cloned()
+        .collect();
+    let fallback = if responsive.is_empty() {
+        &servers.all
+    } else {
+        &responsive
+    };
+    rank_servers(group, fallback)
+        .into_iter()
+        .next()
+        .map(|(r, _)| r)
+}
+
 /// The server a group points at.
 pub fn group_chosen_node(
     group: &ProxyGroup,
     servers: &[(ServerRef, ProxyNode)],
 ) -> Option<ProxyNode> {
+    if group.manual_override {
+        if let Some(fp) = group.active_fingerprint.as_ref() {
+            if let Some((_, node)) = servers.iter().find(|(r, _)| &r.fingerprint == fp) {
+                return Some(node.clone());
+            }
+        }
+    }
     let kept = group_kept_servers(group, servers);
     let (candidates, already_ranked) = if kept.is_empty() && !servers.is_empty() {
         let responsive: Vec<(ServerRef, ProxyNode)> = servers
@@ -270,7 +308,7 @@ pub fn build_group_plans(groups: &[ProxyGroup], profiles: &[Profile]) -> Vec<Gro
             kind: group.kind.clone(),
             members,
             default_tag,
-            managed: group.auto.enabled,
+            managed: group.auto.enabled || group.manual_override,
         });
     }
     plans
@@ -871,5 +909,66 @@ mod tests {
         assert!(group_kept_servers(&group, &servers).is_empty());
         let chosen = group_chosen_node(&group, &servers).unwrap();
         assert_eq!(chosen.id, "faster");
+    }
+
+    #[test]
+    fn manual_override_holds_until_cleared() {
+        let mut group = group_with(GroupKind::UrlTest, GroupPick::Latency);
+        group.auto.enabled = true;
+        group.auto.max_latency_ms = 500;
+        group.active_fingerprint = Some("slow".into());
+        group.manual_override = true;
+
+        let servers = vec![
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "slow".into(),
+                },
+                node_with("slow", Some(1200), None),
+            ),
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "fast".into(),
+                },
+                node_with("fast", Some(80), None),
+            ),
+        ];
+
+        // Even though "slow" exceeds max_latency_ms and "fast" is faster,
+        // manual_override keeps the user's chosen server active.
+        let chosen = group_chosen_node(&group, &servers).unwrap();
+        assert_eq!(chosen.id, "slow");
+
+        // Once the next update clears manual_override, the best server wins.
+        group.manual_override = false;
+        let chosen = group_chosen_node(&group, &servers).unwrap();
+        assert_eq!(chosen.id, "fast");
+    }
+
+    #[test]
+    fn best_group_server_prefers_kept_and_falls_back_to_responsive() {
+        let mut group = group_with(GroupKind::UrlTest, GroupPick::Latency);
+        group.auto.enabled = true;
+        group.auto.max_latency_ms = 500;
+
+        let fast = node_with("fast", Some(90), None);
+        let slow = node_with("slow", Some(900), None);
+        let dead = node_with("dead", None, None);
+
+        // Normal case: kept is non-empty.
+        let profiles = vec![profile("p1", vec![slow.clone(), fast.clone(), dead.clone()])];
+        let gs = group_servers(&group, &profiles);
+        let best = best_group_server(&group, &gs).unwrap();
+        assert_eq!(best.fingerprint, node_fingerprint(&fast));
+
+        // Fallback case: all servers exceed max_latency_ms so kept is empty.
+        let slower = node_with("slower", Some(1500), None);
+        let profiles_filtered = vec![profile("p1", vec![slower.clone(), slow.clone(), dead])];
+        let gs_filtered = group_servers(&group, &profiles_filtered);
+        assert!(gs_filtered.kept.is_empty());
+        let best_filtered = best_group_server(&group, &gs_filtered).unwrap();
+        assert_eq!(best_filtered.fingerprint, node_fingerprint(&slow));
     }
 }

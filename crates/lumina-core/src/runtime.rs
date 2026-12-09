@@ -16,8 +16,9 @@ use crate::core_manager::{
     switch_group_proxy_with_secret, CoreState, EventSender, SharedCore,
 };
 use crate::groups::{
-    build_group_plans, build_group_views, group_chosen_node, group_primary_node, group_servers,
-    group_tag, node_fingerprint, pick_test_servers, plan_group, rank_servers, PolicyNode,
+    best_group_server, build_group_plans, build_group_views, group_chosen_node,
+    group_primary_node, group_servers, group_tag, node_fingerprint, pick_test_servers, plan_group,
+    rank_servers, PolicyNode,
 };
 use crate::latency::{
     classify_error, get_clash_group_now_with_secret, test_all_nodes, test_speed_via_http_proxy,
@@ -26,7 +27,7 @@ use crate::latency::{
 use crate::models::{
     ActiveAutoNode, AppSettings, BootstrapState, ChainConfig, ChainMode, ChainStatus,
     ConnectionSnapshot, ConnectionStatus, CoreInfo, CoreType, GroupAutoPolicy, GroupKind,
-    GroupPick, GroupView, LatencyTestResult, LogEntry, LogLevel, LuminaEvent, PersistedState, Profile,
+    GroupView, LatencyTestResult, LogEntry, LogLevel, LuminaEvent, PersistedState, Profile,
     ProxyGroup, ProxyMode, ProxyNode, RouteRule, ServerRef, ServiceStatus, Setup, SetupView,
     SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
     XrayGroupPlan,
@@ -886,6 +887,48 @@ impl LuminaRuntime {
     }
 
     pub async fn update_profile_subscription(&self, profile_id: String) -> Result<Profile, String> {
+        let updated = self
+            .update_profile_subscription_inner(profile_id.clone())
+            .await?;
+
+        let profiles_snapshot = self.profiles.lock().await.clone();
+        let mut groups = self.groups.lock().await.clone();
+        let mut affected_group_ids = Vec::new();
+        for group in groups.iter_mut() {
+            if group.profile_ids.iter().any(|pid| pid == &profile_id) {
+                let servers = group_servers(group, &profiles_snapshot);
+                group.manual_override = false;
+                group.active_fingerprint = best_group_server(group, &servers).map(|r| r.fingerprint);
+                affected_group_ids.push(group.id.clone());
+            }
+        }
+        if !affected_group_ids.is_empty() {
+            self.store_groups(groups).await?;
+            let mut setup_ids = Vec::new();
+            for group_id in &affected_group_ids {
+                for id in self.setups_using_group(group_id).await {
+                    if !setup_ids.contains(&id) {
+                        setup_ids.push(id);
+                    }
+                }
+                for id in self.setups_using_group_as_hop(group_id).await {
+                    if !setup_ids.contains(&id) {
+                        setup_ids.push(id);
+                    }
+                }
+            }
+            if !setup_ids.is_empty() {
+                self.reconnect_connected_setups(setup_ids).await;
+            }
+        }
+
+        Ok(updated)
+    }
+
+    async fn update_profile_subscription_inner(
+        &self,
+        profile_id: String,
+    ) -> Result<Profile, String> {
         let sub_url = {
             let profiles = self.profiles.lock().await;
             profiles
@@ -2220,32 +2263,24 @@ impl LuminaRuntime {
                 let profiles = profiles_arc.lock().await;
                 let _ = storage_arc.save_profiles(&profiles);
             }
-            // The speeds are known now: promote the fastest server for non-manual
-            // groups and switch connected setups to it.
+            // Measurements are updated now: clear any manual override, promote
+            // the best-ranked server for the group, and switch connected setups.
             {
                 let runtime = runtime_arc.clone();
                 let group_id = progress_group_id.clone();
                 let groups_snapshot = runtime.groups.lock().await.clone();
                 let profiles_snapshot = runtime.profiles.lock().await.clone();
                 if let Some(target_group) = groups_snapshot.iter().find(|g| g.id == group_id) {
-                    if target_group.kind != GroupKind::Select
-                        && target_group.auto.pick != GroupPick::Latency
-                    {
-                        let servers = group_servers(target_group, &profiles_snapshot);
-                        let candidates = if servers.kept.is_empty() {
-                            &servers.all
-                        } else {
-                            &servers.kept
-                        };
-                        let ranked = rank_servers(target_group, candidates);
-                        if let Some((winner_ref, _)) = ranked.first() {
-                            let mut updated = groups_snapshot.clone();
-                            if let Some(g) = updated.iter_mut().find(|g| g.id == group_id) {
-                                g.active_fingerprint = Some(winner_ref.fingerprint.clone());
-                            }
-                            let _ = runtime.store_groups(updated).await;
+                    let servers = group_servers(target_group, &profiles_snapshot);
+                    let winner_fp = best_group_server(target_group, &servers).map(|r| r.fingerprint);
+                    let mut updated = groups_snapshot.clone();
+                    if let Some(g) = updated.iter_mut().find(|g| g.id == group_id) {
+                        g.manual_override = false;
+                        if let Some(fp) = winner_fp {
+                            g.active_fingerprint = Some(fp);
                         }
                     }
+                    let _ = runtime.store_groups(updated).await;
                 }
                 let _ = runtime.apply_group_choice(&group_id).await;
             }
@@ -3471,6 +3506,7 @@ impl LuminaRuntime {
                 .find(|g| g.id == group_id)
                 .ok_or_else(|| "Group not found.".to_string())?;
             group.active_fingerprint = Some(fingerprint.clone());
+            group.manual_override = true;
             self.store_groups(groups).await?;
         }
 
@@ -3649,7 +3685,7 @@ impl LuminaRuntime {
                 .collect();
             let mut failed = 0;
             for profile_id in followed {
-                if self.update_profile_subscription(profile_id).await.is_err() {
+                if self.update_profile_subscription_inner(profile_id).await.is_err() {
                     failed += 1;
                 }
             }
@@ -3735,6 +3771,7 @@ impl LuminaRuntime {
         let fresh = group_servers(&group, &profiles);
         let ranked = rank_servers(&group, &fresh.kept);
         let members: Vec<ServerRef> = ranked.iter().map(|(r, _)| r.clone()).collect();
+        let best_fp = best_group_server(&group, &fresh).map(|r| r.fingerprint);
 
         let summary = format!(
             "{note}tested {}{pick_note}, {} of {total_candidates} {} in the group",
@@ -3746,19 +3783,10 @@ impl LuminaRuntime {
         {
             let mut groups = self.groups.lock().await.clone();
             if let Some(group) = groups.iter_mut().find(|g| g.id == group_id) {
-                // The picked server has to be one of the servers that carry
-                // the traffic.
-                let kept: Vec<&str> = members.iter().map(|r| r.fingerprint.as_str()).collect();
-                let current = group.active_fingerprint.clone();
-                let still_there = current
-                    .as_ref()
-                    .map(|fp| kept.contains(&fp.as_str()))
-                    .unwrap_or(false);
-                if group.kind == GroupKind::UrlTest
-                    || (!still_there && group.kind != GroupKind::Select)
-                {
-                    group.active_fingerprint = members.first().map(|r| r.fingerprint.clone());
-                }
+                // Any manual or automatic update clears manual overrides and
+                // switches to the best-ranked configuration.
+                group.manual_override = false;
+                group.active_fingerprint = best_fp;
                 let now = Utc::now().to_rfc3339();
                 group.last_run_at = Some(now.clone());
                 group.last_test_at = Some(now.clone());
