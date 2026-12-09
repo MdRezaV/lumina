@@ -206,13 +206,31 @@ pub fn group_chosen_node(
     group: &ProxyGroup,
     servers: &[(ServerRef, ProxyNode)],
 ) -> Option<ProxyNode> {
-    let candidates = group_kept_servers(group, servers);
+    let kept = group_kept_servers(group, servers);
+    let (candidates, already_ranked) = if kept.is_empty() && !servers.is_empty() {
+        let responsive: Vec<(ServerRef, ProxyNode)> = servers
+            .iter()
+            .filter(|(_, n)| n.latency_ms.is_some())
+            .cloned()
+            .collect();
+        let fallback = if responsive.is_empty() {
+            servers.to_vec()
+        } else {
+            responsive
+        };
+        (rank_servers(group, &fallback), true)
+    } else {
+        (
+            kept,
+            group.auto.enabled && servers.iter().any(|(_, n)| n.latency_ms.is_some()),
+        )
+    };
     let current = group
         .active_fingerprint
         .as_ref()
         .and_then(|fp| candidates.iter().find(|(r, _)| &r.fingerprint == fp))
         .map(|(_, node)| node.clone());
-    let ranked = if group.auto.enabled && servers.iter().any(|(_, n)| n.latency_ms.is_some()) {
+    let ranked = if already_ranked {
         candidates
     } else {
         rank_servers(group, &candidates)
@@ -827,5 +845,31 @@ mod tests {
         ];
         let chosen = group_chosen_node(&group, &servers).unwrap();
         assert_eq!(chosen.id, "fast");
+    }
+
+    #[test]
+    fn chosen_node_falls_back_when_all_servers_exceed_max_latency() {
+        let mut group = group_with(GroupKind::UrlTest, GroupPick::Latency);
+        group.auto.enabled = true;
+        group.auto.max_latency_ms = 1000;
+        let servers = vec![
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "a".into(),
+                },
+                node_with("slow", Some(2200), None),
+            ),
+            (
+                ServerRef {
+                    profile_id: "p1".into(),
+                    fingerprint: "b".into(),
+                },
+                node_with("faster", Some(2100), None),
+            ),
+        ];
+        assert!(group_kept_servers(&group, &servers).is_empty());
+        let chosen = group_chosen_node(&group, &servers).unwrap();
+        assert_eq!(chosen.id, "faster");
     }
 }

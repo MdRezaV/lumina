@@ -1936,8 +1936,12 @@ impl LuminaRuntime {
         let servers = group_servers(&group, &profiles);
         let group_chain = group.chain.clone();
         let group_plans = build_group_plans(&groups, &profiles);
-        let mut targets: Vec<(String, ProxyNode)> = servers
-            .kept
+        let pool = if servers.kept.is_empty() {
+            servers.all
+        } else {
+            servers.kept
+        };
+        let mut targets: Vec<(String, ProxyNode)> = pool
             .into_iter()
             .map(|(server_ref, node)| (server_ref.profile_id, node))
             .collect();
@@ -2228,7 +2232,12 @@ impl LuminaRuntime {
                         && target_group.auto.pick != GroupPick::Latency
                     {
                         let servers = group_servers(target_group, &profiles_snapshot);
-                        let ranked = rank_servers(target_group, &servers.kept);
+                        let candidates = if servers.kept.is_empty() {
+                            &servers.all
+                        } else {
+                            &servers.kept
+                        };
+                        let ranked = rank_servers(target_group, candidates);
                         if let Some((winner_ref, _)) = ranked.first() {
                             let mut updated = groups_snapshot.clone();
                             if let Some(g) = updated.iter_mut().find(|g| g.id == group_id) {
