@@ -620,31 +620,7 @@ fn evaluate_graph_route(
                 });
                 Some("out".to_string())
             }
-            GraphNodeData::Subscription {
-                profile_id,
-                active_node_id,
-                ..
-            } => {
-                let profile = profiles.iter().find(|p| p.id == *profile_id);
-                let (lbl, detail) = match profile {
-                    Some(p) => {
-                        let node = resolve_profile_node(p, active_node_id.as_deref());
-                        let d = node
-                            .map(|n| n.name.clone())
-                            .unwrap_or_else(|| format!("{} servers", p.nodes.len()));
-                        (p.name.clone(), d)
-                    }
-                    None => ("Subscription".to_string(), "Missing profile".to_string()),
-                };
-                last_outbound = format!("{lbl} / {detail}");
-                path.push(RouteTestStep {
-                    node_id: Some(node.id.clone()),
-                    kind: "subscription".to_string(),
-                    label: lbl,
-                    detail,
-                });
-                Some("next".to_string())
-            }
+            GraphNodeData::Subscription { .. } => None,
             GraphNodeData::Server {
                 profile_id,
                 fingerprint,
@@ -994,10 +970,11 @@ mod tests {
                     width: None,
                     height: None,
                     parent_id: None,
-                    data: GraphNodeData::Subscription {
-                        profile_id: "p1".to_string(),
-                        selection_mode: crate::graph::SubscriptionSelectionMode::Active,
-                        active_node_id: Some("n1".to_string()),
+                    data: GraphNodeData::Group {
+                        group_id: None,
+                        name: "MainGroup".to_string(),
+                        group_kind: crate::models::GroupKind::UrlTest,
+                        active_fingerprint: None,
                     },
                 },
                 GraphNode {
@@ -1056,7 +1033,7 @@ mod tests {
         assert_eq!(res.path.len(), 4);
         assert_eq!(res.path[0].kind, "setup");
         assert_eq!(res.path[1].kind, "router");
-        assert_eq!(res.path[2].kind, "subscription");
+        assert_eq!(res.path[2].kind, "group");
         assert_eq!(res.path[3].kind, "warp");
         assert!(res.outbound_label.contains("WARP"));
     }

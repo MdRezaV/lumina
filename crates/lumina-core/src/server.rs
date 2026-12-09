@@ -319,15 +319,10 @@ async fn handle_command(
             }
         }
         "update_profile_subscription" => match str_arg(args, "profileId") {
-            Ok(id) => {
-                let auto_select = args
-                    .get("autoSelect")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                rt.update_profile_subscription_with_options(id, auto_select)
-                    .await
-                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
-            }
+            Ok(id) => rt
+                .update_profile_subscription(id)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
             Err(e) => Err(e),
         },
         "update_profile_meta" => match (str_arg(args, "profileId"), str_arg(args, "name")) {

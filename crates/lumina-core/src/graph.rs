@@ -610,21 +610,26 @@ pub fn validate_graph(
                 }
                 if matches!(
                     dst.data,
-                    GraphNodeData::Setup { .. } | GraphNodeData::Frame { .. }
+                    GraphNodeData::Setup { .. }
+                        | GraphNodeData::Frame { .. }
+                        | GraphNodeData::Subscription { .. }
                 ) {
                     diagnostics.push(GraphDiagnostic {
                         severity: "error".into(),
                         node_id: Some(dst.id.clone()),
                         edge_id: Some(edge.id.clone()),
-                        message: "Traffic cannot flow into a Setup or Frame block.".into(),
+                        message: "Traffic cannot flow into a Setup, Frame, or Profile block. Connect Profile's Pool socket into a Group's Members socket.".into(),
                     });
                 }
-                if matches!(src.data, GraphNodeData::Frame { .. }) {
+                if matches!(
+                    src.data,
+                    GraphNodeData::Frame { .. } | GraphNodeData::Subscription { .. }
+                ) {
                     diagnostics.push(GraphDiagnostic {
                         severity: "error".into(),
                         node_id: Some(src.id.clone()),
                         edge_id: Some(edge.id.clone()),
-                        message: "Frame blocks cannot emit traffic.".into(),
+                        message: "Frame and Profile blocks cannot emit traffic directly. Connect Profile's Pool socket into a Group's Members socket.".into(),
                     });
                 }
             }
@@ -1092,20 +1097,43 @@ pub fn seed_graph_from_legacy(
                 }
             }
         } else if let Some(pid) = &setup.profile_id {
-            if profiles.iter().any(|p| &p.id == pid) {
+            if let Some(prof) = profiles.iter().find(|p| &p.id == pid) {
                 let sid = ensure_sub(
                     &mut nodes,
                     &mut sub_nodes_by_profile,
                     pid,
-                    cursor_x,
-                    base_y + 40.0,
+                    cursor_x - 40.0,
+                    base_y + 180.0,
                     frame_id.clone(),
                 );
+                let grp_id = format!("group-seed-{}", setup.id);
+                nodes.push(GraphNode {
+                    id: grp_id.clone(),
+                    x: to_child_x(cursor_x + 220.0),
+                    y: to_child_y(base_y + 40.0),
+                    width: None,
+                    height: None,
+                    parent_id: frame_id.clone(),
+                    data: GraphNodeData::Group {
+                        group_id: None,
+                        name: prof.name.clone(),
+                        group_kind: GroupKind::UrlTest,
+                        active_fingerprint: None,
+                    },
+                });
+                edges.push(GraphEdge {
+                    id: next_edge_id(),
+                    source: sid,
+                    source_handle: "pool".to_string(),
+                    target: grp_id.clone(),
+                    target_handle: "members".to_string(),
+                    kind: GraphEdgeKind::Member,
+                });
                 edges.push(GraphEdge {
                     id: next_edge_id(),
                     source: upstream_id,
                     source_handle: upstream_handle,
-                    target: sid,
+                    target: grp_id,
                     target_handle: "in".to_string(),
                     kind: GraphEdgeKind::Traffic,
                 });
@@ -1241,46 +1269,6 @@ pub fn setup_ids_using_group_in_graph(graph: &RoutingGraph, group_id: &str) -> H
         }
     }
     result
-}
-
-pub fn setup_ids_using_profile_in_graph(graph: &RoutingGraph, profile_id: &str) -> HashSet<String> {
-    let mut result = HashSet::new();
-    for node in &graph.nodes {
-        let GraphNodeData::Setup { setup_id, .. } = &node.data else {
-            continue;
-        };
-        if outgoing_traffic_edge(graph, &node.id, "out").is_none() {
-            continue;
-        }
-        let reachable = collect_reachable_from(graph, &node.id);
-        let uses_profile = graph.nodes.iter().any(|n| {
-            reachable.contains(&n.id)
-                && matches!(
-                    &n.data,
-                    GraphNodeData::Subscription {
-                        profile_id: pid,
-                        ..
-                    } if pid == profile_id
-                )
-        });
-        if uses_profile {
-            result.insert(setup_id.clone());
-        }
-    }
-    result
-}
-
-pub fn profile_has_auto_subscription_node(graph: &RoutingGraph, profile_id: &str) -> bool {
-    graph.nodes.iter().any(|n| {
-        matches!(
-            &n.data,
-            GraphNodeData::Subscription {
-                profile_id: pid,
-                selection_mode: SubscriptionSelectionMode::Auto,
-                ..
-            } if pid == profile_id
-        )
-    })
 }
 
 fn find_setup_node<'a>(graph: &'a RoutingGraph, setup_id: &str) -> Option<&'a GraphNode> {
@@ -1494,63 +1482,11 @@ impl<'a> SingboxCompiler<'a> {
                     ));
                     tag
                 }
-                GraphNodeData::Subscription {
-                    profile_id,
-                    selection_mode,
-                    active_node_id,
-                } => {
-                    let profile = self
-                        .all_profiles
-                        .iter()
-                        .find(|p| &p.id == profile_id)
-                        .ok_or_else(|| format!("Subscription '{profile_id}' not found."))?;
-                    if profile.nodes.is_empty() {
-                        return Err(format!("Subscription '{}' has no servers.", profile.name));
-                    }
-                    match selection_mode {
-                        SubscriptionSelectionMode::Active => {
-                            let active = resolve_subscription_active(
-                                self.all_profiles,
-                                profile_id,
-                                active_node_id.as_deref(),
-                            )
-                            .ok_or_else(|| {
-                                format!("Subscription '{}' has no active server.", profile.name)
-                            })?;
-                            let base_tag = if upstream_detour.is_none() {
-                                node_tag(active)
-                            } else {
-                                format!("sub-{}-{}", node.id, active.id)
-                            };
-                            self.emit_node_outbound_with_detour(active, base_tag, upstream_detour)
-                        }
-                        SubscriptionSelectionMode::Auto => {
-                            let mut member_tags = Vec::with_capacity(profile.nodes.len());
-                            for pnode in &profile.nodes {
-                                let base_tag = if upstream_detour.is_none() {
-                                    node_tag(pnode)
-                                } else {
-                                    format!("sub-{}-{}", node.id, pnode.id)
-                                };
-                                let t = self.emit_node_outbound_with_detour(
-                                    pnode,
-                                    base_tag,
-                                    upstream_detour,
-                                );
-                                member_tags.push(t);
-                            }
-                            let tag = self.unique_tag(&format!("sub-auto-{}", node.id));
-                            self.outbounds.push(json!({
-                                "type": "urltest",
-                                "tag": tag,
-                                "outbounds": member_tags,
-                                "url": self.test_url,
-                                "interval": format!("{}s", self.settings.url_test_interval_secs.max(30)),
-                                "tolerance": self.settings.url_test_tolerance_ms
-                            }));
-                            tag
-                        }
-                    }
+                GraphNodeData::Subscription { .. } => {
+                    return Err(
+                        "Profile blocks cannot carry traffic directly. Connect its Pool socket into a Group block."
+                            .to_string(),
+                    );
                 }
                 GraphNodeData::Group {
                     group_id,
@@ -2299,34 +2235,11 @@ impl<'a> XrayCompiler<'a> {
                 self.outbounds.push(ob);
                 t
             }
-            GraphNodeData::Subscription {
-                profile_id,
-                active_node_id,
-                ..
-            } => {
-                let pnode = resolve_subscription_active(
-                    self.all_profiles,
-                    profile_id,
-                    active_node_id.as_deref(),
-                )
-                .ok_or_else(|| "Subscription has no servers.".to_string())?;
-                if !is_xray_supported(pnode) {
-                    return Err(format!(
-                        "Node '{}' uses {:?}, which is not supported by Xray core.",
-                        pnode.name, pnode.protocol
-                    ));
-                }
-                let t = self.unique_tag(&format!("x-{}", node.id));
-                let ob = build_xray_node_outbound(
-                    &t,
-                    pnode,
-                    self.settings,
-                    dialer_proxy,
-                    &mut self.dns_hosts,
-                )?;
-                self.configured_nodes.insert(pnode.id.clone());
-                self.outbounds.push(ob);
-                t
+            GraphNodeData::Subscription { .. } => {
+                return Err(
+                    "Profile blocks cannot carry traffic directly. Connect its Pool socket into a Group block."
+                        .to_string(),
+                );
             }
             GraphNodeData::Group { .. } => {
                 let mut visited = HashSet::new();
@@ -3859,14 +3772,14 @@ mod tests {
     }
 
     #[test]
-    fn subscription_node_active_node_id_override_compiles_selected_server() {
+    fn subscription_node_rejects_direct_traffic_and_feeds_group_pool() {
         let n1 = make_node("n1", "First", "first.example.com", 443);
         let n2 = make_node("n2", "Second", "second.example.com", 443);
         let profiles = vec![make_profile("p1", vec![n1, n2])];
         let setup = make_setup("s1");
         let settings = AppSettings::default();
 
-        let graph = RoutingGraph {
+        let bad_graph = RoutingGraph {
             version: 1,
             nodes: vec![
                 GraphNode {
@@ -3893,8 +3806,8 @@ mod tests {
                     parent_id: None,
                     data: GraphNodeData::Subscription {
                         profile_id: "p1".into(),
-                        selection_mode: SubscriptionSelectionMode::Active,
-                        active_node_id: Some("n2".into()),
+                        selection_mode: SubscriptionSelectionMode::Auto,
+                        active_node_id: None,
                     },
                 },
             ],
@@ -3908,19 +3821,57 @@ mod tests {
             }],
         };
 
+        let diags = validate_graph(&bad_graph, std::slice::from_ref(&setup), &profiles, &[], &settings);
+        assert!(diags.iter().any(|d| d.severity == "error"));
+        assert!(compile_graph_to_singbox(&bad_graph, &setup, &profiles, &[], &settings).is_err());
+
+        let good_graph = RoutingGraph {
+            version: 1,
+            nodes: vec![
+                bad_graph.nodes[0].clone(),
+                bad_graph.nodes[1].clone(),
+                GraphNode {
+                    id: "g1".into(),
+                    x: 400.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Group {
+                        group_id: None,
+                        name: "PoolGroup".into(),
+                        group_kind: GroupKind::UrlTest,
+                        active_fingerprint: None,
+                    },
+                },
+            ],
+            edges: vec![
+                GraphEdge {
+                    id: "e1".into(),
+                    source: "setup1".into(),
+                    source_handle: "out".into(),
+                    target: "g1".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+                GraphEdge {
+                    id: "e2".into(),
+                    source: "sub1".into(),
+                    source_handle: "pool".into(),
+                    target: "g1".into(),
+                    target_handle: "members".into(),
+                    kind: GraphEdgeKind::Member,
+                },
+            ],
+        };
+
         let (cfg, configured) =
-            compile_graph_to_singbox(&graph, &setup, &profiles, &[], &settings)
+            compile_graph_to_singbox(&good_graph, &setup, &profiles, &[], &settings)
                 .unwrap()
                 .unwrap();
+        assert!(configured.contains("n1"));
         assert!(configured.contains("n2"));
-        assert!(!configured.contains("n1"));
-        let vless = cfg["outbounds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|o| o["type"] == "vless")
-            .unwrap();
-        assert_eq!(vless["server"], "second.example.com");
+        assert!(cfg["outbounds"].as_array().unwrap().iter().any(|o| o["type"] == "urltest"));
     }
 
     #[test]
@@ -4242,15 +4193,29 @@ mod tests {
                 },
                 GraphNode {
                     id: "sub1".into(),
-                    x: 300.0,
-                    y: 120.0,
+                    x: 200.0,
+                    y: 220.0,
                     width: None,
                     height: None,
                     parent_id: None,
                     data: GraphNodeData::Subscription {
                         profile_id: "p1".into(),
-                        selection_mode: SubscriptionSelectionMode::Active,
-                        active_node_id: Some("n1".into()),
+                        selection_mode: SubscriptionSelectionMode::Auto,
+                        active_node_id: None,
+                    },
+                },
+                GraphNode {
+                    id: "g1".into(),
+                    x: 300.0,
+                    y: 120.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Group {
+                        group_id: None,
+                        name: "G1".into(),
+                        group_kind: GroupKind::UrlTest,
+                        active_fingerprint: None,
                     },
                 },
             ],
@@ -4283,9 +4248,17 @@ mod tests {
                     id: "e4".into(),
                     source: "router1".into(),
                     source_handle: "default".into(),
-                    target: "sub1".into(),
+                    target: "g1".into(),
                     target_handle: "in".into(),
                     kind: GraphEdgeKind::Traffic,
+                },
+                GraphEdge {
+                    id: "e5".into(),
+                    source: "sub1".into(),
+                    source_handle: "pool".into(),
+                    target: "g1".into(),
+                    target_handle: "members".into(),
+                    kind: GraphEdgeKind::Member,
                 },
             ],
         };

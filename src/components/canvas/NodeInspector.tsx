@@ -97,7 +97,6 @@ import type {
   RuleMatchType,
   SpeedTestDirection,
   SpeedTestProgress,
-  SubscriptionSelectionMode,
 } from "@/types/lumina";
 import type { CanvasFlowEdge, CanvasFlowNode } from "./layout";
 
@@ -163,23 +162,8 @@ function getNodeSockets(data: GraphNodeData): {
       };
     case "subscription":
       return {
-        inputs: [
-          {
-            id: "in",
-            label: "In",
-            kind: "traffic",
-            description:
-              "Routes traffic directly through this profile's Auto or Active server.",
-          },
-        ],
+        inputs: [],
         outputs: [
-          {
-            id: "next",
-            label: "Chain",
-            kind: "traffic",
-            description:
-              "Chains traffic from this profile into a downstream hop.",
-          },
           {
             id: "pool",
             label: "Pool",
@@ -1460,52 +1444,19 @@ function SubscriptionInspector({
 }) {
   const {
     profiles,
-    settings,
-    pingingAll,
     updateProfileSubscription,
     updateProfileMeta,
-    selectProxyNode,
-    testAllLatencies,
-    startSpeedTest,
-    cancelSpeedTest,
     showToast,
   } = useLumina();
-  const speedTestProgress = useSpeedTestProgress();
-  const [filter, setFilter] = useState("");
   const [refreshing, setRefreshing] = useState(false);
 
   const profile = profiles.find((p) => p.id === data.profileId);
-  const resolvedActiveId =
-    data.activeNodeId ?? profile?.activeNodeId ?? profile?.nodes[0]?.id ?? "";
-  const resolvedActiveNode = profile?.nodes.find(
-    (n) => n.id === resolvedActiveId
-  );
-  const healthyCount =
-    profile?.nodes.filter((n) => n.latencyMs != null && n.latencyMs > 0)
-      .length ?? 0;
-
-  const filteredNodes = (profile?.nodes ?? []).filter((n) => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      n.name.toLowerCase().includes(q) ||
-      n.server.toLowerCase().includes(q) ||
-      n.protocol.toLowerCase().includes(q)
-    );
-  });
 
   const handleRefresh = async () => {
     if (!profile?.url || refreshing) return;
     setRefreshing(true);
     try {
-      const autoSelect = data.selectionMode === "auto";
-      const updated = await updateProfileSubscription(profile.id, autoSelect);
-      if (autoSelect && updated.activeNodeId) {
-        onChange({
-          ...data,
-          activeNodeId: updated.activeNodeId,
-        });
-      }
+      await updateProfileSubscription(profile.id);
     } catch (err) {
       showToast(String(err), "error");
     } finally {
@@ -1563,35 +1514,17 @@ function SubscriptionInspector({
       {profile ? (
         <div className="space-y-1 rounded-lg border border-hairline bg-muted/40 px-3 py-2 text-[11px]">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span>{profile.nodes.length} servers</span>
-            <span>{healthyCount} tested</span>
+            <span>Server pool</span>
+            <span className="font-mono tabular-nums text-foreground">
+              {profile.nodes.length} configs
+            </span>
           </div>
-          <div className="truncate font-medium text-foreground">
-            Active: {resolvedActiveNode?.name ?? "None"}
-          </div>
+          <p className="text-[11px] text-muted-foreground">
+            Connect this node&apos;s Pool socket to a Group&apos;s Members
+            socket to route, test, and auto-select servers.
+          </p>
         </div>
       ) : null}
-
-      <div className="space-y-1.5">
-        <Label>When used as traffic hop</Label>
-        <Select
-          value={data.selectionMode}
-          onValueChange={(val) =>
-            onChange({
-              ...data,
-              selectionMode: val as SubscriptionSelectionMode,
-            })
-          }
-        >
-          <SelectTrigger>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="auto">Auto (fastest URL-test)</SelectItem>
-            <SelectItem value="active">Active server only</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
 
       {profile?.url ? (
         <div className="space-y-1.5">
@@ -1614,121 +1547,6 @@ function SubscriptionInspector({
             }}
           />
         </div>
-      ) : null}
-
-      {profile ? (
-        <>
-          <div className="grid grid-cols-2 gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={pingingAll || profile.nodes.length === 0}
-              onClick={() => void testAllLatencies(profile.id)}
-            >
-              <Activity className="mr-1.5 size-3.5" strokeWidth={1.5} />
-              {pingingAll ? "Pinging..." : "Ping all"}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={
-                Boolean(speedTestProgress?.running) ||
-                profile.nodes.length === 0
-              }
-              onClick={() =>
-                void startSpeedTest(
-                  profile.id,
-                  [],
-                  settings.speedTestDirection,
-                  settings.speedTestSizeMb,
-                  settings.speedTestLimit
-                )
-              }
-            >
-              <Gauge className="mr-1.5 size-3.5" strokeWidth={1.5} />
-              {speedTestProgress?.running ? "Testing..." : "Speed test"}
-            </Button>
-          </div>
-
-          {speedTestProgress?.running &&
-          speedTestProgress.profileId === profile.id ? (
-            <SpeedProgressCard
-              progress={speedTestProgress}
-              currentName={
-                profile.nodes.find(
-                  (n) => n.id === speedTestProgress.currentNodeId
-                )?.name
-              }
-              onCancel={() => void cancelSpeedTest()}
-            />
-          ) : null}
-
-          <div className="space-y-1.5 border-t border-hairline pt-3">
-            <Label>Active server</Label>
-            <Input
-              placeholder="Filter servers"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
-            <div className="max-h-60 space-y-1 overflow-y-auto rounded-md border border-hairline p-1.5">
-              {filteredNodes.map((n) => {
-                const active = n.id === resolvedActiveId;
-                return (
-                  <button
-                    key={n.id}
-                    type="button"
-                    onClick={() => {
-                      onChange({
-                        ...data,
-                        activeNodeId: n.id,
-                        selectionMode: "active",
-                      });
-                      void selectProxyNode(profile.id, n.id).catch((err) =>
-                        showToast(String(err), "error")
-                      );
-                    }}
-                    className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors ${
-                      active
-                        ? "bg-primary-soft text-primary-soft-foreground"
-                        : "hover:bg-accent"
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium">{n.name}</div>
-                      <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
-                        <span>{n.protocol}</span>
-                        {n.countryCode ? <span>· {n.countryCode}</span> : null}
-                      </div>
-                    </div>
-                    <div className="shrink-0 text-right font-mono text-[10px] tabular-nums text-muted-foreground">
-                      {n.latencyMs != null ? (
-                        <div className="text-success">{n.latencyMs}ms</div>
-                      ) : null}
-                      {n.speedMbps != null || n.uploadMbps != null ? (
-                        <div>
-                          {n.speedMbps != null
-                            ? `↓${n.speedMbps.toFixed(1)}`
-                            : ""}
-                          {n.speedMbps != null && n.uploadMbps != null
-                            ? " "
-                            : ""}
-                          {n.uploadMbps != null
-                            ? `↑${n.uploadMbps.toFixed(1)}`
-                            : ""}
-                        </div>
-                      ) : null}
-                    </div>
-                  </button>
-                );
-              })}
-              {filteredNodes.length === 0 ? (
-                <div className="py-3 text-center text-xs text-muted-foreground">
-                  No matching servers
-                </div>
-              ) : null}
-            </div>
-          </div>
-        </>
       ) : null}
     </div>
   );

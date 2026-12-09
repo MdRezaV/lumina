@@ -336,11 +336,8 @@ export const api = {
     callCommand<Profile>("add_profile_from_content", { name, content }),
   addProfileFromUrl: (name: string, url: string) =>
     callCommand<Profile>("add_profile_from_url", { name, url }),
-  updateProfileSubscription: (profileId: string, autoSelect?: boolean) =>
-    callCommand<Profile>("update_profile_subscription", {
-      profileId,
-      ...(autoSelect !== undefined ? { autoSelect } : {}),
-    }),
+  updateProfileSubscription: (profileId: string) =>
+    callCommand<Profile>("update_profile_subscription", { profileId }),
   updateProfileMeta: (
     profileId: string,
     name: string,

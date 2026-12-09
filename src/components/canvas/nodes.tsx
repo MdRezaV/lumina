@@ -402,24 +402,6 @@ export const SubscriptionNode = memo(function SubscriptionNode({
   const { hasError, hasWarning } = useNodeDiagFlags(id);
   const isUpdating = Boolean(profile && updatingProfileIds.has(profile.id));
 
-  const resolvedNode = profile
-    ? d.selectionMode === "auto"
-      ? (profile.activeNodeId
-          ? profile.nodes.find((n) => n.id === profile.activeNodeId)
-          : undefined) ??
-        profile.nodes
-          .filter((n) => n.latencyMs != null && !n.lastError)
-          .sort((a, b) => (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999))[0] ??
-        profile.nodes[0]
-      : (d.activeNodeId
-          ? profile.nodes.find((n) => n.id === d.activeNodeId)
-          : undefined) ??
-        (profile.activeNodeId
-          ? profile.nodes.find((n) => n.id === profile.activeNodeId)
-          : undefined) ??
-        profile.nodes[0]
-    : undefined;
-
   return (
     <NodeShell
       selected={selected}
@@ -428,42 +410,21 @@ export const SubscriptionNode = memo(function SubscriptionNode({
       icon={FolderSync}
       roleLabel="Profile"
       title={profile?.name ?? "Select profile"}
-      badge={
-        <PillBadge>{d.selectionMode === "active" ? "Active" : "Auto"}</PillBadge>
-      }
+      badge={<PillBadge>Pool</PillBadge>}
       body={
         <div className="space-y-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-medium text-foreground">
-              {resolvedNode
-                ? resolvedNode.name
-                : profile
-                  ? "No servers"
-                  : "Profile missing"}
-            </span>
-            {resolvedNode?.latencyMs != null ? (
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-success">
-                {resolvedNode.latencyMs}ms
-              </span>
-            ) : null}
-          </div>
           <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground">
-            <span className="truncate">
-              {profile ? `${profile.nodes.length} configs` : "Missing"} ·{" "}
-              {d.selectionMode === "active" ? "Pinned" : "Fastest"}
+            <span className="truncate font-medium text-foreground">
+              {profile ? `${profile.nodes.length} configs` : "Profile missing"}
             </span>
             {profile?.url ? (
               <button
                 type="button"
                 disabled={isUpdating}
-                title={
-                  d.selectionMode === "auto"
-                    ? "Update subscription, test all, and pick fastest"
-                    : "Update subscription now"
-                }
+                title="Update subscription now"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onUpdateProfile(profile.id, d.selectionMode === "auto");
+                  onUpdateProfile(profile.id);
                 }}
                 className="nodrag inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-hairline bg-secondary px-1.5 text-[10px] font-medium text-secondary-foreground transition-colors hover:bg-accent disabled:opacity-50"
               >
@@ -472,25 +433,24 @@ export const SubscriptionNode = memo(function SubscriptionNode({
                   strokeWidth={1.5}
                 />
                 {isUpdating
-                  ? d.selectionMode === "auto"
-                    ? "Testing"
-                    : "Updating"
+                  ? "Updating"
                   : profile.autoUpdateHours > 0
                     ? `${profile.autoUpdateHours}h`
                     : "Update"}
               </button>
             ) : null}
           </div>
+          {profile?.url ? (
+            <div className="text-[10px] text-muted-foreground">
+              {profile.autoUpdateHours > 0
+                ? `Auto-update every ${profile.autoUpdateHours}h`
+                : "Manual update · feed into a Group"}
+            </div>
+          ) : null}
         </div>
       }
       sockets={
-        <>
-          <SocketRow
-            left={{ id: "in", label: "In", kind: "traffic" }}
-            right={{ id: "next", label: "Chain", kind: "traffic" }}
-          />
-          <SocketRow right={{ id: "pool", label: "Pool", kind: "member" }} />
-        </>
+        <SocketRow right={{ id: "pool", label: "Pool", kind: "member" }} />
       }
     />
   );

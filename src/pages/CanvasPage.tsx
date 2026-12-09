@@ -322,7 +322,7 @@ function CanvasWorkspace() {
   );
 
   const onUpdateProfile = useCallback(
-    async (profileId: string, autoSelect?: boolean) => {
+    async (profileId: string) => {
       setUpdatingProfileIds((prev) => {
         if (prev.has(profileId)) return prev;
         const next = new Set(prev);
@@ -330,25 +330,7 @@ function CanvasWorkspace() {
         return next;
       });
       try {
-        const updated = await updateProfileSubscription(profileId, autoSelect);
-        if (autoSelect && updated.activeNodeId) {
-          const nextActiveId = updated.activeNodeId;
-          setNodes((nds) =>
-            nds.map((n) =>
-              n.data.kind === "subscription" &&
-              n.data.profileId === profileId &&
-              n.data.selectionMode === "auto"
-                ? {
-                    ...n,
-                    data: {
-                      ...n.data,
-                      activeNodeId: nextActiveId,
-                    },
-                  }
-                : n
-            )
-          );
-        }
+        await updateProfileSubscription(profileId);
       } catch (err) {
         showToast(String(err), "error");
       } finally {
@@ -359,7 +341,7 @@ function CanvasWorkspace() {
         });
       }
     },
-    [setNodes, showToast, updateProfileSubscription]
+    [showToast, updateProfileSubscription]
   );
 
   const { activeSetupIds, activeNodeIds, activeEdgeIds, frameChildCounts } = useMemo(() => {
@@ -469,7 +451,7 @@ function CanvasWorkspace() {
           void runGroupPolicy(id, false);
         }
       },
-      onUpdateProfile: (id, autoSelect) => void onUpdateProfile(id, autoSelect),
+      onUpdateProfile: (id) => void onUpdateProfile(id),
       onCopyEndpoint,
     };
   }, [
@@ -670,7 +652,12 @@ function CanvasWorkspace() {
         );
       }
 
-      if (conn.targetHandle !== "in" || dstKind === "setup") {
+      if (
+        conn.targetHandle !== "in" ||
+        dstKind === "setup" ||
+        srcKind === "subscription" ||
+        dstKind === "subscription"
+      ) {
         return false;
       }
 
@@ -895,6 +882,7 @@ function CanvasWorkspace() {
 
         if (templateId === "streaming") {
           const routerId = `router-${uid()}`;
+          const grpId = `group-${uid()}`;
           const subId = `sub-${uid()}`;
           const warpId = `warp-${uid()}`;
           newNodes.push(
@@ -913,10 +901,23 @@ function CanvasWorkspace() {
               },
             },
             {
+              id: grpId,
+              type: "lumina_group",
+              parentId: frameId,
+              position: { x: 680, y: 64 },
+              data: {
+                kind: "group",
+                groupId: firstGroup?.id ?? null,
+                name: firstGroup?.name ?? "Auto Fastest",
+                groupKind: firstGroup?.kind ?? "urlTest",
+                activeFingerprint: null,
+              },
+            },
+            {
               id: subId,
               type: "lumina_subscription",
               parentId: frameId,
-              position: { x: 680, y: 64 },
+              position: { x: 680, y: 260 },
               data: {
                 kind: "subscription",
                 profileId: firstProfileId,
@@ -939,8 +940,9 @@ function CanvasWorkspace() {
             }
           );
           addEdgeObj(setupNodeId, "out", routerId, "in");
-          addEdgeObj(routerId, "default", subId, "in");
-          addEdgeObj(subId, "next", warpId, "in");
+          addEdgeObj(routerId, "default", grpId, "in");
+          addEdgeObj(subId, "pool", grpId, "members", "member");
+          addEdgeObj(grpId, "next", warpId, "in");
         } else if (templateId === "doubleHop") {
           const grpId = `group-${uid()}`;
           const warpId = `warp-${uid()}`;
@@ -976,6 +978,8 @@ function CanvasWorkspace() {
           addEdgeObj(grpId, "next", warpId, "in");
         } else if (templateId === "failover") {
           const balId = `balancer-${uid()}`;
+          const grp1Id = `group-${uid()}`;
+          const grp2Id = `group-${uid()}`;
           const sub1Id = `sub-${uid()}`;
           const sub2Id = `sub-${uid()}`;
           newNodes.push(
@@ -993,10 +997,23 @@ function CanvasWorkspace() {
               },
             },
             {
+              id: grp1Id,
+              type: "lumina_group",
+              parentId: frameId,
+              position: { x: 700, y: 24 },
+              data: {
+                kind: "group",
+                groupId: firstGroup?.id ?? null,
+                name: "Primary Pool",
+                groupKind: "urlTest",
+                activeFingerprint: null,
+              },
+            },
+            {
               id: sub1Id,
               type: "lumina_subscription",
               parentId: frameId,
-              position: { x: 700, y: 24 },
+              position: { x: 1020, y: 24 },
               data: {
                 kind: "subscription",
                 profileId: profiles[0]?.id ?? "",
@@ -1005,10 +1022,23 @@ function CanvasWorkspace() {
               },
             },
             {
+              id: grp2Id,
+              type: "lumina_group",
+              parentId: frameId,
+              position: { x: 700, y: 260 },
+              data: {
+                kind: "group",
+                groupId: null,
+                name: "Backup Pool",
+                groupKind: "urlTest",
+                activeFingerprint: null,
+              },
+            },
+            {
               id: sub2Id,
               type: "lumina_subscription",
               parentId: frameId,
-              position: { x: 700, y: 260 },
+              position: { x: 1020, y: 260 },
               data: {
                 kind: "subscription",
                 profileId: profiles[1]?.id ?? profiles[0]?.id ?? "",
@@ -1018,12 +1048,15 @@ function CanvasWorkspace() {
             }
           );
           addEdgeObj(setupNodeId, "out", balId, "in");
-          addEdgeObj(balId, "out", sub1Id, "in");
-          addEdgeObj(balId, "out", sub2Id, "in");
+          addEdgeObj(balId, "out", grp1Id, "in");
+          addEdgeObj(balId, "out", grp2Id, "in");
+          addEdgeObj(sub1Id, "pool", grp1Id, "members", "member");
+          addEdgeObj(sub2Id, "pool", grp2Id, "members", "member");
         } else {
           const dnsId = `dns-${uid()}`;
           const routerId = `router-${uid()}`;
           const blockId = `block-${uid()}`;
+          const grpId = `group-${uid()}`;
           const subId = `sub-${uid()}`;
           newNodes.push(
             {
@@ -1074,10 +1107,23 @@ function CanvasWorkspace() {
               },
             },
             {
+              id: grpId,
+              type: "lumina_group",
+              parentId: frameId,
+              position: { x: 1000, y: 240 },
+              data: {
+                kind: "group",
+                groupId: firstGroup?.id ?? null,
+                name: firstGroup?.name ?? "Auto Fastest",
+                groupKind: firstGroup?.kind ?? "urlTest",
+                activeFingerprint: null,
+              },
+            },
+            {
               id: subId,
               type: "lumina_subscription",
               parentId: frameId,
-              position: { x: 1000, y: 240 },
+              position: { x: 1000, y: 420 },
               data: {
                 kind: "subscription",
                 profileId: firstProfileId,
@@ -1089,7 +1135,8 @@ function CanvasWorkspace() {
           addEdgeObj(setupNodeId, "out", dnsId, "in");
           addEdgeObj(dnsId, "out", routerId, "in");
           addEdgeObj(routerId, "branch:ads", blockId, "in");
-          addEdgeObj(routerId, "default", subId, "in");
+          addEdgeObj(routerId, "default", grpId, "in");
+          addEdgeObj(subId, "pool", grpId, "members", "member");
         }
 
         const mergedEdges = [...reactFlow.getEdges(), ...newEdges];
