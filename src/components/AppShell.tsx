@@ -33,7 +33,7 @@ import { Button } from "@/components/ui/button"
 import { LuminaMark } from "@/components/LuminaMark"
 import { StatusChip, StatusDot } from "@/components/Status"
 import { formatBytes, formatDuration, formatSpeed } from "@/lib/format"
-import { useLuminaStats } from "@/store/liveStore"
+import { useLuminaStats, useSpeedTestProgress } from "@/store/liveStore"
 import { useLumina } from "@/store/useLuminaStore"
 import type { NavTab } from "@/types/lumina"
 
@@ -136,8 +136,9 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 function TunnelSummary() {
-  const { connection, settings, speedTestProgress, setActiveTab } = useLumina();
+  const { connection, settings, setActiveTab } = useLumina();
   const stats = useLuminaStats();
+  const speedTestProgress = useSpeedTestProgress();
 
   return (
     <div className="rounded-xl border border-hairline bg-panel p-3">

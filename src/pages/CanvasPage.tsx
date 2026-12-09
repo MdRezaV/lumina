@@ -117,7 +117,6 @@ function CanvasWorkspace() {
     profiles,
     groups,
     settings,
-    speedTestProgress,
     createGroup,
     runGroupPolicy,
     startGroupSpeedTest,
@@ -195,7 +194,7 @@ function CanvasWorkspace() {
   // Sync from store when graph is reset or loaded initially
   const lastVersionRef = useRef<string>("");
   useEffect(() => {
-    const sig = `${graph.nodes.length}:${graph.edges.length}:${graph.nodes.map((n) => n.id).join(",")}`;
+    const sig = `${JSON.stringify(graph.nodes)}|${JSON.stringify(graph.edges)}`;
     if (!dirty && sig !== lastVersionRef.current) {
       lastVersionRef.current = sig;
       setNodes(toFlowNodes(graph.nodes));
@@ -275,7 +274,6 @@ function CanvasWorkspace() {
       warpReady: Boolean(settings.warpConfig),
       defaultWarpHost: settings.warpConfig?.endpointHost ?? "162.159.192.1",
       defaultWarpPort: settings.warpConfig?.endpointPort ?? 2408,
-      speedTestProgress,
       updatingProfileIds,
       diagnosticsByNodeId,
       onPatchNodeData,
@@ -311,7 +309,6 @@ function CanvasWorkspace() {
     profiles,
     groups,
     settings.warpConfig,
-    speedTestProgress,
     updatingProfileIds,
     graphDiagnostics,
     onPatchNodeData,
@@ -406,7 +403,7 @@ function CanvasWorkspace() {
   const addBlock = useCallback(
     async (kind: BlockKind, screenPos?: { x: number; y: number }) => {
       try {
-        const id = `${kind}-${Date.now().toString(36)}`;
+        const id = `${kind}-${crypto.randomUUID().slice(0, 8)}`;
         const flowPos = reactFlow.screenToFlowPosition(
           screenPos ?? {
             x: window.innerWidth / 2 - 120,
@@ -609,10 +606,27 @@ function CanvasWorkspace() {
     }
   }, [resetGraph, setNodes, setEdges, showToast]);
 
+  const fitViewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (fitViewTimerRef.current !== null) {
+        clearTimeout(fitViewTimerRef.current);
+        fitViewTimerRef.current = null;
+      }
+    },
+    []
+  );
+
   const handleAutoLayout = useCallback(() => {
     setNodes((nds) => autoLayoutNodes(nds, reactFlow.getEdges()));
     setDirty(true);
-    setTimeout(() => void reactFlow.fitView(FIT_VIEW_OPTIONS), 30);
+    if (fitViewTimerRef.current !== null) {
+      clearTimeout(fitViewTimerRef.current);
+    }
+    fitViewTimerRef.current = setTimeout(() => {
+      fitViewTimerRef.current = null;
+      void reactFlow.fitView(FIT_VIEW_OPTIONS);
+    }, 30);
   }, [reactFlow, setNodes]);
 
   useEffect(() => {
@@ -722,7 +736,7 @@ function CanvasWorkspace() {
     (d) => d.severity === "warning"
   ).length;
 
-  const paneBounds = paneRef.current?.getBoundingClientRect();
+  const paneBounds = contextMenu ? paneRef.current?.getBoundingClientRect() : undefined;
 
   return (
     <CanvasProvider value={canvasContextValue}>
@@ -941,6 +955,8 @@ function CanvasWorkspace() {
                 size="sm"
                 variant={showMiniMap ? "secondary" : "ghost"}
                 onClick={() => setShowMiniMap((v) => !v)}
+                aria-label="Toggle minimap"
+                aria-pressed={showMiniMap}
                 title="Toggle minimap"
               >
                 <MapIcon className="size-4 text-muted-foreground" strokeWidth={1.5} />
@@ -1038,9 +1054,14 @@ function CanvasWorkspace() {
             onDuplicate={async (nid) => {
               const orig = reactFlow.getNodes().find((n) => n.id === nid);
               if (!orig) return;
-              const copyId = `${orig.data.kind}-${Date.now().toString(36)}`;
+              const copyId = `${orig.data.kind}-${crypto.randomUUID().slice(0, 8)}`;
               let copyData = orig.data;
-              if (orig.data.kind === "setup") {
+              if (orig.data.kind === "group") {
+                copyData = {
+                  ...orig.data,
+                  groupId: undefined,
+                };
+              } else if (orig.data.kind === "setup") {
                 try {
                   const idx = advancedSetups.length + 1;
                   const created = await api.createSetup(`Input ${idx}`);

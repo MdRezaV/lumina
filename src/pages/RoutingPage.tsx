@@ -87,23 +87,35 @@ export function RoutingPage() {
       action,
       note: note.trim() || null,
     };
-    await saveRouteRules([...rules, nextRule], setup.id);
-    setValue("");
-    setNote("");
-    showToast("Route rule added", "success");
+    try {
+      await saveRouteRules([...rules, nextRule], setup.id);
+      setValue("");
+      setNote("");
+      showToast("Route rule added", "success");
+    } catch (err) {
+      showToast(String(err), "error");
+    }
   };
 
   const toggleRule = async (id: string) => {
     if (!setup) return;
-    await saveRouteRules(
-      rules.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r)),
-      setup.id,
-    );
+    try {
+      await saveRouteRules(
+        rules.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r)),
+        setup.id,
+      );
+    } catch (err) {
+      showToast(String(err), "error");
+    }
   };
 
   const deleteRule = async (id: string) => {
     if (!setup) return;
-    await saveRouteRules(rules.filter((r) => r.id !== id), setup.id);
+    try {
+      await saveRouteRules(rules.filter((r) => r.id !== id), setup.id);
+    } catch (err) {
+      showToast(String(err), "error");
+    }
   };
 
   return (

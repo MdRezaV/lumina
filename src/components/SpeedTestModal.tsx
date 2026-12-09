@@ -185,7 +185,14 @@ export function SpeedTestModal({
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="ghost" onClick={onClose}>
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => {
+              onClose();
+              restoreFocus();
+            }}
+          >
             Cancel
           </Button>
           <Button
@@ -193,6 +200,7 @@ export function SpeedTestModal({
             onClick={() => {
               onStart(direction, sizeMb, effectiveLimit);
               onClose();
+              restoreFocus();
             }}
           >
             Start the test

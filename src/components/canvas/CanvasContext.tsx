@@ -5,7 +5,6 @@ import type {
   GroupView,
   Profile,
   SetupView,
-  SpeedTestProgress,
 } from "@/types/lumina";
 
 export interface CanvasContextValue {
@@ -16,7 +15,6 @@ export interface CanvasContextValue {
   warpReady: boolean;
   defaultWarpHost: string;
   defaultWarpPort: number;
-  speedTestProgress: SpeedTestProgress | null;
   updatingProfileIds: Set<string>;
   diagnosticsByNodeId: Map<string, GraphDiagnostic[]>;
   onPatchNodeData: (nodeId: string, data: GraphNodeData) => void;

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Activity,
   Copy,
@@ -33,6 +33,57 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/tauri";
+import { useSpeedTestProgress } from "@/store/liveStore";
+
+function CommittedNumberInput({
+  value,
+  min,
+  max,
+  fallback,
+  onCommit,
+  className,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  fallback: number;
+  onCommit: (next: number) => void;
+  className?: string;
+}) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => {
+    setText(String(value));
+  }, [value]);
+
+  const commit = () => {
+    const parsed = Number(text.trim());
+    const clamped =
+      text.trim() === "" || !Number.isFinite(parsed)
+        ? fallback
+        : Math.max(min, Math.min(max, Math.round(parsed)));
+    setText(String(clamped));
+    if (clamped !== value) {
+      onCommit(clamped);
+    }
+  };
+
+  return (
+    <Input
+      type="number"
+      min={min}
+      max={max}
+      className={className}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
 import { useLumina } from "@/store/useLuminaStore";
 import type {
   BalancerStrategy,
@@ -814,7 +865,6 @@ function GroupInspector({
 }) {
   const {
     groups,
-    speedTestProgress,
     createGroup,
     updateGroup,
     saveGroupPolicy,
@@ -824,6 +874,7 @@ function GroupInspector({
     selectGroupMember,
     showToast,
   } = useLumina();
+  const speedTestProgress = useSpeedTestProgress();
   const gv = data.groupId
     ? groups.find((g) => g.group.id === data.groupId)
     : undefined;
@@ -859,13 +910,21 @@ function GroupInspector({
   const handleKindChange = async (kind: GroupKind) => {
     onChange({ ...data, groupKind: kind });
     if (gv) {
-      await updateGroup(gv.group.id, { kind });
+      try {
+        await updateGroup(gv.group.id, { kind });
+      } catch (err) {
+        showToast(String(err), "error");
+      }
     }
   };
 
   const handlePolicyPatch = async (patch: Partial<GroupAutoPolicy>) => {
     if (!gv || !policy) return;
-    await saveGroupPolicy(gv.group.id, { ...policy, ...patch });
+    try {
+      await saveGroupPolicy(gv.group.id, { ...policy, ...patch });
+    } catch (err) {
+      showToast(String(err), "error");
+    }
   };
 
   const handlePickChange = async (pick: GroupPick) => {
@@ -876,26 +935,29 @@ function GroupInspector({
     } else if (pick === "uploadSpeed" && speedTestDirection === "download") {
       speedTestDirection = "upload";
     }
-    if (
-      (pick === "speed" || pick === "uploadSpeed") &&
-      gv.group.kind === "fallback"
-    ) {
-      onChange({ ...data, groupKind: "urlTest" });
-      await updateGroup(gv.group.id, { kind: "urlTest" });
+    try {
+      if (
+        (pick === "speed" || pick === "uploadSpeed") &&
+        gv.group.kind === "fallback"
+      ) {
+        onChange({ ...data, groupKind: "urlTest" });
+        await updateGroup(gv.group.id, { kind: "urlTest" });
+      }
+      await saveGroupPolicy(gv.group.id, {
+        ...policy,
+        pick,
+        speedTestDirection,
+      });
+    } catch (err) {
+      showToast(String(err), "error");
     }
-    await saveGroupPolicy(gv.group.id, {
-      ...policy,
-      pick,
-      speedTestDirection,
-    });
   };
 
   const handleRunTest = async (refresh: boolean) => {
     if (!gv) return;
     setRunning(true);
     try {
-      const msg = await runGroupPolicy(gv.group.id, refresh);
-      showToast(msg, "info");
+      await runGroupPolicy(gv.group.id, refresh);
     } catch (err) {
       showToast(String(err), "error");
     } finally {
@@ -996,94 +1058,59 @@ function GroupInspector({
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
                 <Label className="text-[11px]">Test interval (m)</Label>
-                <Input
-                  type="number"
+                <CommittedNumberInput
                   min={5}
                   max={1440}
+                  fallback={60}
                   className="font-mono tabular-nums"
                   value={policy.testMinutes}
-                  onChange={(e) =>
-                    void handlePolicyPatch({
-                      testMinutes: Math.max(
-                        5,
-                        Math.min(1440, Number(e.target.value) || 60)
-                      ),
-                    })
-                  }
+                  onCommit={(testMinutes) => void handlePolicyPatch({ testMinutes })}
                 />
               </div>
               <div className="space-y-1">
                 <Label className="text-[11px]">Sub refresh (h)</Label>
-                <Input
-                  type="number"
+                <CommittedNumberInput
                   min={0}
                   max={168}
+                  fallback={0}
                   className="font-mono tabular-nums"
                   value={policy.updateHours}
-                  onChange={(e) =>
-                    void handlePolicyPatch({
-                      updateHours: Math.max(
-                        0,
-                        Math.min(168, Number(e.target.value) || 0)
-                      ),
-                    })
-                  }
+                  onCommit={(updateHours) => void handlePolicyPatch({ updateHours })}
                 />
               </div>
               <div className="space-y-1">
                 <Label className="text-[11px]">Max latency (ms)</Label>
-                <Input
-                  type="number"
+                <CommittedNumberInput
                   min={0}
                   max={10000}
+                  fallback={0}
                   className="font-mono tabular-nums"
                   value={policy.maxLatencyMs}
-                  onChange={(e) =>
-                    void handlePolicyPatch({
-                      maxLatencyMs: Math.max(
-                        0,
-                        Math.min(10000, Number(e.target.value) || 0)
-                      ),
-                    })
-                  }
+                  onCommit={(maxLatencyMs) => void handlePolicyPatch({ maxLatencyMs })}
                 />
               </div>
               <div className="space-y-1">
                 <Label className="text-[11px]">Max kept servers</Label>
-                <Input
-                  type="number"
+                <CommittedNumberInput
                   min={0}
                   max={500}
+                  fallback={0}
                   className="font-mono tabular-nums"
                   value={policy.maxMembers}
-                  onChange={(e) =>
-                    void handlePolicyPatch({
-                      maxMembers: Math.max(
-                        0,
-                        Math.min(500, Number(e.target.value) || 0)
-                      ),
-                    })
-                  }
+                  onCommit={(maxMembers) => void handlePolicyPatch({ maxMembers })}
                 />
               </div>
               <div className="col-span-2 space-y-1">
                 <Label className="text-[11px]">
                   Test sample limit (0 = all)
                 </Label>
-                <Input
-                  type="number"
+                <CommittedNumberInput
                   min={0}
                   max={1000}
+                  fallback={0}
                   className="font-mono tabular-nums"
                   value={policy.testLimit}
-                  onChange={(e) =>
-                    void handlePolicyPatch({
-                      testLimit: Math.max(
-                        0,
-                        Math.min(1000, Number(e.target.value) || 0)
-                      ),
-                    })
-                  }
+                  onCommit={(testLimit) => void handlePolicyPatch({ testLimit })}
                 />
               </div>
             </div>
@@ -1136,55 +1163,40 @@ function GroupInspector({
             <div className="grid grid-cols-3 gap-2">
               <div className="space-y-1">
                 <Label className="text-[11px]">Interval (h)</Label>
-                <Input
-                  type="number"
+                <CommittedNumberInput
                   min={1}
                   max={168}
+                  fallback={6}
                   className="font-mono tabular-nums"
                   value={policy.speedTestIntervalHours}
-                  onChange={(e) =>
-                    void handlePolicyPatch({
-                      speedTestIntervalHours: Math.max(
-                        1,
-                        Math.min(168, Number(e.target.value) || 6)
-                      ),
-                    })
+                  onCommit={(speedTestIntervalHours) =>
+                    void handlePolicyPatch({ speedTestIntervalHours })
                   }
                 />
               </div>
               <div className="space-y-1">
                 <Label className="text-[11px]">Size (MB)</Label>
-                <Input
-                  type="number"
+                <CommittedNumberInput
                   min={1}
                   max={50}
+                  fallback={5}
                   className="font-mono tabular-nums"
                   value={policy.speedTestSizeMb}
-                  onChange={(e) =>
-                    void handlePolicyPatch({
-                      speedTestSizeMb: Math.max(
-                        1,
-                        Math.min(50, Number(e.target.value) || 5)
-                      ),
-                    })
+                  onCommit={(speedTestSizeMb) =>
+                    void handlePolicyPatch({ speedTestSizeMb })
                   }
                 />
               </div>
               <div className="space-y-1">
                 <Label className="text-[11px]">Limit</Label>
-                <Input
-                  type="number"
+                <CommittedNumberInput
                   min={0}
                   max={100}
+                  fallback={0}
                   className="font-mono tabular-nums"
                   value={policy.speedTestLimit}
-                  onChange={(e) =>
-                    void handlePolicyPatch({
-                      speedTestLimit: Math.max(
-                        0,
-                        Math.min(100, Number(e.target.value) || 0)
-                      ),
-                    })
+                  onCommit={(speedTestLimit) =>
+                    void handlePolicyPatch({ speedTestLimit })
                   }
                 />
               </div>
@@ -1397,7 +1409,6 @@ function SubscriptionInspector({
     profiles,
     settings,
     pingingAll,
-    speedTestProgress,
     updateProfileSubscription,
     updateProfileMeta,
     selectProxyNode,
@@ -1406,6 +1417,7 @@ function SubscriptionInspector({
     cancelSpeedTest,
     showToast,
   } = useLumina();
+  const speedTestProgress = useSpeedTestProgress();
   const [filter, setFilter] = useState("");
   const [refreshing, setRefreshing] = useState(false);
 
@@ -1434,7 +1446,6 @@ function SubscriptionInspector({
     setRefreshing(true);
     try {
       await updateProfileSubscription(profile.id);
-      showToast("Profile updated", "success");
     } catch (err) {
       showToast(String(err), "error");
     } finally {
@@ -1527,23 +1538,19 @@ function SubscriptionInspector({
           <Label className="text-[11px]">
             Auto-update interval (h, 0 = off)
           </Label>
-          <Input
-            type="number"
+          <CommittedNumberInput
             min={0}
             max={168}
+            fallback={0}
             className="font-mono tabular-nums"
             value={profile.autoUpdateHours}
-            onChange={(e) => {
-              const hours = Math.max(
-                0,
-                Math.min(168, Number(e.target.value) || 0)
-              );
+            onCommit={(hours) => {
               void updateProfileMeta(
                 profile.id,
                 profile.name,
                 profile.url ?? null,
                 hours
-              );
+              ).catch((err) => showToast(String(err), "error"));
             }}
           />
         </div>
@@ -1616,7 +1623,9 @@ function SubscriptionInspector({
                         activeNodeId: n.id,
                         selectionMode: "active",
                       });
-                      void selectProxyNode(profile.id, n.id);
+                      void selectProxyNode(profile.id, n.id).catch((err) =>
+                        showToast(String(err), "error")
+                      );
                     }}
                     className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors ${
                       active
@@ -1860,7 +1869,7 @@ function RouterInspector({
 
   const addBranch = () => {
     if (!branchLabel.trim()) return;
-    const id = `b-${Date.now().toString(36)}`;
+    const id = `b-${crypto.randomUUID().slice(0, 8)}`;
     const nextBranches: GraphBranch[] = [
       ...(data.branches ?? []),
       { id, label: branchLabel.trim() },
@@ -1882,7 +1891,7 @@ function RouterInspector({
   const addRule = () => {
     if (!ruleValue.trim()) return;
     const rule: GraphRouteRule = {
-      id: `r-${Date.now().toString(36)}`,
+      id: `r-${crypto.randomUUID().slice(0, 8)}`,
       enabled: true,
       matchType: ruleMatchType,
       value: ruleValue.trim(),
@@ -1931,7 +1940,12 @@ function RouterInspector({
             placeholder="e.g. AI / Streaming"
             onChange={(e) => setBranchLabel(e.target.value)}
           />
-          <Button size="sm" variant="outline" onClick={addBranch}>
+          <Button
+            size="sm"
+            variant="outline"
+            aria-label="Add branch"
+            onClick={addBranch}
+          >
             <Plus className="size-3.5" />
           </Button>
         </div>
@@ -1944,6 +1958,7 @@ function RouterInspector({
             <Button
               size="icon"
               variant="ghost"
+              aria-label={`Remove branch ${b.label}`}
               className="size-6"
               onClick={() => removeBranch(b.id)}
             >
@@ -2016,6 +2031,7 @@ function RouterInspector({
               <Button
                 size="icon"
                 variant="ghost"
+                aria-label={`Delete rule ${r.value}`}
                 className="size-6 shrink-0"
                 onClick={() =>
                   onChange({

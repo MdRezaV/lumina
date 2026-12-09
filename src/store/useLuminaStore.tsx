@@ -13,6 +13,7 @@ import {
   getServerUrl,
   localService,
   onLogEvent,
+  onResyncEvent,
   onSpeedProgressEvent,
   onStatsEvent,
   onStatusEvent,
@@ -45,7 +46,6 @@ import type {
   SetupView,
   SpeedTestDirection,
   SpeedTestNodeResult,
-  SpeedTestProgress,
   ThemeMode,
   WarpConfig,
 } from "../types/lumina";
@@ -53,7 +53,9 @@ import {
   clearLogBuffer,
   pushLog,
   replaceLogs,
+  resetLiveStore,
   setLiveStats,
+  setSpeedTestProgress,
 } from "./liveStore";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -201,7 +203,6 @@ interface LuminaContextValue {
   resolvedAutoNode: ActiveAutoNode | null;
   resolvedAutoNodeName: string | null;
   pingingAll: boolean;
-  speedTestProgress: SpeedTestProgress | null;
   coreInfo: CoreInfo;
   toast: { message: string; kind: "info" | "error" | "success" } | null;
   showToast: (message: string, kind?: "info" | "error" | "success") => void;
@@ -355,8 +356,6 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   });
   const [resolvedAutoNode, setResolvedAutoNode] = useState<ActiveAutoNode | null>(null);
   const [pingingAll, setPingingAll] = useState(false);
-  const [speedTestProgress, setSpeedTestProgress] =
-    useState<SpeedTestProgress | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [serverUrl, setServerUrlState] = useState<string>(() => getServerUrl());
   const [serviceReachable, setServiceReachable] = useState(true);
@@ -483,6 +482,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     async (url: string) => {
       const normalized = persistServerUrl(url);
       setServerUrlState(normalized);
+      speedWindow.current = [];
+      resetLiveStore();
       await checkConnectionAndAuth();
     },
     [checkConnectionAndAuth]
@@ -498,6 +499,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     await authApi.logout();
+    speedWindow.current = [];
+    resetLiveStore();
     setAuthStatus((prev) =>
       prev
         ? { ...prev, authenticated: false }
@@ -634,10 +637,29 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   // shared connection jumps around too much to read, so the speed that is
   // shown is the mean of the last few samples.
   const speedWindow = useRef<{ up: number; down: number }[]>([]);
+  const profilesRef = useRef<Profile[]>(profiles);
+  profilesRef.current = profiles;
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
+
+  useEffect(() => {
+    const onExpired = () => {
+      setAuthStatus((prev) =>
+        prev
+          ? { ...prev, authRequired: true, authenticated: false }
+          : { authRequired: true, authenticated: false, enabled: true }
+      );
+    };
+    window.addEventListener("lumina-auth-expired", onExpired);
+    return () => window.removeEventListener("lumina-auth-expired", onExpired);
+  }, []);
 
   useEffect(() => {
     if (!isAuthorized) return;
-    const unlisteners: Promise<() => void>[] = [
+    const unlisteners: (() => void)[] = [
+      onResyncEvent(() => {
+        void refreshBootstrap();
+      }),
       onStatusEvent((snap) => {
         const setupId = snap.setupId ?? null;
         if (setupId) {
@@ -771,12 +793,19 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       }),
     ];
     return () => {
-      unlisteners.forEach((p) => p.then((unlisten) => unlisten()));
+      unlisteners.forEach((unlisten) => unlisten());
     };
-  }, [isAuthorized, showToast]);
+  }, [isAuthorized, showToast, refreshBootstrap]);
 
   useEffect(() => {
     applyThemeClass(settings.theme);
+    if (settings.theme !== "system" || typeof window === "undefined" || !window.matchMedia) {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => applyThemeClass("system");
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
   }, [settings.theme]);
 
   // The service keeps the automatic groups healthy on its own: pick up what it
@@ -786,7 +815,14 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     const id = setInterval(() => {
       api
         .getGroups()
-        .then(setGroups)
+        .then((next) => {
+          setGroups((prev) => {
+            if (prev.length === next.length && JSON.stringify(prev) === JSON.stringify(next)) {
+              return prev;
+            }
+            return next;
+          });
+        })
         .catch(() => {
           // ignore transient errors
         });
@@ -803,7 +839,18 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     const poll = async () => {
       try {
         const node = await api.getActiveAutoNode();
-        if (!cancelled) setResolvedAutoNode(node);
+        if (cancelled) return;
+        setResolvedAutoNode((prev) => {
+          if (
+            prev?.profileId === node?.profileId &&
+            prev?.nodeId === node?.nodeId &&
+            prev?.name === node?.name &&
+            prev?.latencyMs === node?.latencyMs
+          ) {
+            return prev;
+          }
+          return node;
+        });
       } catch {
         // ignore transient errors
       }
@@ -933,13 +980,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const deleteProfile = useCallback(
     async (profileId: string) => {
       await api.deleteProfile(profileId);
-      setProfiles((prev) => {
-        const next = prev.filter((p) => p.id !== profileId);
-        setActiveProfileId((cur) =>
-          cur === profileId ? (next[0]?.id ?? null) : cur
-        );
-        return next;
-      });
+      const next = profilesRef.current.filter((p) => p.id !== profileId);
+      setProfiles(next);
+      setActiveProfileId((cur) =>
+        cur === profileId ? (next[0]?.id ?? null) : cur
+      );
       showToast("Profile deleted", "info");
     },
     [showToast]
@@ -1026,23 +1071,24 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         const res = normalizeLatencyResult(
           await api.testNodeLatency(profileId, nodeId)
         );
-        let nodeName = "";
+        const nodeName =
+          profilesRef.current
+            .find((p) => p.id === profileId)
+            ?.nodes.find((n) => n.id === nodeId)?.name ?? "";
         setProfiles((prev) =>
           prev.map((p) =>
             p.id === profileId
               ? {
                   ...p,
-                  nodes: p.nodes.map((n) => {
-                    if (n.id === nodeId) {
-                      nodeName = n.name;
-                      return {
-                        ...n,
-                        latencyMs: res.latencyMs ?? null,
-                        lastError: res.error ?? null,
-                      };
-                    }
-                    return n;
-                  }),
+                  nodes: p.nodes.map((n) =>
+                    n.id === nodeId
+                      ? {
+                          ...n,
+                          latencyMs: res.latencyMs ?? null,
+                          lastError: res.error ?? null,
+                        }
+                      : n
+                  ),
                 }
               : p
           )
@@ -1236,6 +1282,12 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const saveSettings = useCallback(async (next: AppSettings) => {
+    const prev = settingsRef.current;
+    const coreConfigChanged =
+      prev.coreType !== next.coreType ||
+      prev.customCorePath !== next.customCorePath ||
+      prev.customXrayPath !== next.customXrayPath ||
+      prev.customPattcorePath !== next.customPattcorePath;
     saveLocalUiPrefs(next);
     setSettings(next);
     applyThemeClass(next.theme);
@@ -1248,11 +1300,13 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     saveLocalUiPrefs(merged);
     setSettings(merged);
     applyThemeClass(merged.theme);
-    try {
-      const info = await api.getCoreInfo();
-      setCoreInfo(info);
-    } catch {
-      // ignore core info refresh errors
+    if (coreConfigChanged) {
+      try {
+        const info = await api.getCoreInfo();
+        setCoreInfo(info);
+      } catch {
+        // ignore core info refresh errors
+      }
     }
   }, []);
 
@@ -1574,7 +1628,6 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       resolvedAutoNode,
       resolvedAutoNodeName,
       pingingAll,
-      speedTestProgress,
       coreInfo,
       toast,
       showToast,
@@ -1660,7 +1713,6 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       resolvedAutoNode,
       resolvedAutoNodeName,
       pingingAll,
-      speedTestProgress,
       coreInfo,
       toast,
       showToast,

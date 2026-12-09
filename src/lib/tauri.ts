@@ -432,12 +432,13 @@ export const api = {
 };
 
 // Shared SSE client for /api/events
-type EventName = "status" | "stats" | "log" | "speed-progress";
+type EventName = "status" | "stats" | "log" | "speed-progress" | "resync";
 const eventListeners: Record<EventName, Set<(payload: unknown) => void>> = {
   status: new Set(),
   stats: new Set(),
   log: new Set(),
   "speed-progress": new Set(),
+  resync: new Set(),
 };
 
 let eventSource: EventSource | null = null;
@@ -454,7 +455,8 @@ function hasAnyEventListeners(): boolean {
     eventListeners.status.size > 0 ||
     eventListeners.stats.size > 0 ||
     eventListeners.log.size > 0 ||
-    eventListeners["speed-progress"].size > 0
+    eventListeners["speed-progress"].size > 0 ||
+    eventListeners.resync.size > 0
   );
 }
 
@@ -523,6 +525,7 @@ function ensureEventStream() {
   attach("stats");
   attach("log");
   attach("speed-progress");
+  attach("resync");
 
   // A connection that works starts the waiting over.
   es.onopen = () => {
@@ -534,6 +537,21 @@ function ensureEventStream() {
       es.close();
       eventSource = null;
     }
+    if (reconnectAttempts >= 2 && typeof fetch !== "undefined") {
+      void fetch(`${baseUrl}/api/auth/status`, {
+        credentials: "include",
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((st: { authRequired?: boolean; authenticated?: boolean } | null) => {
+          if (st?.authRequired && !st.authenticated) {
+            authUnavailable = true;
+            setAuthToken(null, false);
+            window.dispatchEvent(new Event("lumina-auth-expired"));
+          }
+        })
+        .catch(() => {});
+    }
     if (!reconnectTimer && hasAnyEventListeners() && !authUnavailable) {
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
@@ -543,20 +561,24 @@ function ensureEventStream() {
   };
 }
 
-function subscribeEvent<T>(name: EventName, cb: (payload: T) => void): Promise<() => void> {
+function subscribeEvent<T>(name: EventName, cb: (payload: T) => void): () => void {
   const fn = cb as (payload: unknown) => void;
   eventListeners[name].add(fn);
   ensureEventStream();
-  return Promise.resolve(() => {
+  return () => {
     eventListeners[name].delete(fn);
     if (!hasAnyEventListeners()) {
       closeEventStream();
     }
-  });
+  };
 }
 
 export function onStatusEvent(cb: (status: ConnectionSnapshot) => void) {
   return subscribeEvent<ConnectionSnapshot>("status", cb);
+}
+
+export function onResyncEvent(cb: (payload: { skipped?: number }) => void) {
+  return subscribeEvent<{ skipped?: number }>("resync", cb);
 }
 
 export function onStatsEvent(cb: (stats: TrafficStats) => void) {

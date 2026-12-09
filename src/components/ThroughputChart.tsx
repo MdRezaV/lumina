@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { cn } from "cn"
 
 interface ThroughputChartProps {
@@ -41,13 +41,8 @@ export function ThroughputChart({
 }: ThroughputChartProps) {
   const [downSeries, setDownSeries] = useState<number[]>([]);
   const [upSeries, setUpSeries] = useState<number[]>([]);
-  const last = useRef<{ down: number; up: number } | null>(null);
 
   useEffect(() => {
-    if (last.current && last.current.down === down && last.current.up === up) {
-      return;
-    }
-    last.current = { down, up };
     setDownSeries((prev) => [...prev, down].slice(-sampleWindow));
     setUpSeries((prev) => [...prev, up].slice(-sampleWindow));
   }, [down, up, sampleWindow]);

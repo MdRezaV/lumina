@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   Check,
   Copy,
@@ -104,18 +104,43 @@ export function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [disablePassword, setDisablePassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
+  // The mark that shows the copied configuration fades on its own.
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const isDirty = useMemo(
+    () => JSON.stringify(draft) !== JSON.stringify(settings),
+    [draft, settings],
+  );
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  const savedThemeRef = useRef(settings.theme);
+  savedThemeRef.current = settings.theme;
 
   useEffect(() => {
-    setDraft(settings);
+    if (!isDirtyRef.current) {
+      setDraft(settings);
+    }
   }, [settings]);
 
   useEffect(() => {
     setServerInput(serverUrl);
   }, [serverUrl]);
 
-  const isDirty = useMemo(
-    () => JSON.stringify(draft) !== JSON.stringify(settings),
-    [draft, settings],
+  useEffect(
+    () => () => {
+      previewTheme(savedThemeRef.current);
+    },
+    [previewTheme],
   );
 
   const update = <K extends keyof AppSettings>(key: K, val: AppSettings[K]) => {
@@ -128,9 +153,26 @@ export function SettingsPage() {
   };
 
   const handleSave = async () => {
+    const clampInt = (v: number, min: number, max: number, fallback: number) =>
+      Number.isFinite(v) && v >= min ? Math.min(max, Math.round(v)) : fallback;
+    const sanitized: AppSettings = {
+      ...draft,
+      mixedPort: clampInt(draft.mixedPort, 1, 65535, settings.mixedPort),
+      httpPort: clampInt(draft.httpPort, 1, 65535, settings.httpPort),
+      clashApiPort: clampInt(draft.clashApiPort, 1, 65535, settings.clashApiPort),
+      tunMtu: clampInt(draft.tunMtu, 1280, 65535, settings.tunMtu),
+      latencyTestConcurrency: clampInt(draft.latencyTestConcurrency, 1, 64, settings.latencyTestConcurrency),
+      latencyTestTimeoutMs: clampInt(draft.latencyTestTimeoutMs, 500, 30000, settings.latencyTestTimeoutMs),
+      latencyTestRetries: clampInt(draft.latencyTestRetries, 1, 5, settings.latencyTestRetries),
+      speedTestSizeMb: clampInt(draft.speedTestSizeMb, 1, 50, settings.speedTestSizeMb),
+      speedTestTimeoutSecs: clampInt(draft.speedTestTimeoutSecs, 5, 300, settings.speedTestTimeoutSecs),
+      urlTestIntervalSecs: clampInt(draft.urlTestIntervalSecs, 30, 86400, settings.urlTestIntervalSecs),
+      muxMaxConnections: clampInt(draft.muxMaxConnections, 1, 64, settings.muxMaxConnections),
+    };
     setSaving(true);
     try {
-      await saveSettings(draft);
+      await saveSettings(sanitized);
+      setDraft(sanitized);
       showToast("Settings saved", "success");
     } catch (err) {
       showToast(String(err), "error");
@@ -160,7 +202,13 @@ export function SettingsPage() {
             ? "PattCore"
             : "sing-box";
       showToast(`Active ${label} JSON copied to the clipboard`, "success");
-      setTimeout(() => setCopiedConfig(false), 2000);
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedConfig(false);
+      }, 2000);
     } catch (err) {
       showToast(String(err), "error");
     }
@@ -272,12 +320,12 @@ export function SettingsPage() {
                           }`}
                         >
                           <div
-                            className="mb-1.5 flex h-7 w-full items-center justify-between rounded-md border border-black/10 p-1.5"
+                            className="mb-1.5 flex h-7 w-full items-center justify-between rounded-md border border-hairline p-1.5"
                             style={{ backgroundColor: t.bg }}
                             aria-hidden="true"
                           >
                             <span
-                              className="size-3.5 rounded-[4px] border border-black/10"
+                              className="size-3.5 rounded-[4px] border border-hairline"
                               style={{ backgroundColor: t.card }}
                             />
                             <span
@@ -1400,7 +1448,11 @@ export function SettingsPage() {
                     <Button
                       type="button"
                       variant="outline"
-                      onClick={() => updateServerUrl(serverInput)}
+                      onClick={() =>
+                        void updateServerUrl(serverInput).catch((err) =>
+                          showToast(String(err), "error")
+                        )
+                      }
                     >
                       Reconnect
                     </Button>
@@ -1422,7 +1474,14 @@ export function SettingsPage() {
                     </p>
                   </div>
                   {authStatus?.enabled && (
-                    <Button type="button" variant="outline" size="sm" onClick={logout}>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        void logout().catch((err) => showToast(String(err), "error"))
+                      }
+                    >
                       <LogOut data-icon="inline-start" />
                       Sign out
                     </Button>

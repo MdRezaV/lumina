@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
+import type { UIEvent } from "react"
 import { Copy, Pause, Play, Search, Trash2 } from "lucide-react"
 import { PageBody, PageHeader } from "../components/PageHeader"
 import { Button } from "../components/ui/button"
@@ -15,6 +16,8 @@ import {
   InputGroupInput,
 } from "../components/ui/input-group"
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
+import { useLuminaLogs } from "../store/liveStore";
+import type { LiveLogEntry } from "../store/liveStore";
 import { useLumina } from "../store/useLuminaStore";
 import type { LogLevel } from "../types/lumina";
 
@@ -33,9 +36,48 @@ const LEVEL_CLASS: Record<LogLevel, string> = {
   info: "text-success",
 };
 
+/** How long the view waits between two automatic scrolls. */
+const SCROLL_INTERVAL_MS = 200;
+
+/** How close to the end the view has to be to follow the log again. */
+const SCROLL_SLACK_PX = 32;
+
+/**
+ * One line of the log. The line and the name of its setup stay the same
+ * while the buffer rolls over, so a new line does not draw the whole list
+ * again.
+ */
+const LogRow = memo(function LogRow({
+  entry,
+  setupName,
+}: {
+  entry: LiveLogEntry;
+  setupName?: string;
+}) {
+  return (
+    <div className="flex flex-col gap-0.5 rounded-md px-2 py-1 transition-colors hover:bg-muted/60 sm:flex-row sm:items-start sm:gap-3 sm:py-0.5">
+      <div className="flex shrink-0 items-center gap-2 sm:contents">
+        <span className="tabular-nums text-muted-foreground">
+          {entry.timestamp}
+        </span>
+        <span className={`font-medium uppercase ${LEVEL_CLASS[entry.level]}`}>
+          {entry.level}
+        </span>
+        <span className="text-muted-foreground">[{entry.source}]</span>
+        {setupName && (
+          <span className="text-muted-foreground">{setupName}</span>
+        )}
+      </div>
+      <span className="min-w-0 flex-1 break-all text-foreground">
+        {entry.message}
+      </span>
+    </div>
+  );
+});
+
 export function LogsPage() {
-  const { logs, settings, saveSettings, clearLogs, setups, showToast } =
-    useLumina();
+  const { settings, saveSettings, clearLogs, setups, showToast } = useLumina();
+  const logs = useLuminaLogs();
   const filter: LogLevel | "all" = LEVEL_TABS.some(
     (t) => t.id === settings.logLevelFilter,
   )
@@ -44,6 +86,10 @@ export function LogsPage() {
   const [query, setQuery] = useState("");
   const [paused, setPaused] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  // Whether the view follows the log. It stops when the reader scrolls up.
+  const atBottomRef = useRef(true);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastScrollAtRef = useRef(0);
 
   const counts = useMemo(() => {
     const map: Record<LogLevel | "all", number> = {
@@ -74,24 +120,64 @@ export function LogsPage() {
     });
   }, [logs, filter, query]);
 
+  const lastSeq = visibleLogs[visibleLogs.length - 1]?.seq ?? 0;
+
+  // The log arrives line by line. Scrolling for every line piles up the
+  // animations, so the view follows at most every few hundred milliseconds.
   useEffect(() => {
-    if (!paused) {
+    if (paused || !atBottomRef.current) return;
+    if (scrollTimerRef.current !== null) return;
+    const wait = Math.max(
+      0,
+      SCROLL_INTERVAL_MS - (Date.now() - lastScrollAtRef.current),
+    );
+    scrollTimerRef.current = setTimeout(() => {
+      scrollTimerRef.current = null;
+      lastScrollAtRef.current = Date.now();
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }, wait);
+  }, [lastSeq, paused]);
+
+  useEffect(
+    () => () => {
+      if (scrollTimerRef.current !== null) {
+        clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const setupNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of setups) {
+      map.set(s.id, s.name);
     }
-  }, [visibleLogs.length, paused]);
+    return map;
+  }, [setups]);
 
   const setupName = (setupId: string) =>
-    setups.find((s) => s.id === setupId)?.name ?? setupId;
+    setupNames.get(setupId) ?? setupId;
 
-  const copyAll = () => {
+  const handleScroll = (event: UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    atBottomRef.current =
+      el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_SLACK_PX;
+  };
+
+  const copyAll = async () => {
     const text = visibleLogs
       .map(
         (l) =>
           `[${l.timestamp}] [${l.level.toUpperCase()}] [${l.source}] ${l.message}`,
       )
       .join("\n");
-    navigator.clipboard.writeText(text);
-    showToast("Logs copied to the clipboard", "success");
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("Logs copied to the clipboard", "success");
+    } catch {
+      showToast("Could not copy logs to clipboard", "error");
+    }
   };
 
   return (
@@ -115,14 +201,14 @@ export function LogsPage() {
               )}
               {paused ? "Resume" : "Pause"}
             </Button>
-            <Button type="button" variant="outline" onClick={copyAll}>
+            <Button type="button" variant="outline" onClick={() => void copyAll()}>
               <Copy data-icon="inline-start" />
               Copy
             </Button>
             <Button
               type="button"
               variant="outline"
-              onClick={clearLogs}
+              onClick={() => void clearLogs().catch((e) => showToast(String(e), "error"))}
               className="text-danger hover:text-danger"
             >
               <Trash2 data-icon="inline-start" />
@@ -156,7 +242,12 @@ export function LogsPage() {
               type="single"
               variant="outline"
               value={filter}
-              onValueChange={(v) => v && saveSettings({ ...settings, logLevelFilter: v })}
+              onValueChange={(v) =>
+                v &&
+                void saveSettings({ ...settings, logLevelFilter: v }).catch((e) =>
+                  showToast(String(e), "error")
+                )
+              }
               className="flex-wrap"
             >
               {LEVEL_TABS.map((t) => (
@@ -194,36 +285,22 @@ export function LogsPage() {
                 tabIndex={0}
                 role="region"
                 aria-label="Log output"
+                onScroll={handleScroll}
               >
-                {visibleLogs.map((l, idx) => (
-                  <div
-                    key={`${l.timestamp}-${idx}`}
-                    className="flex flex-col gap-0.5 rounded-md px-2 py-1 transition-colors hover:bg-muted/60 sm:flex-row sm:items-start sm:gap-3 sm:py-0.5"
-                  >
-                    <div className="flex shrink-0 items-center gap-2 sm:contents">
-                      <span className="tabular-nums text-muted-foreground">
-                        {l.timestamp}
-                      </span>
-                      <span
-                        className={`font-medium uppercase ${LEVEL_CLASS[l.level]}`}
-                      >
-                        {l.level}
-                      </span>
-                      <span className="text-muted-foreground">[{l.source}]</span>
-                      {setups.length > 1 && l.setupId && (
-                        <span className="text-muted-foreground">
-                          {setupName(l.setupId)}
-                        </span>
-                      )}
-                    </div>
-                    <span className="min-w-0 flex-1 break-all text-foreground">
-                      {l.message}
-                    </span>
-                  </div>
+                {visibleLogs.map((l) => (
+                  <LogRow
+                    key={l.seq}
+                    entry={l}
+                    setupName={
+                      setups.length > 1 && l.setupId
+                        ? setupName(l.setupId)
+                        : undefined
+                    }
+                  />
                 ))}
+                <div ref={bottomRef} />
               </div>
             )}
-            <div ref={bottomRef} />
           </div>
         </div>
       </PageBody>

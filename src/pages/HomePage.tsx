@@ -232,10 +232,19 @@ export function HomePage() {
     setSavingEndpoint(true);
     try {
       await updateSetup({
-        ...defaultSetup,
-        listenHost: trimmedHost,
+        id: defaultSetup.id,
+        name: defaultSetup.name,
         mixedPort: parsedMixedPort,
         httpPort: parsedHttpPort,
+        clashApiPort: defaultSetup.clashApiPort,
+        listenHost: trimmedHost,
+        profileId: defaultSetup.profileId,
+        groupId: defaultSetup.groupId,
+        rules: defaultSetup.rules,
+        regionPreset: defaultSetup.regionPreset,
+        enabled: defaultSetup.enabled,
+        autostart: defaultSetup.autostart,
+        default: defaultSetup.default,
       });
       showToast("Local endpoint updated", "success");
     } catch (err) {
@@ -245,18 +254,22 @@ export function HomePage() {
     }
   };
 
-  const copyEndpoint = (label: string, port: number) => {
+  const copyEndpoint = async (label: string, port: number) => {
     const host = defaultSetup?.listenHost || "127.0.0.1";
     const addr = `${host}:${port}`;
-    navigator.clipboard.writeText(addr);
-    setCopiedPort(label);
-    if (copiedTimerRef.current !== null) {
-      clearTimeout(copiedTimerRef.current);
+    try {
+      await navigator.clipboard.writeText(addr);
+      setCopiedPort(label);
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedPort(null);
+      }, 1500);
+    } catch {
+      showToast("Could not copy endpoint to clipboard", "error");
     }
-    copiedTimerRef.current = setTimeout(() => {
-      copiedTimerRef.current = null;
-      setCopiedPort(null);
-    }, 1500);
   };
 
   const groupMember = activeGroup?.servers.find((s) => s.active) ?? null;
@@ -689,7 +702,9 @@ export function HomePage() {
                         <SelectField
                           value={activeGroup.group.id}
                           onValueChange={(id) =>
-                            setActiveGroup(id === NO_GROUP ? null : id)
+                            void setActiveGroup(id === NO_GROUP ? null : id).catch(
+                              (err) => showToast(String(err), "error")
+                            )
                           }
                           options={[
                             ...groups.map((view) => ({
@@ -793,7 +808,11 @@ export function HomePage() {
                       {profiles.length > 1 ? (
                         <SelectField
                           value={activeProfile.id}
-                          onValueChange={(id) => setActiveProfile(id)}
+                          onValueChange={(id) =>
+                            void setActiveProfile(id).catch((err) =>
+                              showToast(String(err), "error")
+                            )
+                          }
                           options={profiles.map((profile) => ({
                             value: profile.id,
                             label: profile.name,
@@ -887,8 +906,6 @@ export function HomePage() {
                   <span>{formatBytes(stats.totalDown + stats.totalUp)} total</span>
                   <span>{formatDuration(stats.uptimeSecs)} uptime</span>
                 </div>
-
-                <Label className="sr-only">Traffic chart</Label>
               </CardContent>
             </Card>
           </aside>

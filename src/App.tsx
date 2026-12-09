@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { lazy, Suspense, useEffect, useState } from "react"
 import { Loader2, Play, RotateCw, ServerCrash } from "lucide-react"
 import { toast as sonnerToast } from "sonner"
 import { AddProfileModal } from "./components/AddProfileModal"
@@ -10,15 +10,28 @@ import { Input } from "./components/ui/input"
 import { Label } from "./components/ui/label"
 import { Toaster } from "./components/ui/sonner"
 import { localService } from "./lib/tauri"
-import { CanvasPage } from "./pages/CanvasPage"
 import { HomePage } from "./pages/HomePage"
 import { LoginPage } from "./pages/LoginPage"
-import { LogsPage } from "./pages/LogsPage"
-import { ProfilesPage } from "./pages/ProfilesPage"
-import { ProxiesPage } from "./pages/ProxiesPage"
-import { RoutingPage } from "./pages/RoutingPage"
-import { SettingsPage } from "./pages/SettingsPage"
 import { LuminaProvider, useLumina } from "./store/useLuminaStore"
+
+const CanvasPage = lazy(() =>
+  import("./pages/CanvasPage").then((m) => ({ default: m.CanvasPage }))
+)
+const LogsPage = lazy(() =>
+  import("./pages/LogsPage").then((m) => ({ default: m.LogsPage }))
+)
+const ProfilesPage = lazy(() =>
+  import("./pages/ProfilesPage").then((m) => ({ default: m.ProfilesPage }))
+)
+const ProxiesPage = lazy(() =>
+  import("./pages/ProxiesPage").then((m) => ({ default: m.ProxiesPage }))
+)
+const RoutingPage = lazy(() =>
+  import("./pages/RoutingPage").then((m) => ({ default: m.RoutingPage }))
+)
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
+)
 
 function ServiceOfflineScreen() {
   const {
@@ -166,16 +179,23 @@ function LuminaShell() {
 
   return (
     <AppShell>
-      {activeTab === "home" && <HomePage />}
-      {activeTab === "proxies" && <ProxiesPage />}
-      {activeTab === "setups" && <CanvasPage />}
-      {activeTab === "profiles" && <ProfilesPage />}
-      {activeTab === "routing" && <RoutingPage />}
-      {activeTab === "logs" && <LogsPage />}
-      {activeTab === "settings" && <SettingsPage />}
+      <Suspense
+        fallback={
+          <div className="grid h-full min-h-[240px] w-full place-items-center text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          </div>
+        }
+      >
+        {activeTab === "home" && <HomePage />}
+        {activeTab === "proxies" && <ProxiesPage />}
+        {activeTab === "setups" && <CanvasPage />}
+        {activeTab === "profiles" && <ProfilesPage />}
+        {activeTab === "routing" && <RoutingPage />}
+        {activeTab === "logs" && <LogsPage />}
+        {activeTab === "settings" && <SettingsPage />}
+      </Suspense>
 
       <AddProfileModal />
-      <ToastBridge />
     </AppShell>
   );
 }
@@ -184,6 +204,7 @@ export function App() {
   return (
     <LuminaProvider>
       <LuminaShell />
+      <ToastBridge />
       <Toaster />
     </LuminaProvider>
   );

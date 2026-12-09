@@ -21,6 +21,7 @@ import {
 import { cn } from "cn";
 import { ProtocolBadge } from "@/components/ProtocolBadge";
 import { StatusChip } from "@/components/Status";
+import { useSpeedTestProgress } from "@/store/liveStore";
 import { useCanvasContext } from "./CanvasContext";
 import type { GraphNodeData } from "@/types/lumina";
 
@@ -212,6 +213,7 @@ export const SetupNode = memo(function SetupNode({
                 </span>
                 <button
                   type="button"
+                  aria-label={`Copy SOCKS endpoint ${listenHost}:${mixedPort}`}
                   title="Copy SOCKS endpoint"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -279,7 +281,8 @@ export const GroupNode = memo(function GroupNode({
   data,
   selected,
 }: NodeProps) {
-  const { groupsById, speedTestProgress, onRunGroupPolicy } = useCanvasContext();
+  const { groupsById, onRunGroupPolicy } = useCanvasContext();
+  const speedTestProgress = useSpeedTestProgress();
   const d = data as Extract<GraphNodeData, { kind: "group" }>;
   const gv = d.groupId ? groupsById.get(d.groupId) : undefined;
   const { hasError, hasWarning } = useNodeDiagFlags(id);

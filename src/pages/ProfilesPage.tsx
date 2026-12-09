@@ -178,7 +178,11 @@ export function ProfilesPage() {
                     <button
                       type="button"
                       aria-pressed={active}
-                      onClick={() => setActiveProfile(profile.id)}
+                      onClick={() =>
+                        void setActiveProfile(profile.id).catch((err) =>
+                          showToast(String(err), "error")
+                        )
+                      }
                       className="focus-ring-inset absolute inset-0 z-0 rounded-[inherit]"
                     >
                       <span className="sr-only">

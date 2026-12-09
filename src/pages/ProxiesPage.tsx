@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { memo, useCallback, useMemo, useState } from "react"
 import {
   Activity,
   Check,
@@ -31,8 +31,9 @@ import {
 import { SelectField } from "../components/SelectField"
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group"
 import { displayName, latencyTone } from "../lib/format";
+import { useSpeedTestProgress } from "../store/liveStore";
 import { useLumina } from "../store/useLuminaStore";
-import type { ProxySortBy } from "../types/lumina";
+import type { ProxyNode, ProxySortBy } from "../types/lumina";
 
 const COUNTRY_NAMES: Record<string, string> = {
   DE: "Germany",
@@ -66,6 +67,133 @@ const COUNTRY_NAMES: Record<string, string> = {
 /** Radix treats an empty string as a placeholder, so "no filter" needs a key. */
 const ALL_COUNTRIES = "all";
 
+interface ProxyCardProps {
+  node: ProxyNode;
+  isSelected: boolean;
+  isCurrentSpeedTarget: boolean;
+  isTesting: boolean;
+  isSpeedTesting: boolean;
+  onSelect: (nodeId: string) => void;
+  onSpeedTest: (nodeId: string) => void;
+  onLatencyTest: (nodeId: string) => void;
+}
+
+const ProxyCard = memo(function ProxyCard({
+  node,
+  isSelected,
+  isCurrentSpeedTarget,
+  isTesting,
+  isSpeedTesting,
+  onSelect,
+  onSpeedTest,
+  onLatencyTest,
+}: ProxyCardProps) {
+  const lat = latencyTone(node.latencyMs);
+  const hasDown = node.speedMbps !== undefined && node.speedMbps !== null;
+  const hasUp = node.uploadMbps !== undefined && node.uploadMbps !== null;
+
+  return (
+    <Card
+      className={`relative gap-3 py-3.5 transition-colors hover:border-hairline-strong ${
+        isSelected
+          ? "border-primary bg-primary/5"
+          : isCurrentSpeedTarget
+            ? "border-hairline-strong"
+            : ""
+      }`}
+    >
+      <button
+        type="button"
+        aria-pressed={isSelected}
+        onClick={() => onSelect(node.id)}
+        className="focus-ring-inset absolute inset-0 z-0 rounded-[inherit]"
+      >
+        <span className="sr-only">
+          {isSelected ? `Selected server: ${node.name}` : `Select server: ${node.name}`}
+        </span>
+      </button>
+
+      <div className="pointer-events-none relative z-10 flex min-w-0 flex-col gap-1.5 px-4">
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate text-sm font-medium">{displayName(node.name)}</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {node.countryCode && (
+              <span className="font-mono text-[11px] text-muted-foreground">
+                {node.countryCode}
+              </span>
+            )}
+            {isSelected && (
+              <Check className="size-3.5 text-primary-strong" strokeWidth={2.25} aria-hidden="true" />
+            )}
+          </div>
+        </div>
+
+        <div className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+          {node.server}:{node.port}
+        </div>
+
+        {node.lastError && (
+          <div
+            title={node.lastError}
+            className="truncate text-[11px] font-medium text-danger"
+          >
+            {node.lastError.startsWith("NOT Secure")
+              ? "NOT Secure"
+              : node.lastError}
+          </div>
+        )}
+      </div>
+
+      <div className="pointer-events-none relative z-10 flex items-center justify-between gap-2 border-t border-hairline px-4 pt-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <ProtocolBadge protocol={node.protocol} />
+          <span className="truncate text-[11px] text-muted-foreground">
+            {node.transport.network}
+            {node.tls.realityPublicKey ? " · reality" : ""}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            aria-label={`Measure the speed of ${node.name}`}
+            title="Speed test"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSpeedTest(node.id);
+            }}
+            className="pointer-events-auto flex h-7 items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <Gauge
+              className={`size-3.5 ${isSpeedTesting ? "animate-spin" : ""}`}
+              strokeWidth={1.6}
+              aria-hidden="true"
+            />
+            {hasDown && <span>↓{node.speedMbps!.toFixed(1)}</span>}
+            {hasUp && <span>↑{node.uploadMbps!.toFixed(1)}</span>}
+          </button>
+
+          <button
+            type="button"
+            aria-label={`Measure the latency of ${node.name}`}
+            title="Ping"
+            onClick={(e) => {
+              e.stopPropagation();
+              onLatencyTest(node.id);
+            }}
+            className="pointer-events-auto flex h-7 items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] tabular-nums transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <SignalBars latencyMs={node.latencyMs} />
+            <span className={lat.colorClass}>
+              {isTesting ? "···" : lat.label}
+            </span>
+          </button>
+        </div>
+      </div>
+    </Card>
+  );
+});
+
 export function ProxiesPage() {
   const {
     activeProfile,
@@ -73,7 +201,6 @@ export function ProxiesPage() {
     settings,
     resolvedAutoNodeName,
     pingingAll,
-    speedTestProgress,
     selectProxyNode,
     testNodeLatency,
     testAllLatencies,
@@ -84,6 +211,7 @@ export function ProxiesPage() {
     setAddModalOpen,
     showToast,
   } = useLumina();
+  const speedTestProgress = useSpeedTestProgress();
 
   const [query, setQuery] = useState("");
   const protocolFilter = settings.proxyProtocolFilter || "all";
@@ -194,19 +322,64 @@ export function ProxiesPage() {
   }
 
   const handleTestAll = async () => {
-    await testAllLatencies(activeProfile.id);
+    try {
+      await testAllLatencies(activeProfile.id);
+    } catch (err) {
+      showToast(String(err), "error");
+    }
   };
 
   const handlePickFastest = async () => {
-    const withLatency = activeList
-      .filter((n) => n.latencyMs !== null && n.latencyMs !== undefined)
-      .sort((a, b) => (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999));
-    if (withLatency.length > 0) {
-      await selectProxyNode(activeProfile.id, withLatency[0].id);
-    } else {
-      await handleTestAll();
+    try {
+      const withLatency = activeList
+        .filter((n) => n.latencyMs !== null && n.latencyMs !== undefined)
+        .sort((a, b) => (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999));
+      if (withLatency.length > 0) {
+        await selectProxyNode(activeProfile.id, withLatency[0].id);
+      } else {
+        await handleTestAll();
+      }
+    } catch (err) {
+      showToast(String(err), "error");
     }
   };
+
+  const handleSelectNode = useCallback(
+    (nodeId: string) => {
+      void selectProxyNode(activeProfile.id, nodeId).catch((err) =>
+        showToast(String(err), "error")
+      );
+    },
+    [activeProfile.id, selectProxyNode, showToast]
+  );
+
+  const handleSpeedNode = useCallback(
+    async (nodeId: string) => {
+      setTestingSpeedId(nodeId);
+      try {
+        await testNodeSpeed(activeProfile.id, nodeId);
+      } catch (err) {
+        showToast(String(err), "error");
+      } finally {
+        setTestingSpeedId(null);
+      }
+    },
+    [activeProfile.id, testNodeSpeed, showToast]
+  );
+
+  const handleLatencyNode = useCallback(
+    async (nodeId: string) => {
+      setTestingId(nodeId);
+      try {
+        await testNodeLatency(activeProfile.id, nodeId);
+      } catch (err) {
+        showToast(String(err), "error");
+      } finally {
+        setTestingId(null);
+      }
+    },
+    [activeProfile.id, testNodeLatency, showToast]
+  );
 
   const isSpeedRunning = speedTestProgress?.running ?? false;
 
@@ -214,132 +387,18 @@ export function ProxiesPage() {
     const isSelected = !settings.autoSelect && activeNode?.id === node.id;
     const isCurrentSpeedTarget =
       isSpeedRunning && speedTestProgress?.currentNodeId === node.id;
-    const lat = latencyTone(node.latencyMs);
-    const isTesting = testingId === node.id;
-    const isSpeedTesting = testingSpeedId === node.id || isCurrentSpeedTarget;
-    const hasDown = node.speedMbps !== undefined && node.speedMbps !== null;
-    const hasUp = node.uploadMbps !== undefined && node.uploadMbps !== null;
-
     return (
-      <Card
+      <ProxyCard
         key={node.id}
-        className={`relative gap-3 py-3.5 transition-colors hover:border-hairline-strong ${
-          isSelected
-            ? "border-primary bg-primary/5"
-            : isCurrentSpeedTarget
-              ? "border-hairline-strong"
-              : ""
-        }`}
-      >
-        {/*
-          The card itself picks the server, so the whole surface is one
-          button. It is a sibling of the content, never its parent: a
-          control inside a control is announced twice and swallows the
-          clicks of the actions below it.
-        */}
-        <button
-          type="button"
-          aria-pressed={isSelected}
-          onClick={() => selectProxyNode(activeProfile.id, node.id)}
-          className="focus-ring-inset absolute inset-0 z-0 rounded-[inherit]"
-        >
-          <span className="sr-only">
-            {isSelected ? `Selected server: ${node.name}` : `Select server: ${node.name}`}
-          </span>
-        </button>
-
-        <div className="pointer-events-none relative z-10 flex min-w-0 flex-col gap-1.5 px-4">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-sm font-medium">{displayName(node.name)}</span>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {node.countryCode && (
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  {node.countryCode}
-                </span>
-              )}
-              {isSelected && (
-                <Check className="size-3.5 text-primary-strong" strokeWidth={2.25} aria-hidden="true" />
-              )}
-            </div>
-          </div>
-
-          <div className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
-            {node.server}:{node.port}
-          </div>
-
-          {node.lastError && (
-            <div
-              title={node.lastError}
-              className="truncate text-[11px] font-medium text-danger"
-            >
-              {node.lastError.startsWith("NOT Secure")
-                ? "NOT Secure"
-                : node.lastError}
-            </div>
-          )}
-        </div>
-
-        <div className="pointer-events-none relative z-10 flex items-center justify-between gap-2 border-t border-hairline px-4 pt-2.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <ProtocolBadge protocol={node.protocol} />
-            <span className="truncate text-[11px] text-muted-foreground">
-              {node.transport.network}
-              {node.tls.realityPublicKey ? " · reality" : ""}
-            </span>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              aria-label={`Measure the speed of ${node.name}`}
-              title="Speed test"
-              onClick={async (e) => {
-                e.stopPropagation();
-                setTestingSpeedId(node.id);
-                try {
-                  await testNodeSpeed(activeProfile.id, node.id);
-                } catch (err) {
-                  showToast(String(err), "error");
-                } finally {
-                  setTestingSpeedId(null);
-                }
-              }}
-              className="pointer-events-auto flex h-7 items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <Gauge
-                className={`size-3.5 ${isSpeedTesting ? "animate-spin" : ""}`}
-                strokeWidth={1.6}
-                aria-hidden="true"
-              />
-              {hasDown && <span>↓{node.speedMbps!.toFixed(1)}</span>}
-              {hasUp && <span>↑{node.uploadMbps!.toFixed(1)}</span>}
-            </button>
-
-            <button
-              type="button"
-              aria-label={`Measure the latency of ${node.name}`}
-              title="Ping"
-              onClick={async (e) => {
-                e.stopPropagation();
-                setTestingId(node.id);
-                try {
-                  await testNodeLatency(activeProfile.id, node.id);
-                } catch (err) {
-                  showToast(String(err), "error");
-                } finally {
-                  setTestingId(null);
-                }
-              }}
-              className="pointer-events-auto flex h-7 items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] tabular-nums transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <SignalBars latencyMs={node.latencyMs} />
-              <span className={lat.colorClass}>
-                {isTesting ? "···" : lat.label}
-              </span>
-            </button>
-          </div>
-        </div>
-      </Card>
+        node={node}
+        isSelected={isSelected}
+        isCurrentSpeedTarget={isCurrentSpeedTarget}
+        isTesting={testingId === node.id}
+        isSpeedTesting={testingSpeedId === node.id || isCurrentSpeedTarget}
+        onSelect={handleSelectNode}
+        onSpeedTest={handleSpeedNode}
+        onLatencyTest={handleLatencyNode}
+      />
     );
   };
 
@@ -552,10 +611,10 @@ export function ProxiesPage() {
               <button
                 type="button"
                 onClick={() =>
-                  saveSettings({
+                  void saveSettings({
                     ...settings,
                     showRestingProxies: !showResting,
-                  })
+                  }).catch((err) => showToast(String(err), "error"))
                 }
                 aria-expanded={showResting}
                 className="flex items-center gap-2 self-start text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground"
