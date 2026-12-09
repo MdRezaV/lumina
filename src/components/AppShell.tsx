@@ -1,10 +1,12 @@
 import type { ReactNode } from "react"
 import {
+  Activity,
   Gauge,
   Server,
   FolderSync,
   Route,
   ScrollText,
+  Search,
   Settings2,
   ArrowDown,
   ArrowUp,
@@ -61,6 +63,7 @@ const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
   {
     label: "System",
     items: [
+      { id: "connections", label: "Connections", icon: Activity },
       { id: "routing", label: "Routing", icon: Route },
       { id: "logs", label: "Logs", icon: ScrollText },
       { id: "settings", label: "Settings", icon: Settings2 },
@@ -304,11 +307,24 @@ export function AppShell({ children }: { children: ReactNode }) {
         className="border-r border-hairline bg-rail text-rail-foreground"
       >
         <SidebarHeader className="h-14 justify-center border-b border-hairline px-4">
-          <div className="flex items-center gap-2.5">
-            <LuminaMark className="text-foreground" />
-            <span className="font-heading text-[15px] font-semibold tracking-tight">
-              Lumina
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <LuminaMark className="text-foreground" />
+              <span className="font-heading text-[15px] font-semibold tracking-tight">
+                Lumina
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(new Event("lumina-open-command-palette"))
+              }
+              aria-label="Open command palette"
+              className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-panel px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <Search className="size-3" aria-hidden="true" />
+              <span className="font-mono text-[10px]">Ctrl K</span>
+            </button>
           </div>
         </SidebarHeader>
 

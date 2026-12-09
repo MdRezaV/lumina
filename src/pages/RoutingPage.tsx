@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react"
-import { Check, Plus, Trash2 } from "lucide-react"
+import { ArrowRight, Check, Plus, Route, Trash2 } from "lucide-react"
 import { PageBody, PageHeader } from "../components/PageHeader"
 import { SetupPicker } from "../components/SetupPicker"
+import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { Card, CardContent } from "../components/ui/card"
 import { Field, FieldGroup, FieldLabel } from "../components/ui/field"
@@ -9,11 +10,13 @@ import { Input } from "../components/ui/input"
 import { SelectField } from "@/components/SelectField"
 import { Switch } from "@/components/ui/switch"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { api } from "../lib/tauri";
 import { loadUiState, saveUiState } from "../lib/uiState";
 import { useLumina } from "../store/useLuminaStore";
 import type {
   RegionPreset,
   RouteRule,
+  RouteTestResult,
   RuleAction,
   RuleMatchType,
 } from "../types/lumina";
@@ -51,6 +54,10 @@ export function RoutingPage() {
   const [value, setValue] = useState("");
   const [action, setAction] = useState<RuleAction>("direct");
   const [note, setNote] = useState("");
+  const [testQuery, setTestQuery] = useState("");
+  const [testPort, setTestPort] = useState("");
+  const [testingRoute, setTestingRoute] = useState(false);
+  const [testResult, setTestResult] = useState<RouteTestResult | null>(null);
 
   // The rules belong to a setup. The default one is the one shown first.
   useEffect(() => {
@@ -115,6 +122,28 @@ export function RoutingPage() {
       await saveRouteRules(rules.filter((r) => r.id !== id), setup.id);
     } catch (err) {
       showToast(String(err), "error");
+    }
+  };
+
+  const handleTestRoute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!setup || !testQuery.trim()) return;
+    const parsedPort = testPort.trim() ? Number(testPort.trim()) : undefined;
+    if (
+      parsedPort !== undefined &&
+      (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535)
+    ) {
+      showToast("Port must be between 1 and 65535", "error");
+      return;
+    }
+    setTestingRoute(true);
+    try {
+      const res = await api.testRoute(testQuery.trim(), setup.id, parsedPort);
+      setTestResult(res);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setTestingRoute(false);
     }
   };
 
@@ -315,6 +344,102 @@ export function RoutingPage() {
                     </div>
                   )}
                 </FieldGroup>
+              </CardContent>
+            </Card>
+          </section>
+
+          <section className="flex flex-col gap-3">
+            <h2 className="text-[11px] font-medium text-muted-foreground">
+              Route tester
+            </h2>
+            <Card className="gap-0 py-0">
+              <CardContent className="flex flex-col gap-4 p-5">
+                <form
+                  onSubmit={handleTestRoute}
+                  className="grid gap-3 md:grid-cols-[minmax(0,1fr)_120px_auto] md:items-end"
+                >
+                  <Field>
+                    <FieldLabel htmlFor="route-test-query">
+                      Destination (domain, URL, or IP)
+                    </FieldLabel>
+                    <Input
+                      id="route-test-query"
+                      value={testQuery}
+                      onChange={(e) => setTestQuery(e.target.value)}
+                      placeholder="example.com, 192.168.1.1, or https://site.ir:443"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="route-test-port">
+                      Port (optional)
+                    </FieldLabel>
+                    <Input
+                      id="route-test-port"
+                      value={testPort}
+                      onChange={(e) => setTestPort(e.target.value)}
+                      placeholder="443"
+                      inputMode="numeric"
+                    />
+                  </Field>
+                  <Button
+                    type="submit"
+                    disabled={!setup || !testQuery.trim() || testingRoute}
+                    className="md:w-auto"
+                  >
+                    <Route className="size-4" aria-hidden="true" />
+                    {testingRoute ? "Testing..." : "Test route"}
+                  </Button>
+                </form>
+
+                {testResult && (
+                  <div className="flex flex-col gap-3 rounded-lg border border-hairline bg-panel p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge
+                          variant={
+                            testResult.action === "block"
+                              ? "destructive"
+                              : testResult.action === "direct"
+                                ? "secondary"
+                                : "default"
+                          }
+                          className="uppercase"
+                        >
+                          {testResult.action}
+                        </Badge>
+                        <span className="font-mono text-[13px] font-medium">
+                          {testResult.outboundLabel}
+                        </span>
+                      </div>
+                      <span className="text-[12px] text-muted-foreground">
+                        {testResult.matchedRule} ({testResult.matchedSource})
+                      </span>
+                    </div>
+
+                    {testResult.path.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {testResult.path.map((step, idx) => (
+                          <React.Fragment key={`${step.kind}-${idx}`}>
+                            {idx > 0 && (
+                              <ArrowRight
+                                className="size-3.5 shrink-0 text-muted-foreground"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <div className="rounded-md border border-hairline bg-card px-2.5 py-1.5">
+                              <div className="text-[11px] font-medium">
+                                {step.label}
+                              </div>
+                              <div className="text-[10px] text-muted-foreground">
+                                {step.detail}
+                              </div>
+                            </div>
+                          </React.Fragment>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </CardContent>
             </Card>
           </section>

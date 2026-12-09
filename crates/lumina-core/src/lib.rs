@@ -6,6 +6,7 @@ pub mod groups;
 pub mod latency;
 pub mod models;
 pub mod parser;
+pub mod route_test;
 pub mod runtime;
 pub mod server;
 pub mod service;

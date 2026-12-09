@@ -1100,3 +1100,64 @@ pub struct AppAutostartStatus {
     pub enabled: bool,
     pub path: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveConnection {
+    pub id: String,
+    pub setup_id: String,
+    pub setup_name: String,
+    pub host: String,
+    pub destination_ip: String,
+    pub destination_port: String,
+    pub source_ip: String,
+    pub source_port: String,
+    pub network: String,
+    pub inbound_type: String,
+    pub process_path: String,
+    pub rule: String,
+    pub rule_payload: String,
+    pub chains: Vec<String>,
+    pub upload: u64,
+    pub download: u64,
+    pub start: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveConnectionsSnapshot {
+    pub setup_id: String,
+    pub core_type: CoreType,
+    pub supported: bool,
+    pub upload_total: u64,
+    pub download_total: u64,
+    pub memory: Option<u64>,
+    pub connections: Vec<ActiveConnection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteTestStep {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    pub kind: String,
+    pub label: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteTestResult {
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    pub action: String,
+    pub matched_rule: String,
+    pub matched_source: String,
+    pub outbound_label: String,
+    pub path: Vec<RouteTestStep>,
+}

@@ -1,10 +1,11 @@
 use lumina_core::models::{AppAutostartStatus, ServiceStatus};
 use lumina_core::service;
 use lumina_core::storage::Storage;
+use serde::Deserialize;
 use std::sync::Mutex;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 /// The tray icon of the running app.
 const TRAY_ID: &str = "lumina-tray";
@@ -33,6 +34,34 @@ struct TrayMenu {
     state_item: Mutex<Option<MenuItem<tauri::Wry>>>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TraySetupEntry {
+    id: String,
+    name: String,
+    connected: bool,
+    is_default: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TraySnapshot {
+    connected: bool,
+    reachable: bool,
+    active_label: String,
+    setups: Vec<TraySetupEntry>,
+}
+
+fn truncate_tray_text(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}...")
+    } else {
+        head
+    }
+}
+
 /// Puts the tray icon in the state of the tunnel: the mark in colour while
 /// the proxy is up, the grey one while it is down.
 #[tauri::command]
@@ -48,10 +77,104 @@ fn set_tray_state(app: AppHandle, status: String, reachable: bool) {
         let _ = tray.set_tooltip(Some(tooltip));
     }
     let menu = app.state::<TrayMenu>();
-    if let Some(item) = menu.state_item.lock().ok().and_then(|item| item.clone())
-    {
+    if let Some(item) = menu.state_item.lock().ok().and_then(|item| item.clone()) {
         let _ = item.set_text(if connected { "Connected" } else { "Disconnected" });
     }
+}
+
+#[tauri::command]
+fn update_tray_menu(app: AppHandle, snapshot: TraySnapshot) -> Result<(), String> {
+    let connected = snapshot.connected && snapshot.reachable;
+    let icon = if connected {
+        TRAY_ACTIVE.clone()
+    } else {
+        TRAY_INACTIVE.clone()
+    };
+    let tooltip = if !snapshot.reachable {
+        "Lumina — service offline".to_string()
+    } else if connected {
+        let lbl = truncate_tray_text(&snapshot.active_label, 40);
+        if lbl.is_empty() {
+            "Lumina — connected".to_string()
+        } else {
+            format!("Lumina — {lbl}")
+        }
+    } else {
+        "Lumina — disconnected".to_string()
+    };
+
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_icon(Some(icon));
+        let _ = tray.set_tooltip(Some(tooltip));
+
+        let status_text = if !snapshot.reachable {
+            "Service offline".to_string()
+        } else if connected {
+            let lbl = truncate_tray_text(&snapshot.active_label, 34);
+            if lbl.is_empty() {
+                "Connected".to_string()
+            } else {
+                format!("Connected — {lbl}")
+            }
+        } else {
+            "Disconnected".to_string()
+        };
+
+        let state_item = MenuItem::with_id(&app, "state", status_text, false, None::<&str>)
+            .map_err(|e| e.to_string())?;
+        let toggle_item = MenuItem::with_id(
+            &app,
+            "toggle-connect",
+            if connected { "Disconnect" } else { "Connect" },
+            snapshot.reachable,
+            None::<&str>,
+        )
+        .map_err(|e| e.to_string())?;
+        let sep1 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+        let sep2 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+        let show_item = MenuItem::with_id(&app, "show", "Show Lumina", true, None::<&str>)
+            .map_err(|e| e.to_string())?;
+        let quit_item = MenuItem::with_id(&app, "quit", "Quit Lumina UI", true, None::<&str>)
+            .map_err(|e| e.to_string())?;
+
+        let mut setup_items: Vec<MenuItem<tauri::Wry>> = Vec::new();
+        for s in snapshot.setups.iter().take(10) {
+            let state_tag = if s.connected { "[On]" } else { "[Off]" };
+            let default_tag = if s.is_default { " (default)" } else { "" };
+            let name = truncate_tray_text(&s.name, 26);
+            let label = format!("{state_tag} {name}{default_tag}");
+            let item = MenuItem::with_id(
+                &app,
+                format!("setup:{}", s.id),
+                label,
+                snapshot.reachable,
+                None::<&str>,
+            )
+            .map_err(|e| e.to_string())?;
+            setup_items.push(item);
+        }
+
+        let mut refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
+            vec![&state_item, &toggle_item, &sep1];
+        for item in &setup_items {
+            refs.push(item);
+        }
+        if !setup_items.is_empty() {
+            refs.push(&sep2);
+        }
+        refs.push(&show_item);
+        refs.push(&quit_item);
+
+        let menu = Menu::with_items(&app, &refs).map_err(|e| e.to_string())?;
+        tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+
+        let tray_state = app.state::<TrayMenu>();
+        if let Ok(mut guard) = tray_state.state_item.lock() {
+            *guard = Some(state_item);
+        };
+    }
+
+    Ok(())
 }
 
 fn should_minimize_to_tray() -> bool {
@@ -175,18 +298,30 @@ pub fn run() {
             let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
                 .menu(&menu)
                 .tooltip("Lumina")
-                .on_menu_event(|app_handle, event| match event.id.as_ref() {
-                    "show" => {
+                .on_menu_event(|app_handle, event| {
+                    let id = event.id.as_ref();
+                    if id == "show" {
                         if let Some(win) = app_handle.get_webview_window("main") {
                             let _ = win.show();
                             let _ = win.unminimize();
                             let _ = win.set_focus();
                         }
-                    }
-                    "quit" => {
+                    } else if id == "quit" {
                         app_handle.exit(0);
+                    } else if id == "toggle-connect" {
+                        let _ = app_handle.emit(
+                            "lumina-tray-action",
+                            serde_json::json!({ "action": "toggleConnect" }),
+                        );
+                    } else if let Some(setup_id) = id.strip_prefix("setup:") {
+                        let _ = app_handle.emit(
+                            "lumina-tray-action",
+                            serde_json::json!({
+                                "action": "toggleSetup",
+                                "setupId": setup_id,
+                            }),
+                        );
                     }
-                    _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -233,6 +368,7 @@ pub fn run() {
             get_app_autostart_status,
             set_app_autostart_enabled,
             set_tray_state,
+            update_tray_menu,
         ])
         .run(tauri::generate_context!())
         .expect("error while building Lumina UI");

@@ -1037,3 +1037,125 @@ pub async fn switch_group_proxy(
 ) -> Result<(), String> {
     switch_group_proxy_with_secret(clash_port, group, member_tag, None).await
 }
+
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ClashConnectionMetadata {
+    #[serde(default)]
+    pub network: String,
+    #[serde(rename = "type", default)]
+    pub inbound_type: String,
+    #[serde(default)]
+    pub source_ip: String,
+    #[serde(default)]
+    pub destination_ip: String,
+    #[serde(default)]
+    pub source_port: String,
+    #[serde(default)]
+    pub destination_port: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub process_path: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ClashConnectionItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub metadata: ClashConnectionMetadata,
+    #[serde(default)]
+    pub upload: u64,
+    #[serde(default)]
+    pub download: u64,
+    #[serde(default)]
+    pub start: String,
+    #[serde(default)]
+    pub chains: Vec<String>,
+    #[serde(default)]
+    pub rule: String,
+    #[serde(default)]
+    pub rule_payload: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ClashConnectionsPayload {
+    #[serde(default)]
+    pub download_total: u64,
+    #[serde(default)]
+    pub upload_total: u64,
+    #[serde(default)]
+    pub memory: Option<u64>,
+    #[serde(default)]
+    pub connections: Option<Vec<ClashConnectionItem>>,
+}
+
+pub async fn fetch_clash_connections(
+    clash_port: u16,
+    clash_secret: Option<&str>,
+) -> Result<ClashConnectionsPayload, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let url = format!("http://127.0.0.1:{clash_port}/connections");
+    let mut req = client.get(url);
+    if let Some(secret) = clash_secret.filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(secret);
+    }
+    req.send()
+        .await
+        .map_err(|e| format!("Failed to fetch connections via Clash API: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Clash API rejected connections query: {e}"))?
+        .json::<ClashConnectionsPayload>()
+        .await
+        .map_err(|e| format!("Failed to parse Clash connections payload: {e}"))
+}
+
+pub async fn close_clash_connection(
+    clash_port: u16,
+    clash_secret: Option<&str>,
+    conn_id: &str,
+) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let encoded_id = url::form_urlencoded::byte_serialize(conn_id.as_bytes()).collect::<String>();
+    let url = format!("http://127.0.0.1:{clash_port}/connections/{encoded_id}");
+    let mut req = client.delete(url);
+    if let Some(secret) = clash_secret.filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(secret);
+    }
+    req.send()
+        .await
+        .map_err(|e| format!("Failed to close connection via Clash API: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Clash API rejected closing connection: {e}"))?;
+    Ok(())
+}
+
+pub async fn close_all_clash_connections(
+    clash_port: u16,
+    clash_secret: Option<&str>,
+) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let url = format!("http://127.0.0.1:{clash_port}/connections");
+    let mut req = client.delete(url);
+    if let Some(secret) = clash_secret.filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(secret);
+    }
+    req.send()
+        .await
+        .map_err(|e| format!("Failed to close all connections via Clash API: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Clash API rejected closing all connections: {e}"))?;
+    Ok(())
+}

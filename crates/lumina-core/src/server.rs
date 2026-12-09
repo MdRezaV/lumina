@@ -688,6 +688,63 @@ async fn handle_command(
             rt.set_start_on_boot(enabled)
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
         }
+        "get_connections" => {
+            let setup_id = args
+                .get("setupId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            rt.get_connections(setup_id)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+        }
+        "close_connection" => {
+            let setup_id = args
+                .get("setupId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            match str_arg(args, "connectionId") {
+                Ok(connection_id) => rt
+                    .close_connection(setup_id, connection_id)
+                    .await
+                    .map(|_| Value::Null),
+                Err(e) => Err(e),
+            }
+        }
+        "close_all_connections" => {
+            let setup_id = args
+                .get("setupId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            rt.close_all_connections(setup_id)
+                .await
+                .map(|_| Value::Null)
+        }
+        "test_route" => {
+            let setup_id = args
+                .get("setupId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let port = args
+                .get("port")
+                .and_then(|v| v.as_u64())
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|p| *p > 0);
+            match str_arg(args, "query") {
+                Ok(query) => rt
+                    .test_route(setup_id, query, port)
+                    .await
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                Err(e) => Err(e),
+            }
+        }
         other => Err(format!("Unknown command: {other}")),
     };
 

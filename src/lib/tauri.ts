@@ -1,5 +1,6 @@
 import type {
   ActiveAutoNode,
+  ActiveConnectionsSnapshot,
   AppAutostartStatus,
   AppSettings,
   AuthStatus,
@@ -16,6 +17,7 @@ import type {
   LogEntry,
   Profile,
   RouteRule,
+  RouteTestResult,
   RoutingGraph,
   ServiceStatus,
   Setup,
@@ -24,6 +26,8 @@ import type {
   SpeedTestNodeResult,
   SpeedTestProgress,
   TrafficStats,
+  TrayActionEvent,
+  TraySnapshot,
   WarpConfig,
 } from "../types/lumina";
 
@@ -294,6 +298,28 @@ export const tray = {
     const { invoke } = await import("@tauri-apps/api/core");
     await invoke("set_tray_state", { status, reachable });
   },
+  updateMenu: async (snapshot: TraySnapshot): Promise<void> => {
+    if (!isTauriRuntime()) return;
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("update_tray_menu", { snapshot });
+  },
+  onAction: (cb: (event: TrayActionEvent) => void): (() => void) => {
+    if (!isTauriRuntime()) return () => {};
+    let unlisten: (() => void) | null = null;
+    let cancelled = false;
+    void import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<TrayActionEvent>("lumina-tray-action", (ev) => {
+        cb(ev.payload);
+      }).then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+    );
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  },
 };
 
 export const api = {
@@ -429,6 +455,14 @@ export const api = {
   saveGraph: (graph: RoutingGraph, apply = false) =>
     callCommand<GraphSaveResult>("save_graph", { graph, apply }),
   resetGraph: () => callCommand<GraphSaveResult>("reset_graph"),
+  getConnections: (setupId?: string) =>
+    callCommand<ActiveConnectionsSnapshot>("get_connections", { setupId }),
+  closeConnection: (connectionId: string, setupId?: string) =>
+    callCommand<void>("close_connection", { connectionId, setupId }),
+  closeAllConnections: (setupId?: string) =>
+    callCommand<void>("close_all_connections", { setupId }),
+  testRoute: (query: string, setupId?: string, port?: number) =>
+    callCommand<RouteTestResult>("test_route", { query, setupId, port }),
 };
 
 // Shared SSE client for /api/events

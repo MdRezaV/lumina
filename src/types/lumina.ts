@@ -344,6 +344,7 @@ export type NavTab =
   | "proxies"
   | "setups"
   | "profiles"
+  | "connections"
   | "routing"
   | "logs"
   | "settings";
@@ -545,5 +546,73 @@ export interface GraphDiagnostic {
 export interface GraphSaveResult {
   graph: RoutingGraph;
   diagnostics: GraphDiagnostic[];
+}
+
+export interface ActiveConnection {
+  id: string;
+  setupId: string;
+  setupName: string;
+  host: string;
+  destinationIp: string;
+  destinationPort: string;
+  sourceIp: string;
+  sourcePort: string;
+  network: string;
+  inboundType: string;
+  processPath: string;
+  rule: string;
+  rulePayload: string;
+  chains: string[];
+  upload: number;
+  download: number;
+  start: string;
+}
+
+export interface ActiveConnectionsSnapshot {
+  setupId: string;
+  coreType: CoreType;
+  supported: boolean;
+  uploadTotal: number;
+  downloadTotal: number;
+  memory?: number | null;
+  connections: ActiveConnection[];
+}
+
+export interface RouteTestStep {
+  nodeId?: string | null;
+  kind: string;
+  label: string;
+  detail: string;
+}
+
+export interface RouteTestResult {
+  query: string;
+  host?: string | null;
+  ip?: string | null;
+  port?: number | null;
+  action: "proxy" | "direct" | "block" | string;
+  matchedRule: string;
+  matchedSource: string;
+  outboundLabel: string;
+  path: RouteTestStep[];
+}
+
+export interface TraySetupEntry {
+  id: string;
+  name: string;
+  connected: boolean;
+  isDefault: boolean;
+}
+
+export interface TraySnapshot {
+  connected: boolean;
+  reachable: boolean;
+  activeLabel: string;
+  setups: TraySetupEntry[];
+}
+
+export interface TrayActionEvent {
+  action: "toggleConnect" | "toggleSetup";
+  setupId?: string;
 }
 

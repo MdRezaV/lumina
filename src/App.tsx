@@ -3,6 +3,7 @@ import { Loader2, Play, RotateCw, ServerCrash } from "lucide-react"
 import { toast as sonnerToast } from "sonner"
 import { AddProfileModal } from "./components/AddProfileModal"
 import { AppShell } from "./components/AppShell"
+import { CommandPalette } from "./components/CommandPalette"
 import { LuminaMark } from "./components/LuminaMark"
 import { Button } from "./components/ui/button"
 import { Card, CardContent } from "./components/ui/card"
@@ -16,6 +17,9 @@ import { LuminaProvider, useLumina } from "./store/useLuminaStore"
 
 const CanvasPage = lazy(() =>
   import("./pages/CanvasPage").then((m) => ({ default: m.CanvasPage }))
+)
+const ConnectionsPage = lazy(() =>
+  import("./pages/ConnectionsPage").then((m) => ({ default: m.ConnectionsPage }))
 )
 const LogsPage = lazy(() =>
   import("./pages/LogsPage").then((m) => ({ default: m.LogsPage }))
@@ -190,12 +194,14 @@ function LuminaShell() {
         {activeTab === "proxies" && <ProxiesPage />}
         {activeTab === "setups" && <CanvasPage />}
         {activeTab === "profiles" && <ProfilesPage />}
+        {activeTab === "connections" && <ConnectionsPage />}
         {activeTab === "routing" && <RoutingPage />}
         {activeTab === "logs" && <LogsPage />}
         {activeTab === "settings" && <SettingsPage />}
       </Suspense>
 
       <AddProfileModal />
+      <CommandPalette />
     </AppShell>
   );
 }

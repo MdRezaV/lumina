@@ -133,6 +133,7 @@ const VALID_TABS: NavTab[] = [
   "proxies",
   "setups",
   "profiles",
+  "connections",
   "routing",
   "logs",
   "settings",
@@ -628,10 +629,26 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   // reached has no tunnel either.
   const tunnelStatus = connection.status;
   const someSetupUp = setups.some((s) => s.status === "connected");
+  const defSetup = setups.find((s) => s.default) ?? setups[0];
+  const activeTrayLabel =
+    connection.activeNodeName ||
+    defSetup?.activeNodeName ||
+    defSetup?.name ||
+    "";
   useEffect(() => {
     const up = serviceReachable && (tunnelStatus === "connected" || someSetupUp);
-    void tray.setStatus(up ? "connected" : "disconnected", serviceReachable);
-  }, [tunnelStatus, someSetupUp, serviceReachable]);
+    void tray.updateMenu({
+      connected: up,
+      reachable: serviceReachable,
+      activeLabel: activeTrayLabel,
+      setups: setups.map((s) => ({
+        id: s.id,
+        name: s.name,
+        connected: s.status === "connected",
+        isDefault: s.default,
+      })),
+    });
+  }, [tunnelStatus, someSetupUp, serviceReachable, activeTrayLabel, setups]);
 
   // The service reports the traffic of one second. A single second of a
   // shared connection jumps around too much to read, so the speed that is
@@ -1606,6 +1623,23 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     setGraphDiagnostics(res.diagnostics);
     return res;
   }, []);
+
+  const setupsRef = useRef(setups);
+  setupsRef.current = setups;
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    return tray.onAction((ev) => {
+      if (ev.action === "toggleConnect") {
+        void toggleConnect();
+      } else if (ev.action === "toggleSetup" && ev.setupId) {
+        const target = setupsRef.current.find((s) => s.id === ev.setupId);
+        const isUp =
+          target?.status === "connected" || target?.status === "connecting";
+        void (isUp ? disconnectSetup(ev.setupId) : connectSetup(ev.setupId));
+      }
+    });
+  }, [isAuthorized, toggleConnect, connectSetup, disconnectSetup]);
 
   // The value of the context only changes when something in it changes, so
   // a consumer only re-renders when the part it reads moved.

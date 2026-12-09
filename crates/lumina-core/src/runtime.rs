@@ -11,8 +11,9 @@ use uuid::Uuid;
 use crate::auth::AuthManager;
 use crate::config_gen::{generate_singbox_config, node_tag};
 use crate::core_manager::{
-    download_core_binary, emit_status, find_core_binary, get_core_info as query_core_info,
-    push_log, start_core, stop_core, switch_active_proxy, switch_active_proxy_with_secret,
+    close_all_clash_connections, close_clash_connection, download_core_binary, emit_status,
+    fetch_clash_connections, find_core_binary, get_core_info as query_core_info, push_log,
+    start_core, stop_core, switch_active_proxy, switch_active_proxy_with_secret,
     switch_group_proxy_with_secret, CoreState, EventSender, SharedCore,
 };
 use crate::groups::{
@@ -25,12 +26,12 @@ use crate::latency::{
     test_upload_via_http_proxy,
 };
 use crate::models::{
-    ActiveAutoNode, AppSettings, BootstrapState, ChainConfig, ChainMode, ChainStatus,
-    ConnectionSnapshot, ConnectionStatus, CoreInfo, CoreType, GroupAutoPolicy, GroupKind,
-    GroupView, LatencyTestResult, LogEntry, LogLevel, LuminaEvent, PersistedState, Profile,
-    ProxyGroup, ProxyMode, ProxyNode, RouteRule, ServerRef, ServiceStatus, Setup, SetupView,
-    SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
-    XrayGroupPlan,
+    ActiveAutoNode, ActiveConnection, ActiveConnectionsSnapshot, AppSettings, BootstrapState,
+    ChainConfig, ChainMode, ChainStatus, ConnectionSnapshot, ConnectionStatus, CoreInfo, CoreType,
+    GroupAutoPolicy, GroupKind, GroupView, LatencyTestResult, LogEntry, LogLevel, LuminaEvent,
+    PersistedState, Profile, ProxyGroup, ProxyMode, ProxyNode, RouteRule, RouteTestResult,
+    ServerRef, ServiceStatus, Setup, SetupView, SpeedTestDirection, SpeedTestNodeResult,
+    SpeedTestProgress, SubscriptionInfo, WarpConfig, XrayGroupPlan,
 };
 use crate::parser::{
     decode_profile_title, detect_country_code, parse_content, parse_subscription_userinfo,
@@ -4396,6 +4397,179 @@ fn free_port(used: &[u16]) -> Result<u16, String> {
         }
     }
     Err("Could not find a free port for the setup.".to_string())
+}
+
+impl LuminaRuntime {
+    async fn resolve_target_setup(&self, setup_id: Option<String>) -> Result<Setup, String> {
+        match setup_id {
+            Some(id) => self
+                .setup_by_id(&id)
+                .await
+                .ok_or_else(|| "Setup not found".to_string()),
+            None => self
+                .default_setup()
+                .await
+                .ok_or_else(|| "No setup configured".to_string()),
+        }
+    }
+
+    pub async fn get_connections(
+        &self,
+        setup_id: Option<String>,
+    ) -> Result<ActiveConnectionsSnapshot, String> {
+        let setup = self.resolve_target_setup(setup_id).await?;
+        let core = self.core_for(&setup.id).await;
+        let (status, active_core, clash_port, clash_secret) = {
+            let guard = core.lock().await;
+            (
+                guard.connection.status,
+                guard.active_core.clone(),
+                guard.clash_api_port,
+                guard.clash_secret.clone(),
+            )
+        };
+
+        if active_core != CoreType::SingBox {
+            return Ok(ActiveConnectionsSnapshot {
+                setup_id: setup.id,
+                core_type: active_core,
+                supported: false,
+                upload_total: 0,
+                download_total: 0,
+                memory: None,
+                connections: Vec::new(),
+            });
+        }
+
+        if status != ConnectionStatus::Connected {
+            return Ok(ActiveConnectionsSnapshot {
+                setup_id: setup.id,
+                core_type: active_core,
+                supported: true,
+                upload_total: 0,
+                download_total: 0,
+                memory: None,
+                connections: Vec::new(),
+            });
+        }
+
+        let payload = fetch_clash_connections(clash_port, clash_secret.as_deref()).await?;
+        let setup_id_str = setup.id.clone();
+        let setup_name = setup.name.clone();
+        let connections = payload
+            .connections
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| {
+                let host = if !c.metadata.host.is_empty() {
+                    c.metadata.host
+                } else {
+                    c.metadata.destination_ip.clone()
+                };
+                ActiveConnection {
+                    id: c.id,
+                    setup_id: setup_id_str.clone(),
+                    setup_name: setup_name.clone(),
+                    host,
+                    destination_ip: c.metadata.destination_ip,
+                    destination_port: c.metadata.destination_port,
+                    source_ip: c.metadata.source_ip,
+                    source_port: c.metadata.source_port,
+                    network: c.metadata.network,
+                    inbound_type: c.metadata.inbound_type,
+                    process_path: c.metadata.process_path,
+                    rule: c.rule,
+                    rule_payload: c.rule_payload,
+                    chains: c.chains,
+                    upload: c.upload,
+                    download: c.download,
+                    start: c.start,
+                }
+            })
+            .collect();
+
+        Ok(ActiveConnectionsSnapshot {
+            setup_id: setup.id,
+            core_type: active_core,
+            supported: true,
+            upload_total: payload.upload_total,
+            download_total: payload.download_total,
+            memory: payload.memory,
+            connections,
+        })
+    }
+
+    pub async fn close_connection(
+        &self,
+        setup_id: Option<String>,
+        connection_id: String,
+    ) -> Result<(), String> {
+        let setup = self.resolve_target_setup(setup_id).await?;
+        let core = self.core_for(&setup.id).await;
+        let (status, active_core, clash_port, clash_secret) = {
+            let guard = core.lock().await;
+            (
+                guard.connection.status,
+                guard.active_core.clone(),
+                guard.clash_api_port,
+                guard.clash_secret.clone(),
+            )
+        };
+        if active_core != CoreType::SingBox {
+            return Err("Live connection closing is only supported on sing-box".to_string());
+        }
+        if status != ConnectionStatus::Connected {
+            return Err("Setup is not connected".to_string());
+        }
+        close_clash_connection(clash_port, clash_secret.as_deref(), &connection_id).await
+    }
+
+    pub async fn close_all_connections(&self, setup_id: Option<String>) -> Result<(), String> {
+        let setup = self.resolve_target_setup(setup_id).await?;
+        let core = self.core_for(&setup.id).await;
+        let (status, active_core, clash_port, clash_secret) = {
+            let guard = core.lock().await;
+            (
+                guard.connection.status,
+                guard.active_core.clone(),
+                guard.clash_api_port,
+                guard.clash_secret.clone(),
+            )
+        };
+        if active_core != CoreType::SingBox {
+            return Err("Live connection closing is only supported on sing-box".to_string());
+        }
+        if status != ConnectionStatus::Connected {
+            return Err("Setup is not connected".to_string());
+        }
+        close_all_clash_connections(clash_port, clash_secret.as_deref()).await
+    }
+
+    pub async fn test_route(
+        &self,
+        setup_id: Option<String>,
+        query: String,
+        port: Option<u16>,
+    ) -> Result<RouteTestResult, String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Err("Enter a domain, URL, or IP address to test".to_string());
+        }
+        let setup = self.resolve_target_setup(setup_id).await?;
+        let profiles = self.profiles.lock().await.clone();
+        let groups = self.groups.lock().await.clone();
+        let graph = self.graph.lock().await.clone();
+        let settings = self.settings.lock().await.clone();
+        Ok(crate::route_test::evaluate_route(
+            &setup,
+            trimmed,
+            port,
+            &profiles,
+            &groups,
+            &graph,
+            &settings,
+        ))
+    }
 }
 
 async fn spawn_ephemeral_core(
