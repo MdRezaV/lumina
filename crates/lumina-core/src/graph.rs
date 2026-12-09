@@ -626,6 +626,56 @@ pub fn validate_graph(
         });
     }
 
+    // Also check combined dependency cycles (Traffic source->target + Member target->source)
+    let mut combined_adj: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
+    for e in &graph.edges {
+        match e.kind {
+            GraphEdgeKind::Traffic => combined_adj
+                .entry(e.source.as_str())
+                .or_default()
+                .push((e.target.as_str(), e.id.as_str())),
+            GraphEdgeKind::Member => combined_adj
+                .entry(e.target.as_str())
+                .or_default()
+                .push((e.source.as_str(), e.id.as_str())),
+        }
+    }
+    let mut c_state: HashMap<&str, u8> = HashMap::new();
+    let mut combined_cycles = HashSet::new();
+    fn dfs_combined<'a>(
+        node: &'a str,
+        adj: &HashMap<&'a str, Vec<(&'a str, &'a str)>>,
+        state: &mut HashMap<&'a str, u8>,
+        out: &mut HashSet<String>,
+    ) {
+        state.insert(node, 1);
+        if let Some(neighbors) = adj.get(node) {
+            for &(next, eid) in neighbors {
+                match state.get(next).copied().unwrap_or(0) {
+                    1 => {
+                        out.insert(eid.to_string());
+                    }
+                    0 => dfs_combined(next, adj, state, out),
+                    _ => {}
+                }
+            }
+        }
+        state.insert(node, 2);
+    }
+    for n in &graph.nodes {
+        if c_state.get(n.id.as_str()).copied().unwrap_or(0) == 0 {
+            dfs_combined(n.id.as_str(), &combined_adj, &mut c_state, &mut combined_cycles);
+        }
+    }
+    for eid in combined_cycles {
+        diagnostics.push(GraphDiagnostic {
+            severity: "error".into(),
+            node_id: None,
+            edge_id: Some(eid),
+            message: "Dependency cycle detected between traffic and group membership.".into(),
+        });
+    }
+
     diagnostics
 }
 
@@ -1022,23 +1072,31 @@ pub fn seed_graph_from_legacy(
 // ---------------------------------------------------------------------------
 
 fn collect_reachable_from(graph: &RoutingGraph, start_id: &str) -> HashSet<String> {
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for edge in &graph.edges {
+        match edge.kind {
+            GraphEdgeKind::Traffic => {
+                adj.entry(edge.source.as_str())
+                    .or_default()
+                    .push(edge.target.as_str());
+            }
+            GraphEdgeKind::Member => {
+                adj.entry(edge.target.as_str())
+                    .or_default()
+                    .push(edge.source.as_str());
+            }
+        }
+    }
     let mut visited = HashSet::new();
     let mut stack = vec![start_id.to_string()];
     while let Some(cur) = stack.pop() {
         if !visited.insert(cur.clone()) {
             continue;
         }
-        for edge in &graph.edges {
-            if (edge.kind == GraphEdgeKind::Traffic && edge.source == cur)
-                || (edge.kind == GraphEdgeKind::Member && edge.target == cur)
-            {
-                let next = if edge.kind == GraphEdgeKind::Traffic {
-                    &edge.target
-                } else {
-                    &edge.source
-                };
+        if let Some(neighbors) = adj.get(cur.as_str()) {
+            for &next in neighbors {
                 if !visited.contains(next) {
-                    stack.push(next.clone());
+                    stack.push(next.to_string());
                 }
             }
         }
@@ -1246,6 +1304,7 @@ struct SingboxCompiler<'a> {
     outbounds: Vec<Value>,
     endpoints: Vec<Value>,
     emitted: HashMap<(String, Option<String>), String>,
+    visiting: HashSet<(String, Option<String>)>,
     used_tags: HashSet<String>,
     configured_nodes: HashSet<String>,
     counter: usize,
@@ -1298,10 +1357,16 @@ impl<'a> SingboxCompiler<'a> {
         let this_tag = if let Some(existing) = self.emitted.get(&cache_key) {
             existing.clone()
         } else {
+            if !self.visiting.insert(cache_key.clone()) {
+                return Err("Cycle detected while compiling routing graph.".to_string());
+            }
             let node = (*self
                 .node_map
                 .get(node_id)
-                .ok_or_else(|| format!("Missing graph node '{node_id}'."))?)
+                .ok_or_else(|| {
+                    self.visiting.remove(&cache_key);
+                    format!("Missing graph node '{node_id}'.")
+                })?)
             .clone();
             let tag = match &node.data {
                 GraphNodeData::Server {
@@ -1459,6 +1524,7 @@ impl<'a> SingboxCompiler<'a> {
                     return Err("Setup/Frame blocks cannot be used as traffic hops.".to_string());
                 }
             };
+            self.visiting.remove(&cache_key);
             self.emitted.insert(cache_key, tag.clone());
             tag
         };
@@ -1687,6 +1753,7 @@ pub fn compile_graph_to_singbox(
         outbounds: Vec::new(),
         endpoints: Vec::new(),
         emitted: HashMap::new(),
+        visiting: HashSet::new(),
         used_tags: HashSet::from(["direct".to_string()]),
         configured_nodes: HashSet::new(),
         counter: 0,
@@ -1760,7 +1827,13 @@ pub fn compile_graph_to_singbox(
                     RuleMatchType::Domain => json!({ "domain": [val] }),
                     RuleMatchType::DomainSuffix => json!({ "domain_suffix": [val] }),
                     RuleMatchType::DomainKeyword => json!({ "domain_keyword": [val] }),
-                    RuleMatchType::IpCidr => json!({ "ip_cidr": [val] }),
+                    RuleMatchType::IpCidr => {
+                        if crate::config_gen::is_valid_ip_cidr(val) {
+                            json!({ "ip_cidr": [val] })
+                        } else {
+                            continue;
+                        }
+                    }
                     RuleMatchType::Port => {
                         if let Ok(port) = val.parse::<u16>() {
                             json!({ "port": [port] })
@@ -1817,11 +1890,11 @@ pub fn compile_graph_to_singbox(
                 .to_string();
             (
                 host,
-                mixed_port.unwrap_or(settings.mixed_port),
-                http_port.unwrap_or(settings.http_port),
+                mixed_port.unwrap_or(setup.mixed_port),
+                http_port.unwrap_or(setup.http_port),
             )
         }
-        _ => ("127.0.0.1".to_string(), settings.mixed_port, settings.http_port),
+        _ => ("127.0.0.1".to_string(), setup.mixed_port, setup.http_port),
     };
 
     let mut inbounds = vec![
@@ -1863,9 +1936,16 @@ pub fn compile_graph_to_singbox(
     };
     let remote_dns_obj = build_dns_server("remote-dns", &settings.remote_dns, dns_detour);
     let direct_dns_obj = build_dns_server("direct-dns", &settings.direct_dns, None);
+    let mut dns_servers = vec![remote_dns_obj, direct_dns_obj.clone()];
+    if direct_dns_obj.get("domain_resolver").is_some() {
+        dns_servers.push(json!({
+            "type": "local",
+            "tag": "local-dns"
+        }));
+    }
 
     let dns_config = json!({
-        "servers": [remote_dns_obj, direct_dns_obj],
+        "servers": dns_servers,
         "final": "remote-dns",
         "strategy": ipv6_strategy_str(&settings.ipv6_mode),
         "independent_cache": settings.independent_dns_cache
@@ -1887,7 +1967,7 @@ pub fn compile_graph_to_singbox(
         },
         "experimental": {
             "clash_api": {
-                "external_controller": format!("127.0.0.1:{}", settings.clash_api_port)
+                "external_controller": format!("127.0.0.1:{}", setup.clash_api_port)
             }
         }
     });
@@ -1912,6 +1992,9 @@ struct XrayCompiler<'a> {
     outbounds: Vec<Value>,
     balancers: Vec<Value>,
     balancer_tags: HashSet<String>,
+    needs_observatory: bool,
+    observatory_selectors: Vec<String>,
+    visiting: HashSet<String>,
     dns_hosts: std::collections::BTreeMap<String, String>,
     used_tags: HashSet<String>,
     configured_nodes: HashSet<String>,
@@ -1932,7 +2015,14 @@ impl<'a> XrayCompiler<'a> {
         }
     }
 
-    fn resolve_group_first_node(&self, group_node: &GraphNode) -> Result<ProxyNode, String> {
+    fn resolve_group_first_node(
+        &self,
+        group_node: &GraphNode,
+        visited: &mut HashSet<String>,
+    ) -> Result<ProxyNode, String> {
+        if !visited.insert(group_node.id.clone()) {
+            return Err("Group membership cycle detected.".to_string());
+        }
         if let GraphNodeData::Group {
             group_id,
             name,
@@ -1969,7 +2059,7 @@ impl<'a> XrayCompiler<'a> {
                             }
                         }
                         GraphNodeData::Group { .. } => {
-                            if let Ok(n) = self.resolve_group_first_node(src) {
+                            if let Ok(n) = self.resolve_group_first_node(src, visited) {
                                 candidates.push(n);
                             }
                         }
@@ -2010,10 +2100,24 @@ impl<'a> XrayCompiler<'a> {
     }
 
     fn compile_hop(&mut self, node_id: &str, dialer_proxy: Option<&str>) -> Result<String, String> {
+        if !self.visiting.insert(node_id.to_string()) {
+            return Err("Cycle detected while compiling Xray routing graph.".to_string());
+        }
+        let res = self.compile_hop_inner(node_id, dialer_proxy);
+        self.visiting.remove(node_id);
+        res
+    }
+
+    fn compile_hop_inner(
+        &mut self,
+        node_id: &str,
+        dialer_proxy: Option<&str>,
+    ) -> Result<String, String> {
         let node = self
             .node_map
             .get(node_id)
             .ok_or_else(|| format!("Missing graph node '{node_id}'."))?;
+        let mut is_balancer = false;
         let tag = match &node.data {
             GraphNodeData::Server {
                 profile_id,
@@ -2070,7 +2174,8 @@ impl<'a> XrayCompiler<'a> {
                 t
             }
             GraphNodeData::Group { .. } => {
-                let pnode = self.resolve_group_first_node(node)?;
+                let mut visited = HashSet::new();
+                let pnode = self.resolve_group_first_node(node, &mut visited)?;
                 let t = self.unique_tag(&format!("x-{}", node.id));
                 let ob = build_xray_node_outbound(
                     &t,
@@ -2119,18 +2224,29 @@ impl<'a> XrayCompiler<'a> {
                     BalancerStrategy::LeastLoad => "leastLoad",
                     BalancerStrategy::Random => "random",
                 };
+                if matches!(
+                    strat,
+                    BalancerStrategy::LeastPing | BalancerStrategy::Fallback | BalancerStrategy::LeastLoad
+                ) {
+                    self.needs_observatory = true;
+                    self.observatory_selectors.extend(target_tags.iter().cloned());
+                }
                 self.balancers.push(json!({
                     "tag": bal_tag,
                     "selector": target_tags,
                     "strategy": { "type": strat_type }
                 }));
                 self.balancer_tags.insert(bal_tag.clone());
+                is_balancer = true;
                 bal_tag
             }
             _ => return Err("Unsupported block in Xray chain.".to_string()),
         };
 
         if let Some(next_edge) = outgoing_traffic_edge(self.graph, node_id, "next") {
+            if is_balancer {
+                return Err("Xray does not support chaining another hop after a Balancer.".to_string());
+            }
             return self.compile_hop(&next_edge.target, Some(&tag));
         }
         Ok(tag)
@@ -2154,8 +2270,37 @@ pub fn compile_graph_to_xray(
         return Ok(None);
     };
 
+    let reachable = collect_reachable_from(graph, &setup_node.id);
+    let diagnostics = validate_graph(graph, std::slice::from_ref(setup), all_profiles, groups, settings);
+    for diag in diagnostics {
+        if diag.severity == "error" {
+            let hits_node = diag
+                .node_id
+                .as_ref()
+                .map(|id| reachable.contains(id))
+                .unwrap_or(false);
+            let hits_edge = diag
+                .edge_id
+                .as_ref()
+                .and_then(|eid| graph.edges.iter().find(|e| &e.id == eid))
+                .map(|e| reachable.contains(&e.source) || reachable.contains(&e.target))
+                .unwrap_or(false);
+            if hits_node || hits_edge {
+                return Err(diag.message);
+            }
+        }
+    }
+
     let node_map: HashMap<&str, &GraphNode> =
         graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut used_tags = HashSet::from([
+        "direct".to_string(),
+        "block".to_string(),
+        "api".to_string(),
+    ]);
+    if settings.tls_fragment {
+        used_tags.insert("fragment".to_string());
+    }
     let mut compiler = XrayCompiler {
         graph,
         node_map,
@@ -2165,14 +2310,18 @@ pub fn compile_graph_to_xray(
         outbounds: Vec::new(),
         balancers: Vec::new(),
         balancer_tags: HashSet::new(),
+        needs_observatory: false,
+        observatory_selectors: Vec::new(),
+        visiting: HashSet::new(),
         dns_hosts: std::collections::BTreeMap::new(),
-        used_tags: HashSet::from([
-            "direct".to_string(),
-            "block".to_string(),
-            "api".to_string(),
-        ]),
+        used_tags,
         configured_nodes: HashSet::new(),
         counter: 0,
+    };
+    let initial_dialer = if settings.tls_fragment {
+        Some("fragment")
+    } else {
+        None
     };
 
     let mut route_rules = vec![json!({
@@ -2186,6 +2335,14 @@ pub fn compile_graph_to_xray(
         .get(first_edge.target.as_str())
         .copied()
         .ok_or_else(|| "Setup connects to a missing block.".to_string())?;
+
+    let set_xray_target = |rule_obj: &mut Value, target: &str, balancers: &HashSet<String>| {
+        if balancers.contains(target) {
+            rule_obj["balancerTag"] = json!(target);
+        } else {
+            rule_obj["outboundTag"] = json!(target);
+        }
+    };
 
     let final_tag = match &target_node.data {
         GraphNodeData::Router {
@@ -2203,7 +2360,7 @@ pub fn compile_graph_to_xray(
                 };
             let default_tag =
                 if let Some(def) = outgoing_traffic_edge(graph, &target_node.id, "default") {
-                    compiler.compile_hop(&def.target, None)?
+                    compiler.compile_hop(&def.target, initial_dialer)?
                 } else {
                     "direct".to_string()
                 };
@@ -2212,33 +2369,41 @@ pub fn compile_graph_to_xray(
             for branch in branches {
                 let handle = format!("branch:{}", branch.id);
                 if let Some(be) = outgoing_traffic_edge(graph, &target_node.id, &handle) {
-                    let btag = compiler.compile_hop(&be.target, None)?;
+                    let btag = compiler.compile_hop(&be.target, initial_dialer)?;
                     branch_tags.insert(branch.id.clone(), btag);
                 }
             }
 
             if *bypass_lan && *region_preset != RegionPreset::Global {
-                route_rules.push(json!({
+                let mut r = json!({
                     "type": "field",
                     "ip": [
                         "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
                         "127.0.0.0/8", "::1/128", "fc00::/7", "fe80::/10"
                     ],
-                    "outboundTag": direct_tag
-                }));
+                });
+                set_xray_target(&mut r, &direct_tag, &compiler.balancer_tags);
+                route_rules.push(r);
             }
             match region_preset {
-                RegionPreset::Iran => route_rules.push(json!({
-                    "type": "field", "domain": ["domain:ir"], "outboundTag": direct_tag
-                })),
-                RegionPreset::China => route_rules.push(json!({
-                    "type": "field", "domain": ["domain:cn"], "outboundTag": direct_tag
-                })),
-                RegionPreset::Russia => route_rules.push(json!({
-                    "type": "field",
-                    "domain": ["domain:ru", "domain:su", "domain:xn--p1ai"],
-                    "outboundTag": direct_tag
-                })),
+                RegionPreset::Iran => {
+                    let mut r = json!({ "type": "field", "domain": ["domain:ir"] });
+                    set_xray_target(&mut r, &direct_tag, &compiler.balancer_tags);
+                    route_rules.push(r);
+                }
+                RegionPreset::China => {
+                    let mut r = json!({ "type": "field", "domain": ["domain:cn"] });
+                    set_xray_target(&mut r, &direct_tag, &compiler.balancer_tags);
+                    route_rules.push(r);
+                }
+                RegionPreset::Russia => {
+                    let mut r = json!({
+                        "type": "field",
+                        "domain": ["domain:ru", "domain:su", "domain:xn--p1ai"],
+                    });
+                    set_xray_target(&mut r, &direct_tag, &compiler.balancer_tags);
+                    route_rules.push(r);
+                }
                 RegionPreset::Global | RegionPreset::BypassLan => {}
             }
 
@@ -2253,32 +2418,37 @@ pub fn compile_graph_to_xray(
                         .map(|s| s.as_str())
                         .unwrap_or(default_tag.as_str()),
                 };
-                let obj = match rule.match_type {
+                let mut obj = match rule.match_type {
                     RuleMatchType::Domain => json!({
-                        "type": "field", "domain": [format!("full:{val}")], "outboundTag": target
+                        "type": "field", "domain": [format!("full:{val}")]
                     }),
                     RuleMatchType::DomainSuffix => json!({
-                        "type": "field", "domain": [format!("domain:{val}")], "outboundTag": target
+                        "type": "field", "domain": [format!("domain:{val}")]
                     }),
                     RuleMatchType::DomainKeyword => json!({
-                        "type": "field", "domain": [val], "outboundTag": target
+                        "type": "field", "domain": [val]
                     }),
-                    RuleMatchType::IpCidr => json!({
-                        "type": "field", "ip": [val], "outboundTag": target
-                    }),
+                    RuleMatchType::IpCidr => {
+                        if crate::config_gen::is_valid_ip_cidr(val) {
+                            json!({ "type": "field", "ip": [val] })
+                        } else {
+                            continue;
+                        }
+                    }
                     RuleMatchType::Port => {
                         if let Ok(port) = val.parse::<u16>() {
-                            json!({ "type": "field", "port": port.to_string(), "outboundTag": target })
+                            json!({ "type": "field", "port": port.to_string() })
                         } else {
                             continue;
                         }
                     }
                 };
+                set_xray_target(&mut obj, target, &compiler.balancer_tags);
                 route_rules.push(obj);
             }
             default_tag
         }
-        _ => compiler.compile_hop(&target_node.id, None)?,
+        _ => compiler.compile_hop(&target_node.id, initial_dialer)?,
     };
 
     let mut fallback_rule = json!({
@@ -2311,6 +2481,27 @@ pub fn compile_graph_to_xray(
     compiler
         .outbounds
         .push(json!({ "tag": "api", "protocol": "freedom", "settings": {} }));
+    if settings.tls_fragment {
+        compiler.outbounds.push(json!({
+            "tag": "fragment",
+            "protocol": "freedom",
+            "settings": {
+                "fragment": {
+                    "packets": "tlshello",
+                    "length": if settings.tls_fragment_length.trim().is_empty() {
+                        "10-30"
+                    } else {
+                        settings.tls_fragment_length.trim()
+                    },
+                    "interval": if settings.tls_fragment_interval.trim().is_empty() {
+                        "10-20"
+                    } else {
+                        settings.tls_fragment_interval.trim()
+                    }
+                }
+            }
+        }));
+    }
 
     let (listen_addr, mixed_port, http_port) = match &setup_node.data {
         GraphNodeData::Setup {
@@ -2331,11 +2522,11 @@ pub fn compile_graph_to_xray(
                 .to_string();
             (
                 host,
-                mixed_port.unwrap_or(settings.mixed_port),
-                http_port.unwrap_or(settings.http_port),
+                mixed_port.unwrap_or(setup.mixed_port),
+                http_port.unwrap_or(setup.http_port),
             )
         }
-        _ => ("127.0.0.1".to_string(), settings.mixed_port, settings.http_port),
+        _ => ("127.0.0.1".to_string(), setup.mixed_port, setup.http_port),
     };
 
     let mut inbounds = vec![
@@ -2383,8 +2574,8 @@ pub fn compile_graph_to_xray(
     let mut dns_obj = json!({
         "queryStrategy": xray_dns_query_strategy(&settings.ipv6_mode),
         "servers": [
-            format_xray_dns_server(&settings.remote_dns),
-            format_xray_dns_server(&settings.direct_dns)
+            format_xray_dns_server(&settings.remote_dns, false),
+            format_xray_dns_server(&settings.direct_dns, true)
         ]
     });
     if !compiler.dns_hosts.is_empty() {
@@ -2399,7 +2590,7 @@ pub fn compile_graph_to_xray(
         routing_obj["balancers"] = json!(compiler.balancers);
     }
 
-    let cfg = json!({
+    let mut cfg = json!({
         "log": { "loglevel": xray_log_level_str(&settings.core_log_level) },
         "stats": {},
         "api": { "tag": "api", "services": ["StatsService"] },
@@ -2415,6 +2606,18 @@ pub fn compile_graph_to_xray(
         "outbounds": compiler.outbounds,
         "routing": routing_obj
     });
+    if compiler.needs_observatory && !compiler.observatory_selectors.is_empty() {
+        cfg["observatory"] = json!({
+            "subjectSelector": compiler.observatory_selectors,
+            "probeURL": if settings.connection_test_url.trim().is_empty() {
+                "http://www.gstatic.com/generate_204".to_string()
+            } else {
+                settings.connection_test_url.trim().to_string()
+            },
+            "probeInterval": format!("{}s", settings.url_test_interval_secs.max(30)),
+            "enableConcurrency": true
+        });
+    }
 
     Ok(Some((cfg, compiler.configured_nodes)))
 }
@@ -3686,5 +3889,98 @@ mod tests {
         };
         let bad_diags = validate_graph(&invalid, &[setup], &profiles, &[], &settings);
         assert!(bad_diags.iter().any(|d| d.severity == "error"));
+    }
+
+    #[test]
+    fn detects_mixed_traffic_and_member_cycles_and_xray_rejects_cycles() {
+        let mut setup = make_setup("setup1");
+        setup.mixed_port = 2180;
+        setup.http_port = 2181;
+        let profiles = vec![make_profile("p1", vec![make_node("n1", "N1", "1.2.3.4", 443)])];
+        let settings = AppSettings::default();
+
+        // G2 --Member--> G1 and G2 --Traffic(next)--> G1
+        let graph = RoutingGraph {
+            version: 1,
+            nodes: vec![
+                GraphNode {
+                    id: "setup1".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Setup {
+                        setup_id: "setup1".into(),
+                        label: None,
+                        listen_host: None,
+                        mixed_port: Some(2180),
+                        http_port: Some(2181),
+                    },
+                },
+                GraphNode {
+                    id: "g1".into(),
+                    x: 100.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Group {
+                        group_id: None,
+                        name: "G1".into(),
+                        group_kind: GroupKind::Select,
+                        active_fingerprint: None,
+                    },
+                },
+                GraphNode {
+                    id: "g2".into(),
+                    x: 200.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Group {
+                        group_id: None,
+                        name: "G2".into(),
+                        group_kind: GroupKind::Select,
+                        active_fingerprint: None,
+                    },
+                },
+            ],
+            edges: vec![
+                GraphEdge {
+                    id: "e1".into(),
+                    source: "setup1".into(),
+                    source_handle: "out".into(),
+                    target: "g1".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+                GraphEdge {
+                    id: "e2".into(),
+                    source: "g2".into(),
+                    source_handle: "member".into(),
+                    target: "g1".into(),
+                    target_handle: "members".into(),
+                    kind: GraphEdgeKind::Member,
+                },
+                GraphEdge {
+                    id: "e3".into(),
+                    source: "g2".into(),
+                    source_handle: "next".into(),
+                    target: "g1".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+            ],
+        };
+
+        let diags = validate_graph(&graph, std::slice::from_ref(&setup), &profiles, &[], &settings);
+        assert!(
+            diags.iter().any(|d| d.severity == "error" && d.message.contains("cycle")),
+            "expected mixed cycle diagnostic, got {diags:?}"
+        );
+        assert!(compile_graph_to_singbox(&graph, &setup, &profiles, &[], &settings).is_err());
+        assert!(compile_graph_to_xray(&graph, &setup, &profiles, &[], &settings).is_err());
     }
 }

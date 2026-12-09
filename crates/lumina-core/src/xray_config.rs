@@ -47,7 +47,7 @@ pub(crate) fn is_xray_supported(node: &ProxyNode) -> bool {
 
 fn build_xray_stream_settings(
     node: &ProxyNode,
-    _settings: &AppSettings,
+    settings: &AppSettings,
     dialer_proxy: Option<&str>,
     force_use_ip: bool,
 ) -> Value {
@@ -141,6 +141,9 @@ fn build_xray_stream_settings(
             }
             if let Some(fp) = node.tls.fingerprint.as_deref().filter(|s| !s.is_empty()) {
                 tls["fingerprint"] = json!(fp);
+            }
+            if node.tls.insecure || settings.allow_insecure {
+                tls["allowInsecure"] = json!(true);
             }
             stream["tlsSettings"] = tls;
         }
@@ -267,7 +270,7 @@ pub(crate) fn build_xray_node_outbound(
                     "address": ["10.0.0.2/32"],
                     "peers": [{
                         "publicKey": node.tls.server_name.clone().unwrap_or_default(),
-                        "endpoint": format!("{}:{}", node.server, node.port),
+                        "endpoint": crate::latency::format_host_port(&node.server, node.port),
                     }]
                 }
             });
@@ -311,7 +314,7 @@ pub(crate) fn build_xray_warp_outbound(tag: &str, warp: &WarpConfig, dialer_prox
             "address": [warp.address_v4, warp.address_v6],
             "peers": [{
                 "publicKey": warp.peer_public_key,
-                "endpoint": format!("{}:{}", warp.endpoint_host, warp.endpoint_port),
+                "endpoint": crate::latency::format_host_port(&warp.endpoint_host, warp.endpoint_port),
                 "allowedIPs": ["0.0.0.0/0", "::/0"]
             }],
             "reserved": warp.reserved,
@@ -359,11 +362,11 @@ fn resolve_chain_profile_node<'a>(
         .or_else(|| p.nodes.first())
 }
 
-pub(crate) fn format_xray_dns_server(raw: &str) -> Value {
+pub(crate) fn format_xray_dns_server(raw: &str, is_direct: bool) -> Value {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("local") {
         json!("localhost")
-    } else if trimmed.starts_with("https://") {
+    } else if is_direct && trimmed.starts_with("https://") {
         json!(trimmed.replacen("https://", "https+local://", 1))
     } else {
         json!(trimmed)
@@ -484,32 +487,43 @@ pub fn generate_xray_config(
     }
 
     match settings.chain_status {
-        ChainStatus::Unblocker => match settings.unblocker_mode {
-            ChainMode::Warp => {
-                if let Some(warp) = &settings.warp_config {
-                    outbounds.push(build_xray_warp_outbound("unblocker-out", warp, None));
-                    main_dialer = Some("unblocker-out".to_string());
+        ChainStatus::Unblocker => {
+            let unblocker_dialer = if settings.tls_fragment {
+                Some("fragment")
+            } else {
+                None
+            };
+            match settings.unblocker_mode {
+                ChainMode::Warp => {
+                    if let Some(warp) = &settings.warp_config {
+                        outbounds.push(build_xray_warp_outbound(
+                            "unblocker-out",
+                            warp,
+                            unblocker_dialer,
+                        ));
+                        main_dialer = Some("unblocker-out".to_string());
+                    }
+                }
+                ChainMode::Profile => {
+                    if let Some(node) = resolve_chain_profile_node(
+                        all_profiles,
+                        groups,
+                        settings.unblocker_profile_id.as_ref(),
+                        &profile.id,
+                        active_group_id,
+                    ) {
+                        outbounds.push(build_xray_node_outbound(
+                            "unblocker-out",
+                            node,
+                            settings,
+                            unblocker_dialer,
+                            &mut dns_hosts,
+                        )?);
+                        main_dialer = Some("unblocker-out".to_string());
+                    }
                 }
             }
-            ChainMode::Profile => {
-                if let Some(node) = resolve_chain_profile_node(
-                    all_profiles,
-                    groups,
-                    settings.unblocker_profile_id.as_ref(),
-                    &profile.id,
-                    active_group_id,
-                ) {
-                    outbounds.push(build_xray_node_outbound(
-                        "unblocker-out",
-                        node,
-                        settings,
-                        None,
-                        &mut dns_hosts,
-                    )?);
-                    main_dialer = Some("unblocker-out".to_string());
-                }
-            }
-        },
+        }
         ChainStatus::ExtraSecurity => match settings.extra_security_mode {
             ChainMode::Warp => {
                 if let Some(warp) = &settings.warp_config {
@@ -671,39 +685,43 @@ pub fn generate_xray_config(
             RuleAction::Direct => "direct",
             RuleAction::Block => "block",
         };
-        let obj = match rule.match_type {
+        let target_key = if balancer_tag.as_deref() == Some(target) {
+            "balancerTag"
+        } else {
+            "outboundTag"
+        };
+        let mut obj = match rule.match_type {
             RuleMatchType::Domain => json!({
                 "type": "field",
-                "domain": [format!("full:{val}")],
-                "outboundTag": target
+                "domain": [format!("full:{val}")]
             }),
             RuleMatchType::DomainSuffix => json!({
                 "type": "field",
-                "domain": [format!("domain:{val}")],
-                "outboundTag": target
+                "domain": [format!("domain:{val}")]
             }),
             RuleMatchType::DomainKeyword => json!({
                 "type": "field",
-                "domain": [val],
-                "outboundTag": target
+                "domain": [val]
             }),
-            RuleMatchType::IpCidr => json!({
-                "type": "field",
-                "ip": [val],
-                "outboundTag": target
-            }),
+            RuleMatchType::IpCidr => {
+                if crate::config_gen::is_valid_ip_cidr(val) {
+                    json!({ "type": "field", "ip": [val] })
+                } else {
+                    continue;
+                }
+            }
             RuleMatchType::Port => {
                 if let Ok(port) = val.parse::<u16>() {
                     json!({
                         "type": "field",
-                        "port": port.to_string(),
-                        "outboundTag": target
+                        "port": port.to_string()
                     })
                 } else {
                     continue;
                 }
             }
         };
+        obj[target_key] = json!(target);
         route_rules.push(obj);
     }
 
@@ -729,8 +747,8 @@ pub fn generate_xray_config(
     let mut dns_obj = json!({
         "queryStrategy": xray_dns_query_strategy(&settings.ipv6_mode),
         "servers": [
-            format_xray_dns_server(&settings.remote_dns),
-            format_xray_dns_server(&settings.direct_dns)
+            format_xray_dns_server(&settings.remote_dns, false),
+            format_xray_dns_server(&settings.direct_dns, true)
         ]
     });
     if !dns_hosts.is_empty() {

@@ -14,20 +14,44 @@ use crate::models::{
 /// keeps its server across updates.
 pub fn node_fingerprint(node: &ProxyNode) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(node.protocol.as_str().as_bytes());
-    hasher.update(b"|");
-    hasher.update(node.server.as_bytes());
-    hasher.update(b"|");
-    hasher.update(node.port.to_string().as_bytes());
-    hasher.update(b"|");
-    hasher.update(node.uuid_or_password.as_bytes());
-    hasher.update(b"|");
-    hasher.update(node.transport.network.as_bytes());
-    hasher.update(b"|");
-    hasher.update(node.transport.path.clone().unwrap_or_default().as_bytes());
-    hasher.update(b"|");
-    hasher.update(node.tls.server_name.clone().unwrap_or_default().as_bytes());
+    for field in [
+        node.protocol.as_str(),
+        node.server.as_str(),
+        &node.port.to_string(),
+        node.uuid_or_password.as_str(),
+        node.transport.network.as_str(),
+        node.transport.path.as_deref().unwrap_or(""),
+        node.transport.host.as_deref().unwrap_or(""),
+        node.transport.service_name.as_deref().unwrap_or(""),
+        if node.tls.enabled { "1" } else { "0" },
+        node.tls.server_name.as_deref().unwrap_or(""),
+        node.tls.reality_public_key.as_deref().unwrap_or(""),
+        node.tls.reality_short_id.as_deref().unwrap_or(""),
+        node.flow.as_deref().unwrap_or(""),
+        node.method.as_deref().unwrap_or(""),
+        node.obfs.as_deref().unwrap_or(""),
+    ] {
+        hasher.update(field.as_bytes());
+        hasher.update(b"|");
+    }
     hex::encode(&hasher.finalize()[..16])
+}
+
+fn cmp_name_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    for (ca, cb) in a.chars().flat_map(char::to_lowercase).zip(b.chars().flat_map(char::to_lowercase)) {
+        match ca.cmp(&cb) {
+            std::cmp::Ordering::Equal => continue,
+            non_eq => return non_eq,
+        }
+    }
+    a.chars().count().cmp(&b.chars().count())
+}
+
+fn norm_speed(v: Option<f64>) -> f64 {
+    match v {
+        Some(x) if x.is_finite() && x > 0.0 => x,
+        _ => 0.0,
+    }
 }
 
 /// Tag of the outbound that carries a group inside the core configuration.
@@ -50,9 +74,11 @@ pub fn fingerprint_index(profiles: &[Profile]) -> HashMap<String, HashMap<String
 
 /// The servers of a group: the ones of the subscriptions it follows.
 fn followed_servers(group: &ProxyGroup, profiles: &[Profile]) -> Vec<(ServerRef, ProxyNode)> {
+    let profile_ids: HashSet<&str> = group.profile_ids.iter().map(String::as_str).collect();
+    let mut seen: HashSet<ServerRef> = HashSet::new();
     let mut servers: Vec<(ServerRef, ProxyNode)> = Vec::new();
     for profile in profiles {
-        if !group.profile_ids.iter().any(|id| id == &profile.id) {
+        if !profile_ids.contains(profile.id.as_str()) {
             continue;
         }
         for node in &profile.nodes {
@@ -60,7 +86,7 @@ fn followed_servers(group: &ProxyGroup, profiles: &[Profile]) -> Vec<(ServerRef,
                 profile_id: profile.id.clone(),
                 fingerprint: node_fingerprint(node),
             };
-            if !servers.iter().any(|(r, _)| r == &server_ref) {
+            if seen.insert(server_ref.clone()) {
                 servers.push((server_ref, node.clone()));
             }
         }
@@ -70,7 +96,7 @@ fn followed_servers(group: &ProxyGroup, profiles: &[Profile]) -> Vec<(ServerRef,
         a.latency_ms
             .unwrap_or(u32::MAX)
             .cmp(&b.latency_ms.unwrap_or(u32::MAX))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| cmp_name_ci(&a.name, &b.name))
     });
     servers
 }
@@ -149,31 +175,27 @@ pub fn rank_servers(
             a.latency_ms
                 .unwrap_or(u32::MAX)
                 .cmp(&b.latency_ms.unwrap_or(u32::MAX))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| cmp_name_ci(&a.name, &b.name))
         }),
         GroupPick::Speed => ranked.sort_by(|(_, a), (_, b)| {
-            b.speed_mbps
-                .unwrap_or(0.0)
-                .partial_cmp(&a.speed_mbps.unwrap_or(0.0))
-                .unwrap_or(std::cmp::Ordering::Equal)
+            norm_speed(b.speed_mbps)
+                .total_cmp(&norm_speed(a.speed_mbps))
                 .then_with(|| {
                     a.latency_ms
                         .unwrap_or(u32::MAX)
                         .cmp(&b.latency_ms.unwrap_or(u32::MAX))
                 })
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| cmp_name_ci(&a.name, &b.name))
         }),
         GroupPick::UploadSpeed => ranked.sort_by(|(_, a), (_, b)| {
-            b.upload_mbps
-                .unwrap_or(0.0)
-                .partial_cmp(&a.upload_mbps.unwrap_or(0.0))
-                .unwrap_or(std::cmp::Ordering::Equal)
+            norm_speed(b.upload_mbps)
+                .total_cmp(&norm_speed(a.upload_mbps))
                 .then_with(|| {
                     a.latency_ms
                         .unwrap_or(u32::MAX)
                         .cmp(&b.latency_ms.unwrap_or(u32::MAX))
                 })
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| cmp_name_ci(&a.name, &b.name))
         }),
     }
     ranked
@@ -185,12 +207,16 @@ pub fn group_chosen_node(
     servers: &[(ServerRef, ProxyNode)],
 ) -> Option<ProxyNode> {
     let candidates = group_kept_servers(group, servers);
-    let ranked = rank_servers(group, &candidates);
     let current = group
         .active_fingerprint
         .as_ref()
         .and_then(|fp| candidates.iter().find(|(r, _)| &r.fingerprint == fp))
         .map(|(_, node)| node.clone());
+    let ranked = if group.auto.enabled && servers.iter().any(|(_, n)| n.latency_ms.is_some()) {
+        candidates
+    } else {
+        rank_servers(group, &candidates)
+    };
     match group.kind {
         // The user decides.
         GroupKind::Select => current.or_else(|| ranked.first().map(|(_, n)| n.clone())),
@@ -289,7 +315,7 @@ pub fn plan_group(
     let mut healthy: Vec<&PolicyNode> = nodes
         .iter()
         .filter(|n| n.healthy)
-        .filter(|n| n.latency_ms.unwrap_or(0) > 0)
+        .filter(|n| n.healthy && n.latency_ms.is_some())
         .filter(|n| max_latency_ms == 0 || n.latency_ms.unwrap_or(u32::MAX) <= max_latency_ms)
         .collect();
     healthy.sort_by(|a, b| {

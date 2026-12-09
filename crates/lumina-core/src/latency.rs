@@ -77,8 +77,18 @@ pub fn classify_error(raw: &str) -> String {
     }
 }
 
+/// Formats a host and port as a socket address string, bracketing IPv6 literals.
+pub fn format_host_port(host: &str, port: u16) -> String {
+    let trimmed = host.trim();
+    if trimmed.contains(':') && !trimmed.starts_with('[') {
+        format!("[{trimmed}]:{port}")
+    } else {
+        format!("{trimmed}:{port}")
+    }
+}
+
 pub async fn test_node_tcp(server: &str, port: u16, timeout_ms: u64) -> Result<u32, String> {
-    let addr = format!("{server}:{port}");
+    let addr = format_host_port(server, port);
     let start = Instant::now();
     match timeout(Duration::from_millis(timeout_ms), TcpStream::connect(&addr)).await {
         Ok(Ok(_stream)) => Ok(start.elapsed().as_millis().max(1) as u32),
@@ -87,16 +97,14 @@ pub async fn test_node_tcp(server: &str, port: u16, timeout_ms: u64) -> Result<u
     }
 }
 
-pub async fn test_node_clash_api(
+pub async fn test_node_clash_api_with_client(
+    client: &reqwest::Client,
     clash_port: u16,
     tag: &str,
     timeout_ms: u64,
     test_url: &str,
+    clash_secret: Option<&str>,
 ) -> Result<u32, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(timeout_ms + 500))
-        .build()
-        .map_err(|e| classify_error(&e.to_string()))?;
     let encoded_tag = url::form_urlencoded::byte_serialize(tag.as_bytes()).collect::<String>();
     let target_url = if test_url.trim().is_empty() {
         "http://www.gstatic.com/generate_204"
@@ -108,8 +116,11 @@ pub async fn test_node_clash_api(
     let url = format!(
         "http://127.0.0.1:{clash_port}/proxies/{encoded_tag}/delay?timeout={timeout_ms}&url={encoded_url}"
     );
-    let resp = client
-        .get(url)
+    let mut req = client.get(url);
+    if let Some(secret) = clash_secret.filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(secret);
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| classify_error(&e.to_string()))?;
@@ -134,22 +145,48 @@ pub async fn test_node_clash_api(
         .await
         .map_err(|e| classify_error(&e.to_string()))?;
     body.delay
+        .map(|d| d.max(1))
         .ok_or_else(|| "No latency returned by core".to_string())
 }
 
-pub async fn get_clash_group_now(clash_port: u16, group: &str) -> Option<String> {
+pub async fn test_node_clash_api(
+    clash_port: u16,
+    tag: &str,
+    timeout_ms: u64,
+    test_url: &str,
+) -> Result<u32, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(timeout_ms + 500))
+        .build()
+        .map_err(|e| classify_error(&e.to_string()))?;
+    test_node_clash_api_with_client(&client, clash_port, tag, timeout_ms, test_url, None).await
+}
+
+pub async fn get_clash_group_now_with_secret(
+    clash_port: u16,
+    group: &str,
+    clash_secret: Option<&str>,
+) -> Option<String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
         .ok()?;
     let encoded = url::form_urlencoded::byte_serialize(group.as_bytes()).collect::<String>();
     let url = format!("http://127.0.0.1:{clash_port}/proxies/{encoded}");
-    let resp = client.get(url).send().await.ok()?;
+    let mut req = client.get(url);
+    if let Some(secret) = clash_secret.filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(secret);
+    }
+    let resp = req.send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
     let body: ClashGroupResponse = resp.json().await.ok()?;
     body.now
+}
+
+pub async fn get_clash_group_now(clash_port: u16, group: &str) -> Option<String> {
+    get_clash_group_now_with_secret(clash_port, group, None).await
 }
 
 pub async fn test_speed_via_http_proxy(
@@ -172,8 +209,7 @@ pub async fn test_speed_via_http_proxy(
         download_url_template.trim()
     };
     let url = template.replace("{bytes}", &download_bytes.to_string());
-    let start = Instant::now();
-    let resp = client
+    let mut resp = client
         .get(url)
         .send()
         .await
@@ -181,15 +217,24 @@ pub async fn test_speed_via_http_proxy(
     if !resp.status().is_success() {
         return Err(format!("Speed test server returned HTTP {}", resp.status()));
     }
-    let bytes = resp
-        .bytes()
+    let max_cap = download_bytes.saturating_mul(2).max(128 * 1024 * 1024);
+    let mut total_bytes: usize = 0;
+    let start = Instant::now();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| classify_error(&e.to_string()))?;
+        .map_err(|e| classify_error(&e.to_string()))?
+    {
+        total_bytes = total_bytes.saturating_add(chunk.len());
+        if total_bytes >= max_cap {
+            break;
+        }
+    }
     let secs = start.elapsed().as_secs_f64();
-    if secs <= 0.0 || bytes.is_empty() {
+    if secs <= 0.0 || total_bytes == 0 {
         return Err("Empty speed test response".to_string());
     }
-    let mbps = (bytes.len() as f64 * 8.0) / secs / 1_000_000.0;
+    let mbps = (total_bytes as f64 * 8.0) / secs / 1_000_000.0;
     Ok((mbps * 100.0).round() / 100.0)
 }
 
@@ -231,9 +276,10 @@ pub async fn test_upload_via_http_proxy(
     Ok((mbps * 100.0).round() / 100.0)
 }
 
-pub async fn test_all_nodes(
+pub async fn test_all_nodes_with_secret(
     nodes: &[ProxyNode],
     clash_port: Option<u16>,
+    clash_secret: Option<&str>,
     timeout_ms: u64,
     test_url: &str,
     concurrency: usize,
@@ -242,11 +288,18 @@ pub async fn test_all_nodes(
     let mut results = HashMap::new();
     let mut set = JoinSet::new();
     let test_url_owned = test_url.to_string();
+    let secret_owned = clash_secret.map(ToString::to_string);
+    let shared_client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(timeout_ms + 500))
+        .build()
+        .ok();
     let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 64)));
     let max_attempts = retries.clamp(1, 5);
 
     for node in nodes.iter().cloned() {
         let test_url_clone = test_url_owned.clone();
+        let secret_clone = secret_owned.clone();
+        let client_clone = shared_client.clone();
         let sem_clone = Arc::clone(&sem);
         set.spawn(async move {
             let _permit = sem_clone.acquire_owned().await;
@@ -254,7 +307,19 @@ pub async fn test_all_nodes(
             for _ in 0..max_attempts {
                 let res = if let Some(port) = clash_port {
                     let tag = node_tag(&node);
-                    test_node_clash_api(port, &tag, timeout_ms, &test_url_clone).await
+                    if let Some(ref client) = client_clone {
+                        test_node_clash_api_with_client(
+                            client,
+                            port,
+                            &tag,
+                            timeout_ms,
+                            &test_url_clone,
+                            secret_clone.as_deref(),
+                        )
+                        .await
+                    } else {
+                        test_node_clash_api(port, &tag, timeout_ms, &test_url_clone).await
+                    }
                 } else {
                     test_node_tcp(&node.server, node.port, timeout_ms).await
                 };
@@ -287,9 +352,28 @@ pub async fn test_all_nodes(
     results
 }
 
+pub async fn test_all_nodes(
+    nodes: &[ProxyNode],
+    clash_port: Option<u16>,
+    timeout_ms: u64,
+    test_url: &str,
+    concurrency: usize,
+    retries: usize,
+) -> HashMap<String, LatencyTestResult> {
+    test_all_nodes_with_secret(nodes, clash_port, None, timeout_ms, test_url, concurrency, retries)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
-    use super::classify_error;
+    use super::{classify_error, format_host_port};
+
+    #[test]
+    fn format_host_port_brackets_ipv6() {
+        assert_eq!(format_host_port("1.2.3.4", 443), "1.2.3.4:443");
+        assert_eq!(format_host_port("2001:db8::1", 443), "[2001:db8::1]:443");
+        assert_eq!(format_host_port("[2001:db8::1]", 443), "[2001:db8::1]:443");
+    }
 
     #[test]
     fn classifies_tls_errors_as_not_secure() {

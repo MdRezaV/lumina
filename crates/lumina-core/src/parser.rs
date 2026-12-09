@@ -8,30 +8,49 @@ use uuid::Uuid;
 
 use crate::models::{ProxyNode, ProxyProtocol, SubscriptionInfo, TlsSettings, TransportSettings};
 
+const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
+const MAX_PARSED_NODES: usize = 5000;
+
 fn decode_base64_flexible(raw: &str) -> Option<Vec<u8>> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.len() > MAX_SUBSCRIPTION_BYTES {
         return None;
     }
-    STANDARD
-        .decode(trimmed)
-        .or_else(|_| STANDARD_NO_PAD.decode(trimmed))
-        .or_else(|_| URL_SAFE.decode(trimmed))
-        .or_else(|_| URL_SAFE_NO_PAD.decode(trimmed))
-        .ok()
+    let compact: std::borrow::Cow<str> = if trimmed.bytes().any(|b| b.is_ascii_whitespace()) {
+        std::borrow::Cow::Owned(
+            trimmed
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect(),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(trimmed)
+    };
+    let bytes = STANDARD
+        .decode(compact.as_ref())
+        .or_else(|_| STANDARD_NO_PAD.decode(compact.as_ref()))
+        .or_else(|_| URL_SAFE.decode(compact.as_ref()))
+        .or_else(|_| URL_SAFE_NO_PAD.decode(compact.as_ref()))
+        .ok()?;
+    if bytes.len() > MAX_SUBSCRIPTION_BYTES {
+        return None;
+    }
+    Some(bytes)
 }
 
-fn decode_url_component(input: &str) -> String {
-    url::form_urlencoded::parse(input.as_bytes())
-        .map(|(k, v)| {
-            if v.is_empty() {
-                k.into_owned()
-            } else {
-                format!("{k}={v}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("&")
+fn clean_host(host: &str) -> String {
+    host.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string()
+}
+
+fn checked_port(val: u64) -> Option<u16> {
+    if (1..=65535).contains(&val) {
+        Some(val as u16)
+    } else {
+        None
+    }
 }
 
 fn percent_decode(input: &str) -> String {
@@ -79,8 +98,11 @@ fn parse_alpn(val: Option<&String>) -> Vec<String> {
 
 fn parse_vless(line: &str) -> Option<ProxyNode> {
     let url = Url::parse(line).ok()?;
-    let server = url.host_str()?.to_string();
-    let port = url.port()?;
+    let server = clean_host(url.host_str()?);
+    if server.is_empty() {
+        return None;
+    }
+    let port = url.port().filter(|&p| p > 0)?;
     let uuid = percent_decode(url.username());
     if uuid.is_empty() {
         return None;
@@ -130,7 +152,10 @@ fn parse_vless(line: &str) -> Option<ProxyNode> {
         server,
         port,
         uuid_or_password: uuid,
-        method: None,
+        method: params
+            .get("encryption")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none")),
         flow: params.get("flow").filter(|s| !s.is_empty()).cloned(),
         obfs: None,
         obfs_password: None,
@@ -151,10 +176,10 @@ fn parse_vmess(line: &str) -> Option<ProxyNode> {
     let decoded_bytes = decode_base64_flexible(encoded)?;
     let v: Value = serde_json::from_slice(&decoded_bytes).ok()?;
 
-    let server = v.get("add")?.as_str()?.trim().to_string();
+    let server = clean_host(v.get("add")?.as_str()?);
     let port = match v.get("port")? {
-        Value::Number(n) => n.as_u64()? as u16,
-        Value::String(s) => s.trim().parse::<u16>().ok()?,
+        Value::Number(n) => checked_port(n.as_u64()?)?,
+        Value::String(s) => s.trim().parse::<u16>().ok().filter(|&p| p > 0)?,
         _ => return None,
     };
     let uuid = v.get("id")?.as_str()?.trim().to_string();
@@ -239,10 +264,14 @@ fn parse_vmess(line: &str) -> Option<ProxyNode> {
         tls: TlsSettings {
             enabled: tls_enabled,
             server_name: sni,
-            insecure: v
-                .get("allowInsecure")
-                .and_then(|x| x.as_bool())
-                .unwrap_or(false),
+            insecure: match v.get("allowInsecure") {
+                Some(Value::Bool(b)) => *b,
+                Some(Value::Number(n)) => n.as_u64() == Some(1),
+                Some(Value::String(s)) => {
+                    matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+                }
+                _ => false,
+            },
             alpn,
             fingerprint: v
                 .get("fp")
@@ -263,8 +292,14 @@ fn parse_vmess(line: &str) -> Option<ProxyNode> {
 
 fn parse_trojan(line: &str) -> Option<ProxyNode> {
     let url = Url::parse(line).ok()?;
-    let server = url.host_str()?.to_string();
+    let server = clean_host(url.host_str()?);
+    if server.is_empty() {
+        return None;
+    }
     let port = url.port().unwrap_or(443);
+    if port == 0 {
+        return None;
+    }
     let password = percent_decode(url.username());
     if password.is_empty() {
         return None;
@@ -336,20 +371,24 @@ fn parse_shadowsocks(line: &str) -> Option<ProxyNode> {
 
     let (method, password, server, port) = if let Some((userinfo, hostport)) = addr_part.split_once('@')
     {
-        let decoded_userinfo = if userinfo.contains(':') {
-            userinfo.to_string()
+        let userinfo_decoded = percent_decode(userinfo);
+        let decoded_userinfo = if userinfo_decoded.contains(':') {
+            userinfo_decoded
         } else {
-            let bytes = decode_base64_flexible(userinfo)?;
+            let bytes = decode_base64_flexible(&userinfo_decoded)?;
             String::from_utf8(bytes).ok()?
         };
         let (method, password) = decoded_userinfo.split_once(':')?;
         let (server, port_str) = hostport.rsplit_once(':')?;
-        let server_clean = server.trim_start_matches('[').trim_end_matches(']');
-        let port = port_str.parse::<u16>().ok()?;
+        let server_clean = clean_host(server);
+        let port = port_str.parse::<u16>().ok().filter(|&p| p > 0)?;
+        if method.trim().is_empty() || server_clean.is_empty() {
+            return None;
+        }
         (
-            method.to_string(),
+            method.trim().to_string(),
             password.to_string(),
-            server_clean.to_string(),
+            server_clean,
             port,
         )
     } else {
@@ -359,12 +398,15 @@ fn parse_shadowsocks(line: &str) -> Option<ProxyNode> {
         let (userinfo, hostport) = decoded.split_once('@')?;
         let (method, password) = userinfo.split_once(':')?;
         let (server, port_str) = hostport.rsplit_once(':')?;
-        let server_clean = server.trim_start_matches('[').trim_end_matches(']');
-        let port = port_str.parse::<u16>().ok()?;
+        let server_clean = clean_host(server);
+        let port = port_str.parse::<u16>().ok().filter(|&p| p > 0)?;
+        if method.trim().is_empty() || server_clean.is_empty() {
+            return None;
+        }
         (
-            method.to_string(),
+            method.trim().to_string(),
             password.to_string(),
-            server_clean.to_string(),
+            server_clean,
             port,
         )
     };
@@ -406,9 +448,22 @@ fn parse_hysteria2(line: &str) -> Option<ProxyNode> {
         line.to_string()
     };
     let url = Url::parse(&normalized).ok()?;
-    let server = url.host_str()?.to_string();
+    let server = clean_host(url.host_str()?);
+    if server.is_empty() {
+        return None;
+    }
     let port = url.port().unwrap_or(443);
-    let password = percent_decode(url.username());
+    if port == 0 {
+        return None;
+    }
+    let user = percent_decode(url.username());
+    let password = match url.password() {
+        Some(pwd) => format!("{user}:{}", percent_decode(pwd)),
+        None => user,
+    };
+    if password.is_empty() {
+        return None;
+    }
     let params = query_map(&url);
     let name = url
         .fragment()
@@ -452,9 +507,18 @@ fn parse_hysteria2(line: &str) -> Option<ProxyNode> {
 
 fn parse_tuic(line: &str) -> Option<ProxyNode> {
     let url = Url::parse(line).ok()?;
-    let server = url.host_str()?.to_string();
+    let server = clean_host(url.host_str()?);
+    if server.is_empty() {
+        return None;
+    }
     let port = url.port().unwrap_or(443);
+    if port == 0 {
+        return None;
+    }
     let uuid = percent_decode(url.username());
+    if uuid.is_empty() {
+        return None;
+    }
     let password = url.password().map(percent_decode).unwrap_or_default();
     let params = query_map(&url);
     let name = url
@@ -685,8 +749,11 @@ fn parse_singbox_outbound(obj: &Value) -> Option<ProxyNode> {
         _ => return None,
     };
 
-    let server = json_str(obj, "server")?;
-    let port = obj.get("server_port").and_then(|p| p.as_u64())? as u16;
+    let server = clean_host(&json_str(obj, "server")?);
+    if server.is_empty() {
+        return None;
+    }
+    let port = checked_port(obj.get("server_port").and_then(|p| p.as_u64())?)?;
     let name = json_str(obj, "tag").unwrap_or_else(|| format!("{server}:{port}"));
 
     let uuid_or_password = match protocol {
@@ -826,7 +893,12 @@ fn parse_singbox_json(input: &str) -> Option<Vec<ProxyNode>> {
     } else {
         return None;
     };
-    let nodes: Vec<ProxyNode> = outbounds.iter().filter_map(parse_singbox_outbound).collect();
+    let mut nodes: Vec<ProxyNode> = outbounds
+        .iter()
+        .filter_map(parse_singbox_outbound)
+        .take(MAX_PARSED_NODES)
+        .collect();
+    nodes.truncate(MAX_PARSED_NODES);
     if nodes.is_empty() {
         None
     } else {
@@ -835,6 +907,9 @@ fn parse_singbox_json(input: &str) -> Option<Vec<ProxyNode>> {
 }
 
 pub fn parse_content(input: &str) -> Vec<ProxyNode> {
+    if input.len() > MAX_SUBSCRIPTION_BYTES {
+        return Vec::new();
+    }
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -874,8 +949,10 @@ pub fn parse_content(input: &str) -> Vec<ProxyNode> {
         trimmed.to_string()
     };
 
-    let _ = decode_url_component;
-    text.lines().filter_map(parse_single_uri).collect()
+    text.lines()
+        .filter_map(parse_single_uri)
+        .take(MAX_PARSED_NODES)
+        .collect()
 }
 
 pub fn parse_subscription_userinfo(header: &str) -> SubscriptionInfo {
@@ -1037,5 +1114,24 @@ mod tests {
         assert_eq!(detect_country_code("Germany VIP"), Some("DE".to_string()));
         assert_eq!(detect_country_code("NL-Amsterdam-2"), Some("NL".to_string()));
         assert_eq!(detect_country_code("Random Server"), None);
+    }
+
+    #[test]
+    fn parses_ipv6_wrapped_base64_and_rejects_port_zero() {
+        let vless_ipv6 = "vless://11111111-2222-3333-4444-555555555555@[2001:db8::1]:443?security=tls&encryption=mlkem768#IPv6";
+        let nodes = parse_content(vless_ipv6);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].server, "2001:db8::1");
+        assert_eq!(nodes[0].method.as_deref(), Some("mlkem768"));
+
+        // Wrapped multiline base64 subscription
+        let b64 = STANDARD.encode(vless_ipv6);
+        let wrapped = format!("{}\n{}", &b64[..b64.len() / 2], &b64[b64.len() / 2..]);
+        let wrapped_nodes = parse_content(&wrapped);
+        assert_eq!(wrapped_nodes.len(), 1);
+        assert_eq!(wrapped_nodes[0].server, "2001:db8::1");
+
+        // Port 0 must be rejected
+        assert!(parse_content("vless://11111111-2222-3333-4444-555555555555@1.2.3.4:0#Zero").is_empty());
     }
 }

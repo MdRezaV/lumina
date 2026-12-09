@@ -238,13 +238,19 @@ pub(crate) fn build_node_outbound(node: &ProxyNode, settings: &AppSettings) -> V
             obj
         }
         ProxyProtocol::Wireguard => {
-            json!({
+            let peer_pk = node.tls.server_name.as_deref().unwrap_or("");
+            let mut ob = json!({
                 "type": "wireguard",
                 "tag": tag,
                 "server": node.server,
                 "server_port": node.port,
+                "local_address": ["10.0.0.2/32"],
                 "private_key": node.uuid_or_password,
-            })
+            });
+            if !peer_pk.is_empty() {
+                ob["peer_public_key"] = json!(peer_pk);
+            }
+            ob
         }
     };
 
@@ -266,8 +272,33 @@ pub(crate) fn build_node_outbound(node: &ProxyNode, settings: &AppSettings) -> V
     out
 }
 
+pub(crate) fn is_valid_ip_cidr(val: &str) -> bool {
+    let trimmed = val.trim();
+    if let Ok(_ip) = trimmed.parse::<std::net::IpAddr>() {
+        return true;
+    }
+    let Some((ip_part, prefix_part)) = trimmed.split_once('/') else {
+        return false;
+    };
+    let Ok(ip) = ip_part.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix_part.parse::<u8>() else {
+        return false;
+    };
+    match ip {
+        std::net::IpAddr::V4(_) => prefix <= 32,
+        std::net::IpAddr::V6(_) => prefix <= 128,
+    }
+}
+
 pub(crate) fn build_dns_server(tag: &str, raw: &str, detour: Option<&str>) -> Value {
     let trimmed = raw.trim();
+    let domain_fallback = if tag == "direct-dns" {
+        "local-dns"
+    } else {
+        "direct-dns"
+    };
     let mut obj = if trimmed.eq_ignore_ascii_case("local") {
         json!({
             "type": "local",
@@ -285,8 +316,8 @@ pub(crate) fn build_dns_server(tag: &str, raw: &str, detour: Option<&str>) -> Va
                     "server_port": parsed.port().unwrap_or(443),
                     "path": if path.is_empty() { "/dns-query" } else { path }
                 });
-                if host.parse::<std::net::IpAddr>().is_err() && tag != "direct-dns" {
-                    o["domain_resolver"] = json!("direct-dns");
+                if host.parse::<std::net::IpAddr>().is_err() {
+                    o["domain_resolver"] = json!(domain_fallback);
                 }
                 o
             }
@@ -297,8 +328,8 @@ pub(crate) fn build_dns_server(tag: &str, raw: &str, detour: Option<&str>) -> Va
                     "server": host,
                     "server_port": parsed.port().unwrap_or(853)
                 });
-                if host.parse::<std::net::IpAddr>().is_err() && tag != "direct-dns" {
-                    o["domain_resolver"] = json!("direct-dns");
+                if host.parse::<std::net::IpAddr>().is_err() {
+                    o["domain_resolver"] = json!(domain_fallback);
                 }
                 o
             }
@@ -474,7 +505,13 @@ pub fn generate_singbox_config(
 ) -> Value {
     let listen_addr = if settings.allow_lan {
         let host = settings.proxy_listen_host.trim();
-        if host.is_empty() { "0.0.0.0" } else { host }
+        if host.is_empty() {
+            "0.0.0.0"
+        } else if host.parse::<std::net::IpAddr>().is_ok() {
+            host
+        } else {
+            "127.0.0.1"
+        }
     } else {
         "127.0.0.1"
     };
@@ -559,19 +596,27 @@ pub fn generate_singbox_config(
             }
         }
         group_tags.push(tag);
+        let mut known_node_ids: std::collections::HashSet<&str> =
+            profile.nodes.iter().map(|n| n.id.as_str()).collect();
+        for n in &group_nodes {
+            known_node_ids.insert(n.id.as_str());
+        }
+        let mut new_members = Vec::new();
         for member in &plan.members {
-            let known = profile.nodes.iter().any(|n| n.id == member.id)
-                || group_nodes.iter().any(|n| n.id == member.id);
-            if !known {
-                group_nodes.push(member.clone());
+            if known_node_ids.insert(member.id.as_str()) {
+                new_members.push(member.clone());
             }
         }
+        group_nodes.extend(new_members);
     }
 
     let mut selector_outbounds = vec!["auto".to_string()];
     selector_outbounds.extend(group_tags.clone());
     selector_outbounds.extend(all_node_tags.clone());
     selector_outbounds.extend(group_nodes.iter().map(node_tag));
+    if !selector_outbounds.iter().any(|t| t == "direct") {
+        selector_outbounds.push("direct".to_string());
+    }
 
     // Filter candidates for the "auto" (urltest) group by country & max_active_servers
     let mut auto_candidates: Vec<&ProxyNode> = if let Some(ref cc) = settings.preferred_country {
@@ -747,7 +792,13 @@ pub fn generate_singbox_config(
             RuleMatchType::Domain => json!({ "domain": [val] }),
             RuleMatchType::DomainSuffix => json!({ "domain_suffix": [val] }),
             RuleMatchType::DomainKeyword => json!({ "domain_keyword": [val] }),
-            RuleMatchType::IpCidr => json!({ "ip_cidr": [val] }),
+            RuleMatchType::IpCidr => {
+                if is_valid_ip_cidr(val) {
+                    json!({ "ip_cidr": [val] })
+                } else {
+                    continue;
+                }
+            }
             RuleMatchType::Port => {
                 if let Ok(port) = val.parse::<u16>() {
                     json!({ "port": [port] })
@@ -764,14 +815,18 @@ pub fn generate_singbox_config(
         route_rules.push(obj);
     }
 
-    let remote_dns_obj = build_dns_server("remote-dns", &settings.remote_dns, Some("proxy"));
+    let remote_dns_obj = build_dns_server("remote-dns", &settings.remote_dns, Some(route_final.as_str()));
     let direct_dns_obj = build_dns_server("direct-dns", &settings.direct_dns, None);
+    let mut dns_servers = vec![remote_dns_obj, direct_dns_obj.clone()];
+    if direct_dns_obj.get("domain_resolver").is_some() {
+        dns_servers.push(json!({
+            "type": "local",
+            "tag": "local-dns"
+        }));
+    }
 
     let dns_config = json!({
-        "servers": [
-            remote_dns_obj,
-            direct_dns_obj
-        ],
+        "servers": dns_servers,
         "final": "remote-dns",
         "strategy": ipv6_strategy_str(&settings.ipv6_mode),
         "independent_cache": settings.independent_dns_cache
@@ -913,7 +968,7 @@ mod tests {
         assert_eq!(outbounds[0]["tag"], "proxy");
         assert_eq!(outbounds[0]["default"], "node-n1");
         assert_eq!(outbounds[2]["type"], "vless");
-        assert_eq!(outbounds[2]["tls"]["insecure"], true);
+        assert_eq!(outbounds[2]["tls"]["insecure"], false);
         assert_eq!(outbounds[2]["tls"]["reality"]["public_key"], "pbk123");
         assert_eq!(outbounds[3]["type"], "hysteria2");
         assert_eq!(outbounds[3]["obfs"]["type"], "salamander");

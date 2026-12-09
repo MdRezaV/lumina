@@ -1,11 +1,11 @@
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
 use chrono::Utc;
 use serde::Deserialize;
+use tokio::process::Command;
 
 use crate::models::{CoreType, WarpConfig};
 
@@ -37,15 +37,32 @@ struct CfPeer {
     public_key: String,
 }
 
-fn generate_wg_keypair(core_bin: &Path, core_type: &CoreType) -> Result<(String, String), String> {
+fn normalize_wg_key(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let bytes = STANDARD
+        .decode(trimmed)
+        .or_else(|_| STANDARD_NO_PAD.decode(trimmed))
+        .or_else(|_| URL_SAFE.decode(trimmed))
+        .or_else(|_| URL_SAFE_NO_PAD.decode(trimmed))
+        .map_err(|e| format!("Invalid WireGuard key encoding: {e}"))?;
+    if bytes.len() != 32 {
+        return Err(format!("Unexpected WireGuard key length: {} bytes", bytes.len()));
+    }
+    Ok(STANDARD.encode(bytes))
+}
+
+async fn generate_wg_keypair(core_bin: &Path, core_type: &CoreType) -> Result<(String, String), String> {
     let args: &[&str] = match core_type {
         CoreType::SingBox => &["generate", "wg-keypair"],
         CoreType::Xray | CoreType::PattCore => &["x25519"],
     };
-    let output = Command::new(core_bin)
-        .args(args)
-        .output()
-        .map_err(|e| format!("Failed to run keypair generator: {e}"))?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        Command::new(core_bin).args(args).output(),
+    )
+    .await
+    .map_err(|_| "Keypair generation timed out.".to_string())?
+    .map_err(|e| format!("Failed to run keypair generator: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -74,7 +91,7 @@ fn generate_wg_keypair(core_bin: &Path, core_type: &CoreType) -> Result<(String,
     }
 
     match (private_key, public_key) {
-        (Some(priv_k), Some(pub_k)) => Ok((priv_k, pub_k)),
+        (Some(priv_k), Some(pub_k)) => Ok((normalize_wg_key(&priv_k)?, normalize_wg_key(&pub_k)?)),
         _ => Err("Could not parse keypair from core output".to_string()),
     }
 }
@@ -89,7 +106,7 @@ fn ensure_cidr(addr: &str, suffix: &str) -> String {
 }
 
 pub async fn register_warp(core_bin: &Path, core_type: &CoreType) -> Result<WarpConfig, String> {
-    let (private_key, public_key) = generate_wg_keypair(core_bin, core_type)?;
+    let (private_key, public_key) = generate_wg_keypair(core_bin, core_type).await?;
 
     let client = reqwest::Client::builder()
         .user_agent("okhttp/3.12.1")
@@ -148,4 +165,29 @@ pub async fn register_warp(core_bin: &Path, core_type: &CoreType) -> Result<Warp
         reserved,
         mtu: 1280,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ensure_cidr, normalize_wg_key};
+
+    #[test]
+    fn normalizes_url_safe_unpadded_xray_keys_to_standard_padded() {
+        let raw_bytes = [7u8; 32];
+        let url_unpadded = base64::Engine::encode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            raw_bytes,
+        );
+        let std_padded =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, raw_bytes);
+        assert_eq!(normalize_wg_key(&url_unpadded).unwrap(), std_padded);
+        assert_eq!(normalize_wg_key(&std_padded).unwrap(), std_padded);
+        assert!(normalize_wg_key("too-short").is_err());
+    }
+
+    #[test]
+    fn ensure_cidr_appends_suffix_only_when_missing() {
+        assert_eq!(ensure_cidr("172.16.0.2", "/32"), "172.16.0.2/32");
+        assert_eq!(ensure_cidr("172.16.0.2/32", "/32"), "172.16.0.2/32");
+    }
 }

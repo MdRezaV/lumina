@@ -693,7 +693,7 @@ pub struct AppSettings {
     pub custom_xray_path: Option<String>,
     #[serde(default)]
     pub custom_pattcore_path: Option<String>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub allow_insecure: bool,
     #[serde(default = "default_true")]
     pub auto_select: bool,
@@ -812,7 +812,7 @@ impl Default for AppSettings {
             custom_core_path: None,
             custom_xray_path: None,
             custom_pattcore_path: None,
-            allow_insecure: true,
+            allow_insecure: false,
             auto_select: true,
             max_active_servers: 0,
             preferred_country: None,
