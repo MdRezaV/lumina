@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import type { ReactNode, Ref } from "react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 
@@ -77,14 +77,17 @@ export function PageHeader({
 export function PageBody({
   className,
   children,
+  ref,
 }: {
   className?: string
   children: ReactNode
+  ref?: Ref<HTMLDivElement>
 }) {
   return (
     <div
+      ref={ref}
       className={cn(
-        "min-h-0 flex-1 overflow-y-auto",
+        "min-h-0 flex-1 overflow-y-auto overscroll-contain",
         // Room for the mobile bottom bar so the last row of a page is never
         // flush against it.
         "pb-[calc(3.75rem+env(safe-area-inset-bottom))] md:pb-0",

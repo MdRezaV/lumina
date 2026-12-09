@@ -116,8 +116,21 @@ export function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [disablePassword, setDisablePassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
+  const [activeSection, setActiveSection] = useState(SECTIONS[0].id);
+  const pageBodyRef = useRef<HTMLDivElement | null>(null);
   // The mark that shows the copied configuration fades on its own.
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scrollToSection = (id: string) => {
+    setActiveSection(id);
+    const container = pageBodyRef.current;
+    const target = document.getElementById(id);
+    if (!container || !target) return;
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const top = Math.max(0, container.scrollTop + (targetRect.top - containerRect.top) - 16);
+    container.scrollTo({ top, behavior: "auto" });
+  };
 
   useEffect(
     () => () => {
@@ -282,36 +295,54 @@ export function SettingsPage() {
         }
       />
 
-      <PageBody>
+      <PageBody ref={pageBodyRef}>
         <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[180px_minmax(0,1fr)]">
           {/* ------------------------------------------------ index */}
           <nav
             className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 lg:hidden"
             aria-label="Settings sections"
           >
-            {SECTIONS.map((section) => (
-              <a
-                key={section.id}
-                href={`#${section.id}`}
-                className="inline-flex min-h-8 shrink-0 items-center rounded-full border border-hairline px-3 text-[13px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              >
-                {section.label}
-              </a>
-            ))}
+            {SECTIONS.map((section) => {
+              const active = activeSection === section.id;
+              return (
+                <button
+                  key={section.id}
+                  type="button"
+                  onClick={() => scrollToSection(section.id)}
+                  aria-current={active ? "location" : undefined}
+                  className={`inline-flex min-h-8 shrink-0 items-center rounded-full border px-3 text-[13px] whitespace-nowrap transition-colors ${
+                    active
+                      ? "border-primary bg-primary/10 font-medium text-foreground"
+                      : "border-hairline text-muted-foreground hover:bg-muted hover:text-foreground"
+                  }`}
+                >
+                  {section.label}
+                </button>
+              );
+            })}
           </nav>
 
           <nav className="hidden lg:block" aria-label="Settings sections">
             <ul className="sticky top-2 flex flex-col gap-0.5">
-              {SECTIONS.map((section) => (
-                <li key={section.id}>
-                  <a
-                    href={`#${section.id}`}
-                    className="block rounded-md px-2.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  >
-                    {section.label}
-                  </a>
-                </li>
-              ))}
+              {SECTIONS.map((section) => {
+                const active = activeSection === section.id;
+                return (
+                  <li key={section.id}>
+                    <button
+                      type="button"
+                      onClick={() => scrollToSection(section.id)}
+                      aria-current={active ? "location" : undefined}
+                      className={`block w-full rounded-md px-2.5 py-1.5 text-left text-[13px] transition-colors ${
+                        active
+                          ? "bg-accent font-medium text-accent-foreground"
+                          : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                      }`}
+                    >
+                      {section.label}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </nav>
 
