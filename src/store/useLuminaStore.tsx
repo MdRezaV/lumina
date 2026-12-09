@@ -126,6 +126,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   speedTestDownloadUrl: "https://speed.cloudflare.com/__down?bytes={bytes}",
   speedTestUploadUrl: "https://speed.cloudflare.com/__up",
   subscriptionUserAgent: "Lumina/0.1.0",
+  dnsRules: [],
+  ruleSets: [],
+  killSwitchEnabled: false,
 };
 
 const VALID_TABS: NavTab[] = [

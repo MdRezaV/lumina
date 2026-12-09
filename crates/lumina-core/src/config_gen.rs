@@ -806,6 +806,8 @@ pub fn generate_singbox_config(
                     continue;
                 }
             }
+            RuleMatchType::ProcessName => json!({ "process_name": [val] }),
+            RuleMatchType::ProcessPath => json!({ "process_path": [val] }),
         };
         match rule.action {
             RuleAction::Proxy => obj["outbound"] = json!("proxy"),
@@ -813,6 +815,30 @@ pub fn generate_singbox_config(
             RuleAction::Block => obj["action"] = json!("reject"),
         }
         route_rules.push(obj);
+    }
+
+    let mut rule_sets_cfg = Vec::new();
+    for rs in settings
+        .rule_sets
+        .iter()
+        .filter(|r| r.enabled && !r.tag.trim().is_empty() && !r.url.trim().is_empty())
+    {
+        let fmt = if rs.format == "source" { "source" } else { "binary" };
+        rule_sets_cfg.push(json!({
+            "tag": rs.tag.trim(),
+            "type": "remote",
+            "format": fmt,
+            "url": rs.url.trim(),
+            "download_detour": "proxy",
+            "update_interval": format!("{}h", rs.update_interval_hours.max(1)),
+        }));
+        let mut rule_obj = json!({ "rule_set": [rs.tag.trim()] });
+        match rs.action {
+            RuleAction::Proxy => rule_obj["outbound"] = json!("proxy"),
+            RuleAction::Direct => rule_obj["outbound"] = json!("direct"),
+            RuleAction::Block => rule_obj["action"] = json!("reject"),
+        }
+        route_rules.push(rule_obj);
     }
 
     let remote_dns_obj = build_dns_server("remote-dns", &settings.remote_dns, Some(route_final.as_str()));
@@ -825,12 +851,48 @@ pub fn generate_singbox_config(
         }));
     }
 
-    let dns_config = json!({
+    let mut dns_rules = Vec::new();
+    for (idx, dr) in settings
+        .dns_rules
+        .iter()
+        .filter(|d| d.enabled && !d.domain_suffix.trim().is_empty())
+        .enumerate()
+    {
+        let srv = dr.server.trim();
+        let target_tag = if srv == "direct" || srv == "direct-dns" {
+            "direct-dns".to_string()
+        } else if srv.is_empty() || srv == "remote" || srv == "remote-dns" {
+            "remote-dns".to_string()
+        } else {
+            let custom_tag = format!("custom-dns-{idx}");
+            dns_servers.push(build_dns_server(&custom_tag, srv, Some(route_final.as_str())));
+            custom_tag
+        };
+        dns_rules.push(json!({
+            "domain_suffix": [dr.domain_suffix.trim()],
+            "server": target_tag,
+        }));
+    }
+
+    let mut dns_config = json!({
         "servers": dns_servers,
         "final": "remote-dns",
         "strategy": ipv6_strategy_str(&settings.ipv6_mode),
         "independent_cache": settings.independent_dns_cache
     });
+    if !dns_rules.is_empty() {
+        dns_config["rules"] = json!(dns_rules);
+    }
+
+    let mut route_obj = json!({
+        "rules": route_rules,
+        "auto_detect_interface": true,
+        "default_domain_resolver": "direct-dns",
+        "final": route_final
+    });
+    if !rule_sets_cfg.is_empty() {
+        route_obj["rule_set"] = json!(rule_sets_cfg);
+    }
 
     let mut cfg = json!({
         "log": {
@@ -840,12 +902,7 @@ pub fn generate_singbox_config(
         "dns": dns_config,
         "inbounds": inbounds,
         "outbounds": outbounds,
-        "route": {
-            "rules": route_rules,
-            "auto_detect_interface": true,
-            "default_domain_resolver": "direct-dns",
-            "final": route_final
-        },
+        "route": route_obj,
         "experimental": {
             "clash_api": {
                 "external_controller": format!("127.0.0.1:{}", settings.clash_api_port)
@@ -1171,5 +1228,42 @@ mod tests {
             .unwrap()
             .iter()
             .any(|o| o["tag"] == "extra-security-out"));
+    }
+
+    #[test]
+    fn emits_process_rules_split_dns_and_rule_sets() {
+        let profile = sample_profile();
+        let mut settings = AppSettings::default();
+        settings.dns_rules = vec![crate::models::DnsRule {
+            id: "d1".into(),
+            enabled: true,
+            domain_suffix: "corp.internal".into(),
+            server: "direct".into(),
+        }];
+        settings.rule_sets = vec![crate::models::RuleSetSubscription {
+            id: "rs1".into(),
+            tag: "oisd-ads".into(),
+            name: "OISD".into(),
+            url: "https://example.com/oisd.srs".into(),
+            format: "binary".into(),
+            action: RuleAction::Block,
+            enabled: true,
+            update_interval_hours: 24,
+            last_updated: None,
+        }];
+        let rules = vec![RouteRule {
+            id: "r1".into(),
+            enabled: true,
+            match_type: RuleMatchType::ProcessName,
+            value: "firefox".into(),
+            action: RuleAction::Direct,
+            note: None,
+        }];
+        let cfg = generate_singbox_config(&profile, &[], &settings, &rules, &[], None);
+        let cfg_str = cfg.to_string();
+        assert!(cfg_str.contains("\"process_name\":[\"firefox\"]"));
+        assert!(cfg_str.contains("\"domain_suffix\":[\"corp.internal\"]"));
+        assert!(cfg_str.contains("\"tag\":\"oisd-ads\""));
+        assert!(cfg_str.contains("\"rule_set\":[\"oisd-ads\"]"));
     }
 }

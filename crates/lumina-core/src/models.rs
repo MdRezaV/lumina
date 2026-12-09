@@ -392,6 +392,39 @@ pub enum RuleMatchType {
     DomainKeyword,
     IpCidr,
     Port,
+    ProcessName,
+    ProcessPath,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsRule {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub domain_suffix: String,
+    pub server: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleSetSubscription {
+    pub id: String,
+    pub tag: String,
+    pub name: String,
+    pub url: String,
+    pub format: String,
+    pub action: RuleAction,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_rule_set_interval_hours")]
+    pub update_interval_hours: u32,
+    #[serde(default)]
+    pub last_updated: Option<String>,
+}
+
+fn default_rule_set_interval_hours() -> u32 {
+    24
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -774,6 +807,12 @@ pub struct AppSettings {
     pub speed_test_upload_url: String,
     #[serde(default = "default_subscription_ua")]
     pub subscription_user_agent: String,
+    #[serde(default)]
+    pub dns_rules: Vec<DnsRule>,
+    #[serde(default)]
+    pub rule_sets: Vec<RuleSetSubscription>,
+    #[serde(default)]
+    pub kill_switch_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -846,6 +885,9 @@ impl Default for AppSettings {
             speed_test_download_url: default_speed_download_url(),
             speed_test_upload_url: default_speed_upload_url(),
             subscription_user_agent: default_subscription_ua(),
+            dns_rules: Vec::new(),
+            rule_sets: Vec::new(),
+            kill_switch_enabled: false,
         }
     }
 }
@@ -1160,4 +1202,51 @@ pub struct RouteTestResult {
     pub matched_source: String,
     pub outbound_label: String,
     pub path: Vec<RouteTestStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeakTestEndpoint {
+    pub ip: Option<String>,
+    pub country: Option<String>,
+    pub org: Option<String>,
+    pub latency_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeakTestResult {
+    pub proxied: LeakTestEndpoint,
+    pub direct: LeakTestEndpoint,
+    pub ip_changed: bool,
+    pub dns_servers: Vec<String>,
+    pub remote_dns: String,
+    pub direct_dns: String,
+    pub fake_ip: bool,
+    pub tun_mode: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KillSwitchStatus {
+    pub enabled: bool,
+    pub active: bool,
+    pub supported: bool,
+    pub backend: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanShareInfo {
+    pub setup_id: String,
+    pub setup_name: String,
+    pub allow_lan: bool,
+    pub listen_host: String,
+    pub lan_ips: Vec<String>,
+    pub mixed_port: u16,
+    pub http_port: u16,
+    pub socks_uri: String,
+    pub http_uri: String,
 }

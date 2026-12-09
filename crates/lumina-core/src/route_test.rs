@@ -178,6 +178,7 @@ pub fn match_rule(
         }
         RuleMatchType::IpCidr => ip.map(|addr| match_ip_cidr(val, addr)).unwrap_or(false),
         RuleMatchType::Port => port.map(|p| match_port(val, p)).unwrap_or(false),
+        RuleMatchType::ProcessName | RuleMatchType::ProcessPath => false,
     }
 }
 

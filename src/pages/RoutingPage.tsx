@@ -14,11 +14,13 @@ import { api } from "../lib/tauri";
 import { loadUiState, saveUiState } from "../lib/uiState";
 import { useLumina } from "../store/useLuminaStore";
 import type {
+  DnsRule,
   RegionPreset,
   RouteRule,
   RouteTestResult,
   RuleAction,
   RuleMatchType,
+  RuleSetSubscription,
 } from "../types/lumina";
 
 const REGION_PRESETS: { id: RegionPreset; label: string; desc: string }[] = [
@@ -35,6 +37,45 @@ const MATCH_TYPES: { value: RuleMatchType; label: string }[] = [
   { value: "domainKeyword", label: "Domain keyword" },
   { value: "ipCidr", label: "IP CIDR" },
   { value: "port", label: "Port" },
+  { value: "processName", label: "App / process name (TUN)" },
+  { value: "processPath", label: "Process path (TUN)" },
+];
+
+const RULE_SET_PRESETS: {
+  name: string;
+  tag: string;
+  url: string;
+  format: "binary" | "source";
+  action: RuleAction;
+}[] = [
+  {
+    name: "OISD Ad Block",
+    tag: "oisd-big",
+    url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
+    format: "binary",
+    action: "block",
+  },
+  {
+    name: "GeoSite Iran",
+    tag: "geosite-ir",
+    url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-ir.srs",
+    format: "binary",
+    action: "direct",
+  },
+  {
+    name: "GeoSite China",
+    tag: "geosite-cn",
+    url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+    format: "binary",
+    action: "direct",
+  },
+  {
+    name: "GeoSite Russia",
+    tag: "geosite-ru",
+    url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs",
+    format: "binary",
+    action: "direct",
+  },
 ];
 
 const ACTIONS: { value: RuleAction; label: string }[] = [
@@ -44,8 +85,15 @@ const ACTIONS: { value: RuleAction; label: string }[] = [
 ];
 
 export function RoutingPage() {
-  const { setups, defaultSetup, saveRouteRules, updateSetup, showToast } =
-    useLumina();
+  const {
+    setups,
+    defaultSetup,
+    saveRouteRules,
+    updateSetup,
+    settings,
+    saveSettings,
+    showToast,
+  } = useLumina();
 
   const [setupId, setSetupId] = useState<string | null>(() =>
     loadUiState("routing.setup")
@@ -58,6 +106,12 @@ export function RoutingPage() {
   const [testPort, setTestPort] = useState("");
   const [testingRoute, setTestingRoute] = useState(false);
   const [testResult, setTestResult] = useState<RouteTestResult | null>(null);
+  const [rsName, setRsName] = useState("");
+  const [rsUrl, setRsUrl] = useState("");
+  const [rsAction, setRsAction] = useState<RuleAction>("block");
+  const [rsFormat, setRsFormat] = useState<"binary" | "source">("binary");
+  const [dnsDomain, setDnsDomain] = useState("");
+  const [dnsServer, setDnsServer] = useState("direct");
 
   // The rules belong to a setup. The default one is the one shown first.
   useEffect(() => {
@@ -145,6 +199,84 @@ export function RoutingPage() {
     } finally {
       setTestingRoute(false);
     }
+  };
+
+  const ruleSets = settings.ruleSets ?? [];
+  const dnsRules = settings.dnsRules ?? [];
+
+  const saveRuleSets = async (next: RuleSetSubscription[]) => {
+    try {
+      await saveSettings({ ...settings, ruleSets: next });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const handleAddRuleSet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rsName.trim() || !rsUrl.trim()) return;
+    const tag = rsName
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-|-$/g, "") || `rs-${Date.now().toString(36)}`;
+    const next: RuleSetSubscription = {
+      id: crypto.randomUUID(),
+      tag,
+      name: rsName.trim(),
+      url: rsUrl.trim(),
+      format: rsFormat,
+      action: rsAction,
+      enabled: true,
+      updateIntervalHours: 24,
+      lastUpdated: null,
+    };
+    await saveRuleSets([...ruleSets, next]);
+    setRsName("");
+    setRsUrl("");
+    showToast("Rule-set subscription added", "success");
+  };
+
+  const handleAddPresetRuleSet = async (preset: (typeof RULE_SET_PRESETS)[number]) => {
+    if (ruleSets.some((r) => r.tag === preset.tag)) {
+      showToast(`${preset.name} is already added`, "info");
+      return;
+    }
+    const next: RuleSetSubscription = {
+      id: crypto.randomUUID(),
+      tag: preset.tag,
+      name: preset.name,
+      url: preset.url,
+      format: preset.format,
+      action: preset.action,
+      enabled: true,
+      updateIntervalHours: 24,
+      lastUpdated: null,
+    };
+    await saveRuleSets([...ruleSets, next]);
+    showToast(`Added ${preset.name}`, "success");
+  };
+
+  const saveDnsRules = async (next: DnsRule[]) => {
+    try {
+      await saveSettings({ ...settings, dnsRules: next });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const handleAddDnsRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dnsDomain.trim()) return;
+    const next: DnsRule = {
+      id: crypto.randomUUID(),
+      enabled: true,
+      domainSuffix: dnsDomain.trim(),
+      server: dnsServer.trim() || "direct",
+    };
+    await saveDnsRules([...dnsRules, next]);
+    setDnsDomain("");
+    showToast("Split DNS rule added", "success");
   };
 
   return (
@@ -438,6 +570,215 @@ export function RoutingPage() {
                         ))}
                       </div>
                     )}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </section>
+
+          <section className="flex flex-col gap-3">
+            <h2 className="text-[11px] font-medium text-muted-foreground">
+              Rule-set subscriptions (SRS / Geosite)
+            </h2>
+            <Card className="gap-0 py-0">
+              <CardContent className="flex flex-col gap-4 p-5">
+                <div className="flex flex-wrap gap-2">
+                  {RULE_SET_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.tag}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void handleAddPresetRuleSet(preset)}
+                    >
+                      <Plus className="size-3.5" aria-hidden="true" />
+                      {preset.name}
+                    </Button>
+                  ))}
+                </div>
+
+                <form
+                  onSubmit={handleAddRuleSet}
+                  className="grid gap-3 md:grid-cols-[160px_minmax(0,1fr)_120px_120px_auto] md:items-end"
+                >
+                  <Field>
+                    <FieldLabel htmlFor="rs-name">Name</FieldLabel>
+                    <Input
+                      id="rs-name"
+                      value={rsName}
+                      onChange={(e) => setRsName(e.target.value)}
+                      placeholder="Custom blocklist"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="rs-url">Remote .srs / .json URL</FieldLabel>
+                    <Input
+                      id="rs-url"
+                      value={rsUrl}
+                      onChange={(e) => setRsUrl(e.target.value)}
+                      placeholder="https://example.com/list.srs"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel>Format</FieldLabel>
+                    <SelectField
+                      value={rsFormat}
+                      onValueChange={(v) => setRsFormat(v as "binary" | "source")}
+                      options={[
+                        { value: "binary", label: "Binary (.srs)" },
+                        { value: "source", label: "Source (.json)" },
+                      ]}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel>Action</FieldLabel>
+                    <SelectField
+                      value={rsAction}
+                      onValueChange={(v) => setRsAction(v as RuleAction)}
+                      options={ACTIONS}
+                    />
+                  </Field>
+                  <Button type="submit" disabled={!rsName.trim() || !rsUrl.trim()}>
+                    <Plus className="size-4" aria-hidden="true" />
+                    Add
+                  </Button>
+                </form>
+
+                {ruleSets.length > 0 && (
+                  <div className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline">
+                    {ruleSets.map((rs) => (
+                      <div
+                        key={rs.id}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <Switch
+                            checked={rs.enabled}
+                            onCheckedChange={(checked) =>
+                              void saveRuleSets(
+                                ruleSets.map((item) =>
+                                  item.id === rs.id
+                                    ? { ...item, enabled: checked }
+                                    : item
+                                )
+                              )
+                            }
+                            aria-label={`Enable rule-set ${rs.name}`}
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate text-[13px] font-medium">
+                              {rs.name}
+                            </div>
+                            <div className="truncate font-mono text-[11px] text-muted-foreground">
+                              {rs.url}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Badge variant="outline">{rs.action}</Badge>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Delete rule-set ${rs.name}`}
+                            onClick={() =>
+                              void saveRuleSets(
+                                ruleSets.filter((item) => item.id !== rs.id)
+                              )
+                            }
+                            className="text-muted-foreground hover:text-danger"
+                          >
+                            <Trash2 aria-hidden="true" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </section>
+
+          <section className="flex flex-col gap-3">
+            <h2 className="text-[11px] font-medium text-muted-foreground">
+              Split DNS rules
+            </h2>
+            <Card className="gap-0 py-0">
+              <CardContent className="flex flex-col gap-4 p-5">
+                <form
+                  onSubmit={handleAddDnsRule}
+                  className="grid gap-3 md:grid-cols-[minmax(0,1fr)_220px_auto] md:items-end"
+                >
+                  <Field>
+                    <FieldLabel htmlFor="dns-domain">Domain suffix</FieldLabel>
+                    <Input
+                      id="dns-domain"
+                      value={dnsDomain}
+                      onChange={(e) => setDnsDomain(e.target.value)}
+                      placeholder="corp.internal or ir"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="dns-server">Resolver (direct / remote / DoH URL)</FieldLabel>
+                    <Input
+                      id="dns-server"
+                      value={dnsServer}
+                      onChange={(e) => setDnsServer(e.target.value)}
+                      placeholder="direct"
+                    />
+                  </Field>
+                  <Button type="submit" disabled={!dnsDomain.trim()}>
+                    <Plus className="size-4" aria-hidden="true" />
+                    Add DNS rule
+                  </Button>
+                </form>
+
+                {dnsRules.length > 0 && (
+                  <div className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline">
+                    {dnsRules.map((dr) => (
+                      <div
+                        key={dr.id}
+                        className="flex items-center justify-between gap-3 px-4 py-3"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <Switch
+                            checked={dr.enabled}
+                            onCheckedChange={(checked) =>
+                              void saveDnsRules(
+                                dnsRules.map((item) =>
+                                  item.id === dr.id
+                                    ? { ...item, enabled: checked }
+                                    : item
+                                )
+                              )
+                            }
+                            aria-label={`Enable DNS rule for ${dr.domainSuffix}`}
+                          />
+                          <span className="truncate font-mono text-[13px]">
+                            {dr.domainSuffix}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Badge variant="secondary" className="font-mono text-[11px]">
+                            {dr.server}
+                          </Badge>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Delete DNS rule for ${dr.domainSuffix}`}
+                            onClick={() =>
+                              void saveDnsRules(
+                                dnsRules.filter((item) => item.id !== dr.id)
+                              )
+                            }
+                            className="text-muted-foreground hover:text-danger"
+                          >
+                            <Trash2 aria-hidden="true" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </CardContent>

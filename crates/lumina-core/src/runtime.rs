@@ -28,10 +28,11 @@ use crate::latency::{
 use crate::models::{
     ActiveAutoNode, ActiveConnection, ActiveConnectionsSnapshot, AppSettings, BootstrapState,
     ChainConfig, ChainMode, ChainStatus, ConnectionSnapshot, ConnectionStatus, CoreInfo, CoreType,
-    GroupAutoPolicy, GroupKind, GroupView, LatencyTestResult, LogEntry, LogLevel, LuminaEvent,
-    PersistedState, Profile, ProxyGroup, ProxyMode, ProxyNode, RouteRule, RouteTestResult,
-    ServerRef, ServiceStatus, Setup, SetupView, SpeedTestDirection, SpeedTestNodeResult,
-    SpeedTestProgress, SubscriptionInfo, WarpConfig, XrayGroupPlan,
+    GroupAutoPolicy, GroupKind, GroupView, KillSwitchStatus, LanShareInfo, LatencyTestResult,
+    LeakTestEndpoint, LeakTestResult, LogEntry, LogLevel, LuminaEvent, PersistedState, Profile,
+    ProxyGroup, ProxyMode, ProxyNode, RouteRule, RouteTestResult, ServerRef, ServiceStatus, Setup,
+    SetupView, SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo,
+    WarpConfig, XrayGroupPlan,
 };
 use crate::parser::{
     decode_profile_title, detect_country_code, parse_content, parse_subscription_userinfo,
@@ -4569,6 +4570,173 @@ impl LuminaRuntime {
             &graph,
             &settings,
         ))
+    }
+
+    pub async fn run_leak_test(&self, setup_id: Option<String>) -> Result<LeakTestResult, String> {
+        let setup = self.resolve_target_setup(setup_id).await?;
+        let settings = self.settings.lock().await.clone();
+        let http_port = setup.http_port;
+
+        let probe_endpoint = |via_proxy: bool| async move {
+            let started = std::time::Instant::now();
+            let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(5));
+            if via_proxy {
+                let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{http_port}"))
+                    .map_err(|e| e.to_string());
+                match proxy {
+                    Ok(p) => builder = builder.proxy(p),
+                    Err(e) => {
+                        return LeakTestEndpoint {
+                            ip: None,
+                            country: None,
+                            org: None,
+                            latency_ms: None,
+                            error: Some(e),
+                        }
+                    }
+                }
+            }
+            let client = match builder.build() {
+                Ok(c) => c,
+                Err(e) => {
+                    return LeakTestEndpoint {
+                        ip: None,
+                        country: None,
+                        org: None,
+                        latency_ms: None,
+                        error: Some(e.to_string()),
+                    }
+                }
+            };
+            match client.get("https://ipwho.is/").send().await {
+                Ok(resp) => {
+                    let latency_ms = started.elapsed().as_millis() as u64;
+                    match resp.json::<serde_json::Value>().await {
+                        Ok(v) => LeakTestEndpoint {
+                            ip: v.get("ip").and_then(|s| s.as_str()).map(ToString::to_string),
+                            country: v
+                                .get("country")
+                                .and_then(|s| s.as_str())
+                                .map(ToString::to_string),
+                            org: v
+                                .get("connection")
+                                .and_then(|c| c.get("isp"))
+                                .and_then(|s| s.as_str())
+                                .map(ToString::to_string),
+                            latency_ms: Some(latency_ms),
+                            error: None,
+                        },
+                        Err(e) => LeakTestEndpoint {
+                            ip: None,
+                            country: None,
+                            org: None,
+                            latency_ms: Some(latency_ms),
+                            error: Some(e.to_string()),
+                        },
+                    }
+                }
+                Err(e) => LeakTestEndpoint {
+                    ip: None,
+                    country: None,
+                    org: None,
+                    latency_ms: None,
+                    error: Some(e.to_string()),
+                },
+            }
+        };
+
+        let (proxied, direct) = tokio::join!(probe_endpoint(true), probe_endpoint(false));
+        let ip_changed = match (&proxied.ip, &direct.ip) {
+            (Some(a), Some(b)) => a != b,
+            _ => false,
+        };
+
+        let mut dns_servers = Vec::new();
+        if let Ok(resolv) = std::fs::read_to_string("/etc/resolv.conf") {
+            for line in resolv.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("nameserver") {
+                    let ns = rest.trim();
+                    if !ns.is_empty() {
+                        dns_servers.push(ns.to_string());
+                    }
+                }
+            }
+        }
+
+        Ok(LeakTestResult {
+            proxied,
+            direct,
+            ip_changed,
+            dns_servers,
+            remote_dns: settings.remote_dns,
+            direct_dns: settings.direct_dns,
+            fake_ip: settings.fake_ip,
+            tun_mode: settings.proxy_mode == ProxyMode::Tun,
+        })
+    }
+
+    pub async fn get_lan_share_info(
+        &self,
+        setup_id: Option<String>,
+    ) -> Result<LanShareInfo, String> {
+        let setup = self.resolve_target_setup(setup_id).await?;
+        let settings = self.settings.lock().await.clone();
+        let mut lan_ips = Vec::new();
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect("8.8.8.8:80").is_ok() {
+                if let Ok(local) = sock.local_addr() {
+                    let ip_str = local.ip().to_string();
+                    if !ip_str.starts_with("127.") {
+                        lan_ips.push(ip_str);
+                    }
+                }
+            }
+        }
+        let host = lan_ips
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        let socks_uri = format!("socks5://{host}:{}", setup.mixed_port);
+        let http_uri = format!("http://{host}:{}", setup.http_port);
+        Ok(LanShareInfo {
+            setup_id: setup.id,
+            setup_name: setup.name,
+            allow_lan: settings.allow_lan || setup.listen_host == "0.0.0.0",
+            listen_host: setup.listen_host,
+            lan_ips,
+            mixed_port: setup.mixed_port,
+            http_port: setup.http_port,
+            socks_uri,
+            http_uri,
+        })
+    }
+
+    pub async fn get_kill_switch_status(&self) -> KillSwitchStatus {
+        let enabled = self.settings.lock().await.kill_switch_enabled;
+        crate::kill_switch::kill_switch_status(enabled)
+    }
+
+    pub async fn set_kill_switch(&self, enabled: bool) -> Result<KillSwitchStatus, String> {
+        let allowed_ips: Vec<String> = {
+            let profiles = self.profiles.lock().await;
+            profiles
+                .iter()
+                .flat_map(|p| p.nodes.iter().map(|n| n.server.clone()))
+                .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
+                .collect()
+        };
+        let status = if enabled {
+            crate::kill_switch::apply_kill_switch(&allowed_ips)?
+        } else {
+            crate::kill_switch::clear_kill_switch()?
+        };
+        {
+            let mut settings = self.settings.lock().await;
+            settings.kill_switch_enabled = enabled;
+            self.storage.save_settings(&settings)?;
+        }
+        Ok(status)
     }
 }
 

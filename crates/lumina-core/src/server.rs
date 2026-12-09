@@ -745,6 +745,36 @@ async fn handle_command(
                 Err(e) => Err(e),
             }
         }
+        "run_leak_test" => {
+            let setup_id = args
+                .get("setupId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            rt.run_leak_test(setup_id)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+        }
+        "get_lan_share_info" => {
+            let setup_id = args
+                .get("setupId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            rt.get_lan_share_info(setup_id)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+        }
+        "get_kill_switch_status" => serde_json::to_value(rt.get_kill_switch_status().await)
+            .map_err(|e| e.to_string()),
+        "set_kill_switch" => {
+            let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            rt.set_kill_switch(enabled)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+        }
         other => Err(format!("Unknown command: {other}")),
     };
 

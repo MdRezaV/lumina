@@ -71,7 +71,28 @@ export type RuleMatchType =
   | "domainSuffix"
   | "domainKeyword"
   | "ipCidr"
-  | "port";
+  | "port"
+  | "processName"
+  | "processPath";
+
+export interface DnsRule {
+  id: string;
+  enabled: boolean;
+  domainSuffix: string;
+  server: string;
+}
+
+export interface RuleSetSubscription {
+  id: string;
+  tag: string;
+  name: string;
+  url: string;
+  format: "binary" | "source" | string;
+  action: RuleAction;
+  enabled: boolean;
+  updateIntervalHours: number;
+  lastUpdated?: string | null;
+}
 export type RuleAction = "proxy" | "direct" | "block";
 export type ThemeMode = "system" | "dark" | "light" | "black";
 
@@ -243,6 +264,9 @@ export interface AppSettings {
   speedTestDownloadUrl: string;
   speedTestUploadUrl: string;
   subscriptionUserAgent: string;
+  dnsRules?: DnsRule[];
+  ruleSets?: RuleSetSubscription[];
+  killSwitchEnabled?: boolean;
 }
 
 export type ConnectionStatus =
@@ -627,5 +651,44 @@ export interface TraySnapshot {
 export interface TrayActionEvent {
   action: "toggleConnect" | "toggleSetup";
   setupId?: string;
+}
+
+export interface LeakTestEndpoint {
+  ip?: string | null;
+  country?: string | null;
+  org?: string | null;
+  latencyMs?: number | null;
+  error?: string | null;
+}
+
+export interface LeakTestResult {
+  proxied: LeakTestEndpoint;
+  direct: LeakTestEndpoint;
+  ipChanged: boolean;
+  dnsServers: string[];
+  remoteDns: string;
+  directDns: string;
+  fakeIp: boolean;
+  tunMode: boolean;
+}
+
+export interface KillSwitchStatus {
+  enabled: boolean;
+  active: boolean;
+  supported: boolean;
+  backend: string;
+  detail: string;
+}
+
+export interface LanShareInfo {
+  setupId: string;
+  setupName: string;
+  allowLan: boolean;
+  listenHost: string;
+  lanIps: string[];
+  mixedPort: number;
+  httpPort: number;
+  socksUri: string;
+  httpUri: string;
 }
 

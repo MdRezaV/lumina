@@ -720,6 +720,9 @@ pub fn generate_xray_config(
                     continue;
                 }
             }
+            RuleMatchType::ProcessName | RuleMatchType::ProcessPath => {
+                continue;
+            }
         };
         obj[target_key] = json!(target);
         route_rules.push(obj);

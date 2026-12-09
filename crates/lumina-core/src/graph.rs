@@ -1950,6 +1950,8 @@ pub fn compile_graph_to_singbox(
                             continue;
                         }
                     }
+                    RuleMatchType::ProcessName => json!({ "process_name": [val] }),
+                    RuleMatchType::ProcessPath => json!({ "process_path": [val] }),
                 };
                 match rule.target.as_str() {
                     "block" => obj["action"] = json!("reject"),
@@ -2566,6 +2568,9 @@ pub fn compile_graph_to_xray(
                         } else {
                             continue;
                         }
+                    }
+                    RuleMatchType::ProcessName | RuleMatchType::ProcessPath => {
+                        continue;
                     }
                 };
                 set_xray_target(&mut obj, target, &compiler.balancer_tags);

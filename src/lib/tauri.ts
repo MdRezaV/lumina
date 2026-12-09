@@ -13,7 +13,10 @@ import type {
   GroupKind,
   GroupView,
   GraphSaveResult,
+  KillSwitchStatus,
+  LanShareInfo,
   LatencyTestResult,
+  LeakTestResult,
   LogEntry,
   Profile,
   RouteRule,
@@ -463,6 +466,14 @@ export const api = {
     callCommand<void>("close_all_connections", { setupId }),
   testRoute: (query: string, setupId?: string, port?: number) =>
     callCommand<RouteTestResult>("test_route", { query, setupId, port }),
+  runLeakTest: (setupId?: string) =>
+    callCommand<LeakTestResult>("run_leak_test", { setupId }),
+  getLanShareInfo: (setupId?: string) =>
+    callCommand<LanShareInfo>("get_lan_share_info", { setupId }),
+  getKillSwitchStatus: () =>
+    callCommand<KillSwitchStatus>("get_kill_switch_status"),
+  setKillSwitch: (enabled: boolean) =>
+    callCommand<KillSwitchStatus>("set_kill_switch", { enabled }),
 };
 
 // Shared SSE client for /api/events

@@ -15,6 +15,7 @@ import {
   Square,
 } from "lucide-react"
 import { PageBody, PageHeader } from "../components/PageHeader"
+import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { Card, CardContent } from "../components/ui/card"
 import {
@@ -41,6 +42,7 @@ import type {
   AppSettings,
   CoreLogLevel,
   CoreType,
+  KillSwitchStatus,
   MuxProtocol,
   ThemeMode,
 } from "../types/lumina";
@@ -455,6 +457,8 @@ export function SettingsPage() {
                       />
                     </Field>
                   )}
+
+                  <KillSwitchSettingRow />
                 </div>
 
                 <div className="flex flex-col gap-4 border-t border-hairline pt-5">
@@ -1718,5 +1722,59 @@ export function SettingsPage() {
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+function KillSwitchSettingRow() {
+  const { showToast } = useLumina();
+  const [status, setStatus] = useState<KillSwitchStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    void api
+      .getKillSwitchStatus()
+      .then(setStatus)
+      .catch(() => {});
+  }, []);
+
+  const handleToggle = async (enabled: boolean) => {
+    setBusy(true);
+    try {
+      const next = await api.setKillSwitch(enabled);
+      setStatus(next);
+      showToast(
+        enabled ? "Kill switch enabled" : "Kill switch disabled",
+        "success"
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Field orientation="horizontal" className="items-center justify-between gap-6 py-3">
+      <FieldContent>
+        <div className="flex items-center gap-2">
+          <FieldTitle>Firewall kill switch</FieldTitle>
+          {status ? (
+            <Badge variant={status.active ? "default" : "secondary"}>
+              {status.active ? "Active" : status.backend}
+            </Badge>
+          ) : null}
+        </div>
+        <FieldDescription>
+          {status?.detail ??
+            "Block non-tunnel outbound traffic if the proxy core stops unexpectedly."}
+        </FieldDescription>
+      </FieldContent>
+      <Switch
+        checked={Boolean(status?.enabled)}
+        disabled={busy || (status !== null && !status.supported)}
+        onCheckedChange={(val) => void handleToggle(val)}
+        aria-label="Firewall kill switch"
+      />
+    </Field>
   );
 }

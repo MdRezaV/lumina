@@ -10,11 +10,15 @@ import {
   Play,
   Plus,
   Power,
+  QrCode,
   RefreshCw,
+  ShieldCheck,
   Trash2,
   Waypoints,
 } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
+import { LanShareModal } from "../components/LanShareModal"
+import { LeakTestModal } from "../components/LeakTestModal"
 import { PageBody, PageHeader } from "../components/PageHeader"
 import { SignalBars } from "../components/SignalBars"
 import { StatusChip } from "../components/Status"
@@ -118,6 +122,8 @@ export function HomePage() {
 
   const [pinging, setPinging] = useState(false);
   const [updatingSub, setUpdatingSub] = useState(false);
+  const [leakModalOpen, setLeakModalOpen] = useState(false);
+  const [lanModalOpen, setLanModalOpen] = useState(false);
   const [copiedPort, setCopiedPort] = useState<string | null>(null);
   const [listenHost, setListenHost] = useState(
     defaultSetup?.listenHost ?? "127.0.0.1"
@@ -336,6 +342,22 @@ export function HomePage() {
         description="Open the tunnel, pick the server that carries your traffic, and watch it flow."
         actions={
           <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setLeakModalOpen(true)}
+            >
+              <ShieldCheck data-icon="inline-start" />
+              Leak test
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setLanModalOpen(true)}
+            >
+              <QrCode data-icon="inline-start" />
+              Share on LAN
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -911,6 +933,16 @@ export function HomePage() {
           </aside>
         </div>
       </PageBody>
+      <LeakTestModal
+        open={leakModalOpen}
+        onOpenChange={setLeakModalOpen}
+        setupId={defaultSetup?.id}
+      />
+      <LanShareModal
+        open={lanModalOpen}
+        onOpenChange={setLanModalOpen}
+        setupId={defaultSetup?.id}
+      />
     </div>
   );
 }

@@ -3,6 +3,7 @@ pub mod config_gen;
 pub mod core_manager;
 pub mod graph;
 pub mod groups;
+pub mod kill_switch;
 pub mod latency;
 pub mod models;
 pub mod parser;
