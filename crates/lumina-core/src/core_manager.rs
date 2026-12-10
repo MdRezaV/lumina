@@ -19,7 +19,7 @@ use crate::models::{
     AppSettings, ConnectionSnapshot, ConnectionStatus, CoreBinaryInfo, CoreInfo, CoreType,
     LogEntry, LogLevel, LuminaEvent, TrafficStats,
 };
-use crate::system_proxy::clear_system_proxy;
+use crate::system_proxy::clear_system_proxy_if_matches;
 
 const MAX_LOGS: usize = 600;
 
@@ -145,7 +145,10 @@ pub fn validate_custom_core_path(core_type: &CoreType, raw: &str) -> Result<Path
     }
     let path = PathBuf::from(trimmed);
     if !path.is_file() {
-        return Err(format!("Custom core binary does not exist: {}", path.display()));
+        return Err(format!(
+            "Custom core binary does not exist: {}",
+            path.display()
+        ));
     }
     let fname = path
         .file_name()
@@ -312,7 +315,10 @@ fn extract_from_zip(
         let mut file = archive
             .by_index(i)
             .map_err(|e| format!("Zip entry error: {e}"))?;
-        let Some(name) = file.enclosed_name().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())) else {
+        let Some(name) = file
+            .enclosed_name()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        else {
             continue;
         };
 
@@ -332,7 +338,9 @@ fn extract_from_zip(
     }
 
     if !extracted {
-        return Err(format!("Could not find {expected_bin} inside downloaded archive"));
+        return Err(format!(
+            "Could not find {expected_bin} inside downloaded archive"
+        ));
     }
     Ok(())
 }
@@ -488,7 +496,9 @@ pub async fn download_core_binary(
                 }
             }
             if !extracted {
-                return Err(format!("Could not find {expected_bin} binary inside downloaded archive"));
+                return Err(format!(
+                    "Could not find {expected_bin} binary inside downloaded archive"
+                ));
             }
         } else if asset_name.ends_with(".zip") {
             let extra = match core_type_for_extract {
@@ -524,7 +534,11 @@ pub async fn download_core_binary(
             Some(events),
             LogLevel::Info,
             "core",
-            format!("Installed {label} {} to {}", release.tag_name, target_bin.display()),
+            format!(
+                "Installed {label} {} to {}",
+                release.tag_name,
+                target_bin.display()
+            ),
         );
     }
 
@@ -560,7 +574,7 @@ pub async fn start_core(
         let mut guard = core.lock().await;
         guard.setup_id = setup_id.clone();
     }
-    stop_core_inner(core, events, false).await?;
+    stop_core_inner(core, events, None).await?;
 
     let core_type = settings.core_type.clone();
     let label = core_label(&core_type);
@@ -671,13 +685,15 @@ pub async fn start_core(
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let level = if line.contains("ERROR") || line.contains("FATAL") || line.contains("[Error]") {
-                    LogLevel::Error
-                } else if line.contains("WARN") || line.contains("[Warning]") {
-                    LogLevel::Warn
-                } else {
-                    LogLevel::Info
-                };
+                let level =
+                    if line.contains("ERROR") || line.contains("FATAL") || line.contains("[Error]")
+                    {
+                        LogLevel::Error
+                    } else if line.contains("WARN") || line.contains("[Warning]") {
+                        LogLevel::Warn
+                    } else {
+                        LogLevel::Info
+                    };
                 let mut guard = core_clone.lock().await;
                 push_log(&mut guard, Some(&events_clone), level, src, line);
             }
@@ -712,7 +728,13 @@ pub async fn start_core(
             setup_id: setup_id.clone(),
         };
         emit_status(&guard, events);
-        push_log(&mut guard, Some(events), LogLevel::Error, "core", msg.clone());
+        push_log(
+            &mut guard,
+            Some(events),
+            LogLevel::Error,
+            "core",
+            msg.clone(),
+        );
         return Err(msg);
     }
 
@@ -781,7 +803,14 @@ pub async fn start_core(
 
         match stats_core_type {
             CoreType::SingBox => {
-                let client = reqwest::Client::new();
+                // The traffic endpoint is a stream that stays open, so the
+                // client gets a limit for the connection but not for the
+                // whole answer: a limit for the answer would end the stream
+                // after a moment.
+                let client = reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(3))
+                    .build()
+                    .unwrap_or_default();
                 let mut total_up: u64 = 0;
                 let mut total_down: u64 = 0;
                 let url = format!("http://127.0.0.1:{api_port}/traffic");
@@ -793,8 +822,11 @@ pub async fn start_core(
                     if let Some(ref sec) = stats_clash_secret {
                         req = req.bearer_auth(sec);
                     }
-                    match req.send().await {
-                        Ok(mut resp) if resp.status().is_success() => {
+                    // A core that stops answering must not keep this task
+                    // waiting forever, or the check for an exited core never
+                    // runs.
+                    match tokio::time::timeout(Duration::from_secs(5), req.send()).await {
+                        Ok(Ok(mut resp)) if resp.status().is_success() => {
                             let mut buf: Vec<u8> = Vec::new();
                             while let Ok(Some(chunk)) = resp.chunk().await {
                                 if buf.len().saturating_add(chunk.len()) > 65_536 {
@@ -813,7 +845,8 @@ pub async fn start_core(
                                         total_down += t.down;
                                         if last_emit.elapsed() >= emit_interval {
                                             last_emit = std::time::Instant::now();
-                                            let uptime = (Utc::now().timestamp() - now_ts).max(0) as u64;
+                                            let uptime =
+                                                (Utc::now().timestamp() - now_ts).max(0) as u64;
                                             let stats = TrafficStats {
                                                 up_speed: t.up,
                                                 down_speed: t.down,
@@ -822,7 +855,8 @@ pub async fn start_core(
                                                 uptime_secs: uptime,
                                                 setup_id: stats_setup_id.clone(),
                                             };
-                                            let _ = events_for_stats.send(LuminaEvent::Stats(stats));
+                                            let _ =
+                                                events_for_stats.send(LuminaEvent::Stats(stats));
                                         }
                                     }
                                 }
@@ -874,13 +908,10 @@ pub async fn start_core(
                                 let mut up = 0u64;
                                 let mut down = 0u64;
                                 for item in parsed.stat {
-                                    let Some(rest) =
-                                        item.name.strip_prefix("inbound>>>")
-                                    else {
+                                    let Some(rest) = item.name.strip_prefix("inbound>>>") else {
                                         continue;
                                     };
-                                    let Some((tag, direction)) =
-                                        rest.split_once(">>>traffic>>>")
+                                    let Some((tag, direction)) = rest.split_once(">>>traffic>>>")
                                     else {
                                         continue;
                                     };
@@ -889,9 +920,7 @@ pub async fn start_core(
                                     }
                                     match direction {
                                         "uplink" => up += parse_xray_stat_value(&item.value),
-                                        "downlink" => {
-                                            down += parse_xray_stat_value(&item.value)
-                                        }
+                                        "downlink" => down += parse_xray_stat_value(&item.value),
                                         _ => {}
                                     }
                                 }
@@ -933,20 +962,24 @@ pub async fn start_core(
     Ok(())
 }
 
+/// Stops a running core. The proxy owner is the host and HTTP port
+/// Lumina set on the operating system: when it is given, the system proxy is
+/// only given back if it still points at Lumina, so the settings of another
+/// proxy client are never wiped. None leaves the system proxy alone.
 pub async fn stop_core(
     core: &SharedCore,
     events: &EventSender,
-    clear_proxy: bool,
+    proxy_owner: Option<(&str, u16)>,
 ) -> Result<(), String> {
     let lifecycle = { core.lock().await.lifecycle_lock.clone() };
     let _op_guard = lifecycle.lock().await;
-    stop_core_inner(core, events, clear_proxy).await
+    stop_core_inner(core, events, proxy_owner).await
 }
 
 async fn stop_core_inner(
     core: &SharedCore,
     events: &EventSender,
-    clear_proxy: bool,
+    proxy_owner: Option<(&str, u16)>,
 ) -> Result<(), String> {
     let (mut child_opt, stats_opt) = {
         let mut guard = core.lock().await;
@@ -968,9 +1001,13 @@ async fn stop_core_inner(
 
     // The proxy of the machine is only given back when the core was really
     // carrying traffic: a setup that never came up has nothing to take
-    // away, and the settings of the machine stay untouched.
-    if clear_proxy && child_opt.is_some() {
-        let _ = clear_system_proxy();
+    // away, and the settings of the machine stay untouched. It is only given
+    // back when the system proxy still points at Lumina, so the settings of
+    // another proxy client are never wiped.
+    if let Some((host, http_port)) = proxy_owner {
+        if child_opt.is_some() {
+            let _ = clear_system_proxy_if_matches(host, http_port);
+        }
     }
 
     {
@@ -992,7 +1029,13 @@ async fn stop_core_inner(
             ..TrafficStats::default()
         }));
         if child_opt.is_some() {
-            push_log(&mut guard, Some(events), LogLevel::Info, "core", "Disconnected");
+            push_log(
+                &mut guard,
+                Some(events),
+                LogLevel::Info,
+                "core",
+                "Disconnected",
+            );
         }
     }
 
@@ -1038,7 +1081,9 @@ pub async fn switch_group_proxy_with_secret(
         .map_err(|e| format!("HTTP client error: {e}"))?;
     let encoded_group = url::form_urlencoded::byte_serialize(group.as_bytes()).collect::<String>();
     let url = format!("http://127.0.0.1:{clash_port}/proxies/{encoded_group}");
-    let mut req = client.put(url).json(&serde_json::json!({ "name": member_tag }));
+    let mut req = client
+        .put(url)
+        .json(&serde_json::json!({ "name": member_tag }));
     if let Some(secret) = clash_secret.filter(|s| !s.is_empty()) {
         req = req.bearer_auth(secret);
     }
@@ -1205,7 +1250,11 @@ pub async fn check_core_update(
     let mut check_settings = settings.clone();
     check_settings.core_type = core_type.clone();
     let info = get_core_info(app_data_dir, &check_settings);
-    let installed_version = info.version.as_deref().map(normalize_version_tag).filter(|s| !s.is_empty());
+    let installed_version = info
+        .version
+        .as_deref()
+        .map(normalize_version_tag)
+        .filter(|s| !s.is_empty());
 
     let repo = core_github_repo(core_type);
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
@@ -1229,7 +1278,10 @@ pub async fn check_core_update(
         .get("tag_name")
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
-    let latest_version = latest_raw.as_deref().map(normalize_version_tag).filter(|s| !s.is_empty());
+    let latest_version = latest_raw
+        .as_deref()
+        .map(normalize_version_tag)
+        .filter(|s| !s.is_empty());
     let release_url = release
         .get("html_url")
         .and_then(|v| v.as_str())
@@ -1271,7 +1323,15 @@ pub async fn upgrade_core_with_rollback(
         }
     }
 
-    let res = download_core_binary(app_data_dir, settings, core_type.clone(), None, core, events).await;
+    let res = download_core_binary(
+        app_data_dir,
+        settings,
+        core_type.clone(),
+        None,
+        core,
+        events,
+    )
+    .await;
     match res {
         Ok(info) => {
             if let Some(bak) = &backup_path {
@@ -1284,7 +1344,9 @@ pub async fn upgrade_core_with_rollback(
                 if bak.exists() {
                     let _ = std::fs::copy(bak, orig);
                     let _ = std::fs::remove_file(bak);
-                    return Err(format!("Upgrade failed ({err}); rolled back to previous binary."));
+                    return Err(format!(
+                        "Upgrade failed ({err}); rolled back to previous binary."
+                    ));
                 }
             }
             Err(err)

@@ -38,7 +38,11 @@ pub fn node_fingerprint(node: &ProxyNode) -> String {
 }
 
 fn cmp_name_ci(a: &str, b: &str) -> std::cmp::Ordering {
-    for (ca, cb) in a.chars().flat_map(char::to_lowercase).zip(b.chars().flat_map(char::to_lowercase)) {
+    for (ca, cb) in a
+        .chars()
+        .flat_map(char::to_lowercase)
+        .zip(b.chars().flat_map(char::to_lowercase))
+    {
         match ca.cmp(&cb) {
             std::cmp::Ordering::Equal => continue,
             non_eq => return non_eq,
@@ -352,11 +356,7 @@ pub struct PolicyPlan {
 }
 
 /// Decides which servers of a group stay in it after a test run.
-pub fn plan_group(
-    nodes: &[PolicyNode],
-    max_latency_ms: u32,
-    max_members: u32,
-) -> PolicyPlan {
+pub fn plan_group(nodes: &[PolicyNode], max_latency_ms: u32, max_members: u32) -> PolicyPlan {
     let sane = nodes.iter().any(|n| n.healthy);
     let failed = if sane {
         nodes
@@ -385,11 +385,7 @@ pub fn plan_group(
         keep.truncate(max_members as usize);
     }
 
-    PolicyPlan {
-        keep,
-        failed,
-        sane,
-    }
+    PolicyPlan { keep, failed, sane }
 }
 
 /// The groups as the UI sees them, with every server resolved.
@@ -501,7 +497,9 @@ pub fn server_tag(node: &ProxyNode) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{GroupAutoPolicy, GroupPick, ProxyProtocol, TlsSettings, TransportSettings};
+    use crate::models::{
+        GroupAutoPolicy, GroupPick, ProxyProtocol, TlsSettings, TransportSettings,
+    };
 
     fn node(id: &str, server: &str, port: u16) -> ProxyNode {
         ProxyNode {
@@ -958,7 +956,10 @@ mod tests {
         let dead = node_with("dead", None, None);
 
         // Normal case: kept is non-empty.
-        let profiles = vec![profile("p1", vec![slow.clone(), fast.clone(), dead.clone()])];
+        let profiles = vec![profile(
+            "p1",
+            vec![slow.clone(), fast.clone(), dead.clone()],
+        )];
         let gs = group_servers(&group, &profiles);
         let best = best_group_server(&group, &gs).unwrap();
         assert_eq!(best.fingerprint, node_fingerprint(&fast));

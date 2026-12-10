@@ -121,7 +121,11 @@ fn run_systemctl(args: &[&str]) -> Result<(), String> {
         .map_err(|e| format!("Failed to run systemctl --user: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("systemctl --user {} failed: {}", args.join(" "), stderr.trim()));
+        return Err(format!(
+            "systemctl --user {} failed: {}",
+            args.join(" "),
+            stderr.trim()
+        ));
     }
     Ok(())
 }
@@ -134,8 +138,8 @@ pub fn start_service() -> Result<(), String> {
         return Ok(());
     }
     // Fallback: spawn luminad detached if systemd user manager is unavailable
-    let bin = find_luminad_binary()
-        .ok_or_else(|| "Could not locate luminad binary.".to_string())?;
+    let bin =
+        find_luminad_binary().ok_or_else(|| "Could not locate luminad binary.".to_string())?;
     Command::new(bin)
         .arg("serve")
         .stdin(Stdio::null())
@@ -215,7 +219,10 @@ fn autostart_exec_path() -> Result<String, String> {
 pub fn app_autostart_status() -> AppAutostartStatus {
     let path = autostart_file_path();
     let installed = path.as_ref().map(|p| p.is_file()).unwrap_or(false);
-    let enabled = path.as_ref().map(|p| autostart_file_enabled(p)).unwrap_or(false);
+    let enabled = path
+        .as_ref()
+        .map(|p| autostart_file_enabled(p))
+        .unwrap_or(false);
 
     AppAutostartStatus {
         installed,
@@ -278,8 +285,7 @@ fn write_autostart_file(path: &std::path::Path, exec: &str) -> Result<(), String
          X-GNOME-Autostart-enabled=true\n"
     );
 
-    fs::write(path, content)
-        .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+    fs::write(path, content).map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
     Ok(())
 }
 

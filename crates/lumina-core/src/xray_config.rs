@@ -15,9 +15,7 @@ fn is_private_host(host: &str) -> bool {
     }
     if let Ok(ip) = h.parse::<std::net::IpAddr>() {
         return match ip {
-            std::net::IpAddr::V4(v4) => {
-                v4.is_loopback() || v4.is_private() || v4.is_link_local()
-            }
+            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
             std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local(),
         };
     }
@@ -42,12 +40,14 @@ pub(crate) fn xray_dns_query_strategy(mode: &Ipv6Mode) -> &'static str {
 }
 
 pub(crate) fn is_xray_supported(node: &ProxyNode) -> bool {
-    !matches!(node.protocol, ProxyProtocol::Hysteria2 | ProxyProtocol::Tuic)
+    !matches!(
+        node.protocol,
+        ProxyProtocol::Hysteria2 | ProxyProtocol::Tuic
+    )
 }
 
 fn build_xray_stream_settings(
     node: &ProxyNode,
-    settings: &AppSettings,
     dialer_proxy: Option<&str>,
     force_use_ip: bool,
 ) -> Value {
@@ -207,7 +207,7 @@ pub(crate) fn build_xray_node_outbound(
                         "users": [user]
                     }]
                 },
-                "streamSettings": build_xray_stream_settings(node, settings, dialer_proxy, needs_local_alias)
+                "streamSettings": build_xray_stream_settings(node, dialer_proxy, needs_local_alias)
             })
         }
         ProxyProtocol::Vmess => {
@@ -224,7 +224,7 @@ pub(crate) fn build_xray_node_outbound(
                         }]
                     }]
                 },
-                "streamSettings": build_xray_stream_settings(node, settings, dialer_proxy, false)
+                "streamSettings": build_xray_stream_settings(node, dialer_proxy, false)
             })
         }
         ProxyProtocol::Trojan => {
@@ -238,7 +238,7 @@ pub(crate) fn build_xray_node_outbound(
                         "password": node.uuid_or_password,
                     }]
                 },
-                "streamSettings": build_xray_stream_settings(node, settings, dialer_proxy, false)
+                "streamSettings": build_xray_stream_settings(node, dialer_proxy, false)
             })
         }
         ProxyProtocol::Shadowsocks => {
@@ -292,7 +292,10 @@ pub(crate) fn build_xray_node_outbound(
     if settings.enable_mux
         && matches!(
             node.protocol,
-            ProxyProtocol::Vless | ProxyProtocol::Vmess | ProxyProtocol::Trojan | ProxyProtocol::Shadowsocks
+            ProxyProtocol::Vless
+                | ProxyProtocol::Vmess
+                | ProxyProtocol::Trojan
+                | ProxyProtocol::Shadowsocks
         )
         && node.flow.as_deref().unwrap_or("").is_empty()
     {
@@ -305,7 +308,11 @@ pub(crate) fn build_xray_node_outbound(
     Ok(out)
 }
 
-pub(crate) fn build_xray_warp_outbound(tag: &str, warp: &WarpConfig, dialer_proxy: Option<&str>) -> Value {
+pub(crate) fn build_xray_warp_outbound(
+    tag: &str,
+    warp: &WarpConfig,
+    dialer_proxy: Option<&str>,
+) -> Value {
     let mut obj = json!({
         "tag": tag,
         "protocol": "wireguard",
@@ -426,7 +433,11 @@ pub fn generate_xray_config(
 
     let listen_addr = if settings.allow_lan {
         let host = settings.proxy_listen_host.trim();
-        if host.is_empty() { "0.0.0.0" } else { host }
+        if host.is_empty() {
+            "0.0.0.0"
+        } else {
+            host
+        }
     } else {
         "127.0.0.1"
     };
@@ -634,8 +645,13 @@ pub fn generate_xray_config(
         "outboundTag": "api"
     })];
 
+    // The rules of the user come before the built-in ones: the tester in
+    // the interface reads them in the same order, so the tool and the core
+    // agree. The built-in rules are collected and added at the end.
+    let mut builtin_rules = Vec::new();
+
     if settings.bypass_lan && settings.region_preset != RegionPreset::Global {
-        route_rules.push(json!({
+        builtin_rules.push(json!({
             "type": "field",
             "ip": [
                 "10.0.0.0/8",
@@ -652,21 +668,21 @@ pub fn generate_xray_config(
 
     match settings.region_preset {
         RegionPreset::Iran => {
-            route_rules.push(json!({
+            builtin_rules.push(json!({
                 "type": "field",
                 "domain": ["domain:ir"],
                 "outboundTag": "direct"
             }));
         }
         RegionPreset::China => {
-            route_rules.push(json!({
+            builtin_rules.push(json!({
                 "type": "field",
                 "domain": ["domain:cn"],
                 "outboundTag": "direct"
             }));
         }
         RegionPreset::Russia => {
-            route_rules.push(json!({
+            builtin_rules.push(json!({
                 "type": "field",
                 "domain": ["domain:ru", "domain:su", "domain:xn--p1ai"],
                 "outboundTag": "direct"
@@ -675,7 +691,10 @@ pub fn generate_xray_config(
         RegionPreset::Global | RegionPreset::BypassLan => {}
     }
 
-    for rule in rules.iter().filter(|r| r.enabled && !r.value.trim().is_empty()) {
+    for rule in rules
+        .iter()
+        .filter(|r| r.enabled && !r.value.trim().is_empty())
+    {
         let val = rule.value.trim();
         let target = match rule.action {
             RuleAction::Proxy => match &balancer_tag {
@@ -727,6 +746,9 @@ pub fn generate_xray_config(
         obj[target_key] = json!(target);
         route_rules.push(obj);
     }
+
+    // The built-in rules come after the rules of the user.
+    route_rules.extend(builtin_rules);
 
     match &balancer_tag {
         Some(tag) => route_rules.push(json!({
@@ -906,23 +928,26 @@ mod tests {
             note: None,
         }];
 
-        let cfg = generate_xray_config(&profile, std::slice::from_ref(&profile), &settings, &rules, None, None, &[], None)
-            .expect("should generate xray config");
+        let cfg = generate_xray_config(
+            &profile,
+            std::slice::from_ref(&profile),
+            &settings,
+            &rules,
+            None,
+            None,
+            &[],
+            None,
+        )
+        .expect("should generate xray config");
         assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 3);
         assert_eq!(cfg["outbounds"][0]["tag"], "proxy");
         assert_eq!(cfg["outbounds"][0]["protocol"], "vless");
-        assert_eq!(
-            cfg["outbounds"][0]["streamSettings"]["security"],
-            "reality"
-        );
+        assert_eq!(cfg["outbounds"][0]["streamSettings"]["security"], "reality");
         assert_eq!(
             cfg["outbounds"][0]["streamSettings"]["sockopt"]["dialerProxy"],
             "fragment"
         );
-        assert_eq!(
-            cfg["outbounds"][1]["tag"],
-            "fragment"
-        );
+        assert_eq!(cfg["outbounds"][1]["tag"], "fragment");
     }
 
     #[test]
@@ -934,7 +959,8 @@ mod tests {
             auto_select: false,
             ..Default::default()
         };
-        let err = generate_xray_config(&profile, &[], &settings, &[], None, None, &[], None).unwrap_err();
+        let err =
+            generate_xray_config(&profile, &[], &settings, &[], None, None, &[], None).unwrap_err();
         assert!(err.contains("not supported by Xray core"));
     }
 
@@ -951,7 +977,8 @@ mod tests {
             core_type: CoreType::Xray,
             ..Default::default()
         };
-        let cfg = generate_xray_config(&profile, &[], &settings, &[], None, None, &[], None).unwrap();
+        let cfg =
+            generate_xray_config(&profile, &[], &settings, &[], None, None, &[], None).unwrap();
         let stream = &cfg["outbounds"][0]["streamSettings"];
         assert_eq!(stream["network"], "xhttp");
         assert_eq!(stream["xhttpSettings"]["mode"], "stream-one");

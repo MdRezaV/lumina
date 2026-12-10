@@ -40,7 +40,10 @@ pub fn classify_error(raw: &str) -> String {
     {
         return "NOT Secure (TLS cert error — enable Allow Insecure in Settings)".to_string();
     }
-    if lower.contains("timeout") || lower.contains("timed out") || lower.contains("deadline exceeded") {
+    if lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("deadline exceeded")
+    {
         return "Timeout".to_string();
     }
     if lower.contains("connection refused") || lower.contains("refused") {
@@ -266,7 +269,10 @@ pub async fn test_upload_via_http_proxy(
         .await
         .map_err(|e| classify_error(&e.to_string()))?;
     if !resp.status().is_success() {
-        return Err(format!("Upload test server returned HTTP {}", resp.status()));
+        return Err(format!(
+            "Upload test server returned HTTP {}",
+            resp.status()
+        ));
     }
     let secs = start.elapsed().as_secs_f64();
     if secs <= 0.0 {
@@ -389,8 +395,16 @@ pub async fn test_all_nodes(
     concurrency: usize,
     retries: usize,
 ) -> HashMap<String, LatencyTestResult> {
-    test_all_nodes_with_secret(nodes, clash_port, None, timeout_ms, test_url, concurrency, retries)
-        .await
+    test_all_nodes_with_secret(
+        nodes,
+        clash_port,
+        None,
+        timeout_ms,
+        test_url,
+        concurrency,
+        retries,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -407,16 +421,30 @@ mod tests {
     #[test]
     fn classifies_tls_errors_as_not_secure() {
         assert_eq!(
-            classify_error("tls: failed to verify certificate: x509: certificate signed by unknown authority"),
+            classify_error(
+                "tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            ),
             "NOT Secure (TLS cert error — enable Allow Insecure in Settings)"
         );
     }
 
     #[test]
     fn classifies_timeout_refused_dns_and_generic() {
-        assert_eq!(classify_error("context deadline exceeded (Client.Timeout)"), "Timeout");
-        assert_eq!(classify_error("dial tcp 1.2.3.4:443: connect: connection refused"), "Connection refused");
-        assert_eq!(classify_error("lookup bad.host.invalid: no such host"), "DNS error");
-        assert_eq!(classify_error("  some   unexpected   error  "), "some unexpected error");
+        assert_eq!(
+            classify_error("context deadline exceeded (Client.Timeout)"),
+            "Timeout"
+        );
+        assert_eq!(
+            classify_error("dial tcp 1.2.3.4:443: connect: connection refused"),
+            "Connection refused"
+        );
+        assert_eq!(
+            classify_error("lookup bad.host.invalid: no such host"),
+            "DNS error"
+        );
+        assert_eq!(
+            classify_error("  some   unexpected   error  "),
+            "some unexpected error"
+        );
     }
 }

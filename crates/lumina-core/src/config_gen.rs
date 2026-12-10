@@ -257,7 +257,10 @@ pub(crate) fn build_node_outbound(node: &ProxyNode, settings: &AppSettings) -> V
     if settings.enable_mux
         && matches!(
             node.protocol,
-            ProxyProtocol::Vless | ProxyProtocol::Vmess | ProxyProtocol::Trojan | ProxyProtocol::Shadowsocks
+            ProxyProtocol::Vless
+                | ProxyProtocol::Vmess
+                | ProxyProtocol::Trojan
+                | ProxyProtocol::Shadowsocks
         )
         && node.flow.as_deref().unwrap_or("").is_empty()
     {
@@ -757,8 +760,13 @@ pub fn generate_singbox_config(
         }),
     ];
 
+    // The rules of the user come before the built-in ones: the tester in
+    // the interface reads them in the same order, so the tool and the core
+    // agree. The built-in rules are collected and added at the end.
+    let mut builtin_rules = Vec::new();
+
     if settings.bypass_lan && settings.region_preset != RegionPreset::Global {
-        route_rules.push(json!({
+        builtin_rules.push(json!({
             "ip_is_private": true,
             "outbound": "direct"
         }));
@@ -766,19 +774,19 @@ pub fn generate_singbox_config(
 
     match settings.region_preset {
         RegionPreset::Iran => {
-            route_rules.push(json!({
+            builtin_rules.push(json!({
                 "domain_suffix": [".ir"],
                 "outbound": "direct"
             }));
         }
         RegionPreset::China => {
-            route_rules.push(json!({
+            builtin_rules.push(json!({
                 "domain_suffix": [".cn"],
                 "outbound": "direct"
             }));
         }
         RegionPreset::Russia => {
-            route_rules.push(json!({
+            builtin_rules.push(json!({
                 "domain_suffix": [".ru", ".su", ".xn--p1ai"],
                 "outbound": "direct"
             }));
@@ -786,7 +794,10 @@ pub fn generate_singbox_config(
         RegionPreset::Global | RegionPreset::BypassLan => {}
     }
 
-    for rule in rules.iter().filter(|r| r.enabled && !r.value.trim().is_empty()) {
+    for rule in rules
+        .iter()
+        .filter(|r| r.enabled && !r.value.trim().is_empty())
+    {
         let val = rule.value.trim();
         let mut obj = match rule.match_type {
             RuleMatchType::Domain => json!({ "domain": [val] }),
@@ -817,13 +828,20 @@ pub fn generate_singbox_config(
         route_rules.push(obj);
     }
 
+    // The built-in rules come after the rules of the user.
+    route_rules.extend(builtin_rules);
+
     let mut rule_sets_cfg = Vec::new();
     for rs in settings
         .rule_sets
         .iter()
         .filter(|r| r.enabled && !r.tag.trim().is_empty() && !r.url.trim().is_empty())
     {
-        let fmt = if rs.format == "source" { "source" } else { "binary" };
+        let fmt = if rs.format == "source" {
+            "source"
+        } else {
+            "binary"
+        };
         rule_sets_cfg.push(json!({
             "tag": rs.tag.trim(),
             "type": "remote",
@@ -841,7 +859,11 @@ pub fn generate_singbox_config(
         route_rules.push(rule_obj);
     }
 
-    let remote_dns_obj = build_dns_server("remote-dns", &settings.remote_dns, Some(route_final.as_str()));
+    let remote_dns_obj = build_dns_server(
+        "remote-dns",
+        &settings.remote_dns,
+        Some(route_final.as_str()),
+    );
     let direct_dns_obj = build_dns_server("direct-dns", &settings.direct_dns, None);
     let mut dns_servers = vec![remote_dns_obj, direct_dns_obj.clone()];
     if direct_dns_obj.get("domain_resolver").is_some() {
@@ -865,7 +887,11 @@ pub fn generate_singbox_config(
             "remote-dns".to_string()
         } else {
             let custom_tag = format!("custom-dns-{idx}");
-            dns_servers.push(build_dns_server(&custom_tag, srv, Some(route_final.as_str())));
+            dns_servers.push(build_dns_server(
+                &custom_tag,
+                srv,
+                Some(route_final.as_str()),
+            ));
             custom_tag
         };
         dns_rules.push(json!({
@@ -1014,7 +1040,14 @@ mod tests {
             note: None,
         }];
 
-        let cfg = generate_singbox_config(&profile, std::slice::from_ref(&profile), &settings, &rules, &[], None);
+        let cfg = generate_singbox_config(
+            &profile,
+            std::slice::from_ref(&profile),
+            &settings,
+            &rules,
+            &[],
+            None,
+        );
         assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 2);
         assert_eq!(cfg["dns"]["servers"][0]["type"], "https");
         assert_eq!(cfg["dns"]["servers"][1]["type"], "udp");
@@ -1067,7 +1100,8 @@ mod tests {
             warp_config: Some(warp),
             ..Default::default()
         };
-        let unblocker_cfg = generate_singbox_config(&profile, &[], &unblocker_settings, &[], &[], None);
+        let unblocker_cfg =
+            generate_singbox_config(&profile, &[], &unblocker_settings, &[], &[], None);
         assert_eq!(unblocker_cfg["route"]["final"], "proxy");
         assert_eq!(unblocker_cfg["endpoints"][0]["tag"], "unblocker-out");
         assert!(unblocker_cfg["endpoints"][0].get("detour").is_none());
@@ -1233,24 +1267,26 @@ mod tests {
     #[test]
     fn emits_process_rules_split_dns_and_rule_sets() {
         let profile = sample_profile();
-        let mut settings = AppSettings::default();
-        settings.dns_rules = vec![crate::models::DnsRule {
-            id: "d1".into(),
-            enabled: true,
-            domain_suffix: "corp.internal".into(),
-            server: "direct".into(),
-        }];
-        settings.rule_sets = vec![crate::models::RuleSetSubscription {
-            id: "rs1".into(),
-            tag: "oisd-ads".into(),
-            name: "OISD".into(),
-            url: "https://example.com/oisd.srs".into(),
-            format: "binary".into(),
-            action: RuleAction::Block,
-            enabled: true,
-            update_interval_hours: 24,
-            last_updated: None,
-        }];
+        let settings = AppSettings {
+            dns_rules: vec![crate::models::DnsRule {
+                id: "d1".into(),
+                enabled: true,
+                domain_suffix: "corp.internal".into(),
+                server: "direct".into(),
+            }],
+            rule_sets: vec![crate::models::RuleSetSubscription {
+                id: "rs1".into(),
+                tag: "oisd-ads".into(),
+                name: "OISD".into(),
+                url: "https://example.com/oisd.srs".into(),
+                format: "binary".into(),
+                action: RuleAction::Block,
+                enabled: true,
+                update_interval_hours: 24,
+                last_updated: None,
+            }],
+            ..Default::default()
+        };
         let rules = vec![RouteRule {
             id: "r1".into(),
             enabled: true,
@@ -1265,5 +1301,42 @@ mod tests {
         assert!(cfg_str.contains("\"domain_suffix\":[\"corp.internal\"]"));
         assert!(cfg_str.contains("\"tag\":\"oisd-ads\""));
         assert!(cfg_str.contains("\"rule_set\":[\"oisd-ads\"]"));
+    }
+
+    #[test]
+    fn the_rules_of_the_user_come_before_the_built_in_ones() {
+        // The tester in the interface reads the rules of the user first, so
+        // the file that is written has to put them first as well. Otherwise
+        // the tool tells the user something different from what the core does.
+        let profile = sample_profile();
+        let settings = AppSettings {
+            region_preset: RegionPreset::Iran,
+            ..Default::default()
+        };
+        let rules = vec![RouteRule {
+            id: "r1".into(),
+            enabled: true,
+            match_type: RuleMatchType::DomainSuffix,
+            value: "shop.ir".into(),
+            action: RuleAction::Block,
+            note: None,
+        }];
+        let cfg = generate_singbox_config(&profile, &[], &settings, &rules, &[], None);
+        let route_rules = cfg["route"]["rules"].as_array().expect("route rules");
+
+        let position_of = |suffix: &str| {
+            route_rules.iter().position(|rule| {
+                rule.get("domain_suffix")
+                    .and_then(|list| list.as_array())
+                    .map(|list| list.iter().any(|value| value == suffix))
+                    .unwrap_or(false)
+            })
+        };
+        let user = position_of("shop.ir").expect("the rule of the user");
+        let preset = position_of(".ir").expect("the rule of the preset");
+        assert!(
+            user < preset,
+            "the rule of the user has to come before the rule of the preset"
+        );
     }
 }

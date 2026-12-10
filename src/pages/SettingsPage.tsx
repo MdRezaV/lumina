@@ -2201,7 +2201,20 @@ function BackupRestoreCard() {
             onChange={(e) => setPassphrase(e.target.value)}
             placeholder="Leave empty for unencrypted JSON"
           />
+          {!passphrase.trim() && (
+            <p className="text-[12px] leading-relaxed text-warning">
+              Without a passphrase the file holds your subscription addresses,
+              proxy passwords, and tokens in plain text. Anyone who has the
+              file can use your servers.
+            </p>
+          )}
         </Field>
+
+        <p className="text-[12px] leading-relaxed text-muted-foreground">
+          A restored backup keeps your profiles and rules. The core path, the
+          sharing of the proxy with the network, and the check of the server
+          certificates are always taken from this machine, never from the file.
+        </p>
 
         <div className="flex flex-wrap gap-2">
           <Button

@@ -1,5 +1,4 @@
 import React, { useState } from "react"
-import QRCode from "qrcode"
 import {
   Check,
   Copy,
@@ -92,6 +91,9 @@ export function ProfilesPage() {
       return;
     }
     try {
+      // The library is only needed when the code is drawn, so it is not
+      // part of the bundle that every start of the app loads.
+      const { default: QRCode } = await import("qrcode");
       const svg = await QRCode.toString(payload, {
         type: "svg",
         margin: 1,

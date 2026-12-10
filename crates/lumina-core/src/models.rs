@@ -373,7 +373,6 @@ pub enum ProxyMode {
     Tun,
 }
 
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[derive(Default)]
@@ -385,7 +384,6 @@ pub enum RegionPreset {
     China,
     Russia,
 }
-
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -460,7 +458,6 @@ pub enum ThemeMode {
     Black,
 }
 
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[derive(Default)]
@@ -471,7 +468,6 @@ pub enum ChainStatus {
     Unblocker,
 }
 
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[derive(Default)]
@@ -480,7 +476,6 @@ pub enum ChainMode {
     Warp,
     Profile,
 }
-
 
 fn default_warp_host() -> String {
     "162.159.192.1".to_string()
@@ -519,7 +514,6 @@ pub enum SpeedTestDirection {
     Upload,
     Both,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -955,7 +949,6 @@ pub enum ConnectionStatus {
     Disconnecting,
     Error,
 }
-
 
 /// The chain of one group: the hops its traffic goes through.
 #[derive(Debug, Clone, Serialize, Deserialize)]

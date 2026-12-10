@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from "react"
-import QRCode from "qrcode"
 import { Copy, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
@@ -32,6 +31,9 @@ export function LanShareModal({
     try {
       const data = await api.getLanShareInfo(setupId);
       setInfo(data);
+      // The library is only needed when the code is drawn, so it is not
+      // part of the bundle that every start of the app loads.
+      const { default: QRCode } = await import("qrcode");
       const svg = await QRCode.toString(data.socksUri, {
         type: "svg",
         margin: 1,

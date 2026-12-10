@@ -82,7 +82,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   customCorePath: null,
   customXrayPath: null,
   customPattcorePath: null,
-  allowInsecure: true,
+  allowInsecure: false,
   autoSelect: true,
   maxActiveServers: 0,
   preferredCountry: null,
@@ -144,6 +144,37 @@ const DEFAULT_SETTINGS: AppSettings = {
   coreMaxThreads: 0,
   coreGcPercent: 100,
 };
+
+/** The server a group points at right now. */
+function activeMemberId(view: GroupView): string | null {
+  return view.servers.find((server) => server.active)?.nodeId ?? null;
+}
+
+/**
+ * Whether two group views hold the same information. Only the fields the UI
+ * actually shows are compared, so the poll does not serialise every server of
+ * every group just to decide whether to re-render.
+ */
+function groupsEqual(a: GroupView[], b: GroupView[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((left, index) => {
+    const right = b[index];
+    if (!right) return false;
+    if (left.group.id !== right.group.id) return false;
+    if (left.group.activeFingerprint !== right.group.activeFingerprint) return false;
+    if (left.running !== right.running) return false;
+    if (activeMemberId(left) !== activeMemberId(right)) return false;
+    if (left.servers.length !== right.servers.length) return false;
+    return left.servers.every((server, i) => {
+      const other = right.servers[i];
+      return (
+        other !== undefined &&
+        server.nodeId === other.nodeId &&
+        server.latencyMs === other.latencyMs
+      );
+    });
+  });
+}
 
 const VALID_TABS: NavTab[] = [
   "home",
@@ -778,13 +809,21 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       onSpeedProgressEvent((prog) => {
         setSpeedTestProgress(prog.running ? prog : null);
         if (prog.lastNodeId) {
-          setProfiles((prev) =>
-            prev.map((p) =>
-              p.id === prog.profileId || Boolean(prog.groupId)
+          const nodeId = prog.lastNodeId;
+          setProfiles((prev) => {
+            // The owner is the profile that holds the node. A group test
+            // reports the group id, so the profile id never matches and
+            // every profile used to be rebuilt on every progress event.
+            const owner = prev.find((p) =>
+              p.nodes.some((n) => n.id === nodeId)
+            );
+            if (!owner) return prev;
+            return prev.map((p) =>
+              p.id === owner.id
                 ? {
                     ...p,
                     nodes: p.nodes.map((n) =>
-                      n.id === prog.lastNodeId
+                      n.id === nodeId
                         ? {
                             ...n,
                             speedMbps:
@@ -808,8 +847,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
                     ),
                   }
                 : p
-            )
-          );
+            );
+          });
           if (prog.groupId) {
             setGroups((prev) =>
               prev.map((gv) =>
@@ -887,12 +926,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       api
         .getGroups()
         .then((next) => {
-          setGroups((prev) => {
-            if (prev.length === next.length && JSON.stringify(prev) === JSON.stringify(next)) {
-              return prev;
-            }
-            return next;
-          });
+          setGroups((prev) => (groupsEqual(prev, next) ? prev : next));
         })
         .catch(() => {
           // ignore transient errors
@@ -1364,6 +1398,10 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     await api.cancelSpeedTest();
   }, []);
 
+  // Only the newest settings save owns the state: a slow response must not
+  // overwrite a newer edit.
+  const saveSettingsSeqRef = useRef(0);
+
   const saveSettings = useCallback(async (next: AppSettings) => {
     const prev = settingsRef.current;
     const coreConfigChanged =
@@ -1371,12 +1409,31 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       prev.customCorePath !== next.customCorePath ||
       prev.customXrayPath !== next.customXrayPath ||
       prev.customPattcorePath !== next.customPattcorePath;
+    const seq = ++saveSettingsSeqRef.current;
     saveLocalUiPrefs(next);
     setSettings(next);
     applyThemeClass(next.theme);
     applyPerformanceClasses(next);
     setLogBufferSize(next.logBufferSize);
-    const saved = await api.saveSettings(next);
+    let saved: AppSettings;
+    try {
+      saved = await api.saveSettings(next);
+    } catch (err) {
+      // The optimistic update is undone so the UI does not keep showing a
+      // setting the service never accepted.
+      if (seq === saveSettingsSeqRef.current) {
+        setSettings(prev);
+        saveLocalUiPrefs(prev);
+        applyThemeClass(prev.theme);
+        applyPerformanceClasses(prev);
+        setLogBufferSize(prev.logBufferSize);
+      }
+      throw err;
+    }
+    if (seq !== saveSettingsSeqRef.current) {
+      // A newer save was issued in the meantime: it owns the state now.
+      return;
+    }
     const merged: AppSettings = {
       ...DEFAULT_SETTINGS,
       ...next,

@@ -99,39 +99,71 @@ pub fn kill_switch_status(enabled: bool) -> KillSwitchStatus {
 
 #[cfg(target_os = "linux")]
 fn run_nft_script(script: &str) -> Result<(), String> {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
-    let try_cmd = |prog: &str, args: &[&str]| -> Result<(), String> {
+    // A program that waits for a password on the screen would never end, so
+    // the wait of the fallback that asks for one has a limit.
+    let try_cmd = |prog: &str, args: &[&str], limit: Option<Duration>| -> Result<(), String> {
         let mut child = Command::new(prog)
             .args(args)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Failed to start {prog}: {e}"))?;
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(script.as_bytes());
         }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("{prog} failed: {e}"))?;
-        if out.status.success() {
+        // The pipe is closed here, so a program that reads the script from
+        // stdin is not left waiting for more.
+        drop(child.stdin.take());
+
+        let stderr = child.stderr.take();
+        let stderr_reader = std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = stderr {
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                text = String::from_utf8_lossy(&bytes).to_string();
+            }
+            text
+        });
+
+        let deadline = limit.map(|limit| Instant::now() + limit);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {}
+                Err(e) => return Err(format!("{prog} failed: {e}")),
+            }
+            if let Some(deadline) = deadline {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{prog} did not finish in time."));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let err = stderr_reader.join().unwrap_or_default();
+        if status.success() {
             Ok(())
         } else {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let err = err.trim().to_string();
             Err(if err.is_empty() {
-                format!("{prog} exited with {}", out.status)
+                format!("{prog} exited with {status}")
             } else {
                 err
             })
         }
     };
 
-    if try_cmd("nft", &["-f", "-"]).is_ok() {
+    if try_cmd("nft", &["-f", "-"], None).is_ok() {
         return Ok(());
     }
-    try_cmd("pkexec", &["nft", "-f", "-"])
+    try_cmd("pkexec", &["nft", "-f", "-"], Some(Duration::from_secs(30)))
 }
 
 pub fn apply_kill_switch(allowed_ips: &[String]) -> Result<KillSwitchStatus, String> {

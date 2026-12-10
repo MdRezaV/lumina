@@ -68,6 +68,9 @@ const COUNTRY_NAMES: Record<string, string> = {
 /** Radix treats an empty string as a placeholder, so "no filter" needs a key. */
 const ALL_COUNTRIES = "all";
 
+/** How many server cards are mounted before the list has to be grown. */
+const PAGE_SIZE = 60;
+
 interface ProxyCardProps {
   node: ProxyNode;
   reliability?: NodeReliability;
@@ -241,6 +244,9 @@ export function ProxiesPage() {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testingSpeedId, setTestingSpeedId] = useState<string | null>(null);
   const [speedModalOpen, setSpeedModalOpen] = useState(false);
+  // A subscription can hold hundreds of servers: only the first ones are
+  // mounted until the reader asks for more.
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [reliabilityMap, setReliabilityMap] = useState<
     Record<string, NodeReliability>
   >({});
@@ -328,6 +334,12 @@ export function ProxiesPage() {
     settings.preferredCountry,
     settings.maxActiveServers,
   ]);
+
+  const visibleActive = activeList.slice(0, visibleCount);
+  const visibleResting = restingList.slice(0, visibleCount);
+  const hiddenActive = activeList.length - visibleActive.length;
+  const hiddenResting = showResting ? restingList.length - visibleResting.length : 0;
+  const hiddenTotal = hiddenActive + hiddenResting;
 
   if (!activeProfile) {
     return (
@@ -498,10 +510,10 @@ export function ProxiesPage() {
             <SelectField
               value={settings.preferredCountry ?? ALL_COUNTRIES}
               onValueChange={(cc) =>
-                saveSettings({
+                void saveSettings({
                   ...settings,
                   preferredCountry: cc === ALL_COUNTRIES ? null : cc,
-                })
+                }).catch((err) => showToast(String(err), "error"))
               }
               options={countryOptions}
               className="w-full sm:w-52"
@@ -511,7 +523,9 @@ export function ProxiesPage() {
             <SelectField
               value={String(settings.maxActiveServers)}
               onValueChange={(v) =>
-                saveSettings({ ...settings, maxActiveServers: Number(v) })
+                void saveSettings({ ...settings, maxActiveServers: Number(v) }).catch(
+                  (err) => showToast(String(err), "error")
+                )
               }
               options={[
                 { value: "0", label: "Keep all servers" },
@@ -526,7 +540,11 @@ export function ProxiesPage() {
 
             <SelectField
               value={sortBy}
-              onValueChange={(v) => saveSettings({ ...settings, proxySortBy: v })}
+              onValueChange={(v) =>
+                void saveSettings({ ...settings, proxySortBy: v }).catch((err) =>
+                  showToast(String(err), "error")
+                )
+              }
               options={[
                 { value: "default", label: "Sort: default" },
                 { value: "latency", label: "Sort: latency" },
@@ -545,7 +563,10 @@ export function ProxiesPage() {
               variant="outline"
               value={protocolFilter}
               onValueChange={(v) =>
-                v && saveSettings({ ...settings, proxyProtocolFilter: v })
+                v &&
+                void saveSettings({ ...settings, proxyProtocolFilter: v }).catch(
+                  (err) => showToast(String(err), "error")
+                )
               }
               className="flex-wrap"
             >
@@ -639,7 +660,7 @@ export function ProxiesPage() {
             </Empty>
           ) : (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {activeList.map(renderNodeCard)}
+              {visibleActive.map(renderNodeCard)}
             </div>
           )}
 
@@ -667,14 +688,27 @@ export function ProxiesPage() {
               </button>
               {showResting && (
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                  {restingList.map(renderNodeCard)}
+                  {visibleResting.map(renderNodeCard)}
                 </div>
               )}
             </div>
           )}
 
+          {hiddenTotal > 0 && (
+            <div className="flex justify-center pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}
+              >
+                Show more servers ({hiddenTotal} hidden)
+              </Button>
+            </div>
+          )}
+
           <p className="pt-1 text-[12px] tabular-nums text-muted-foreground">
-            {activeList.length} of {activeProfile.nodes.length} servers shown
+            {visibleActive.length} of {activeProfile.nodes.length} servers shown
           </p>
         </div>
       </PageBody>

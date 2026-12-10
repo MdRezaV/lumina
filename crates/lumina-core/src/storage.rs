@@ -41,7 +41,10 @@ pub fn write_atomic_bytes(target: &Path, content: &[u8]) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)) {
             let _ = fs::remove_file(&tmp);
-            return Err(format!("Failed to set permissions on {}: {e}", tmp.display()));
+            return Err(format!(
+                "Failed to set permissions on {}: {e}",
+                tmp.display()
+            ));
         }
     }
 
@@ -91,7 +94,11 @@ impl Storage {
         }
     }
 
-    fn write_json_atomic<T: Serialize + ?Sized>(&self, file_name: &str, value: &T) -> Result<(), String> {
+    fn write_json_atomic<T: Serialize + ?Sized>(
+        &self,
+        file_name: &str,
+        value: &T,
+    ) -> Result<(), String> {
         fs::create_dir_all(&self.base_dir)
             .map_err(|e| format!("Failed to ensure app data dir: {e}"))?;
         let target = self.base_dir.join(file_name);
@@ -174,7 +181,9 @@ impl Storage {
         self.write_json_atomic("graph.json", graph)
     }
 
-    pub fn load_telemetry(&self) -> std::collections::HashMap<String, crate::models::NodeReliability> {
+    pub fn load_telemetry(
+        &self,
+    ) -> std::collections::HashMap<String, crate::models::NodeReliability> {
         let path = self.base_dir.join("telemetry.json");
         let Ok(content) = fs::read_to_string(&path) else {
             return std::collections::HashMap::new();
@@ -318,7 +327,10 @@ mod tests {
 
         let groups = storage.load_groups();
         assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].profile_ids, vec!["p1".to_string(), "p2".to_string()]);
+        assert_eq!(
+            groups[0].profile_ids,
+            vec!["p1".to_string(), "p2".to_string()]
+        );
         assert_eq!(groups[0].active_fingerprint.as_deref(), Some("a"));
         assert!(groups[0].auto.enabled);
 

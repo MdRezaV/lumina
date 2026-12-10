@@ -112,6 +112,9 @@ export function RoutingPage() {
   const [rsFormat, setRsFormat] = useState<"binary" | "source">("binary");
   const [dnsDomain, setDnsDomain] = useState("");
   const [dnsServer, setDnsServer] = useState("direct");
+  // The rule form builds on the rules of the render it was submitted in, so
+  // a second submission while the first is in flight would drop a rule.
+  const [savingRule, setSavingRule] = useState(false);
 
   // The rules belong to a setup. The default one is the one shown first.
   useEffect(() => {
@@ -139,6 +142,7 @@ export function RoutingPage() {
 
   const handleAddRule = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingRule) return;
     if (!setup || !value.trim()) return;
     const nextRule: RouteRule = {
       id: crypto.randomUUID(),
@@ -148,6 +152,7 @@ export function RoutingPage() {
       action,
       note: note.trim() || null,
     };
+    setSavingRule(true);
     try {
       await saveRouteRules([...rules, nextRule], setup.id);
       setValue("");
@@ -155,6 +160,8 @@ export function RoutingPage() {
       showToast("Route rule added", "success");
     } catch (err) {
       showToast(String(err), "error");
+    } finally {
+      setSavingRule(false);
     }
   };
 
@@ -204,11 +211,15 @@ export function RoutingPage() {
   const ruleSets = settings.ruleSets ?? [];
   const dnsRules = settings.dnsRules ?? [];
 
-  const saveRuleSets = async (next: RuleSetSubscription[]) => {
+  // The callers need to know whether the save worked: a failed save must
+  // not clear the fields or claim success.
+  const saveRuleSets = async (next: RuleSetSubscription[]): Promise<boolean> => {
     try {
       await saveSettings({ ...settings, ruleSets: next });
+      return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
+      return false;
     }
   };
 
@@ -231,7 +242,8 @@ export function RoutingPage() {
       updateIntervalHours: 24,
       lastUpdated: null,
     };
-    await saveRuleSets([...ruleSets, next]);
+    const saved = await saveRuleSets([...ruleSets, next]);
+    if (!saved) return;
     setRsName("");
     setRsUrl("");
     showToast("Rule-set subscription added", "success");
@@ -253,15 +265,18 @@ export function RoutingPage() {
       updateIntervalHours: 24,
       lastUpdated: null,
     };
-    await saveRuleSets([...ruleSets, next]);
+    const saved = await saveRuleSets([...ruleSets, next]);
+    if (!saved) return;
     showToast(`Added ${preset.name}`, "success");
   };
 
-  const saveDnsRules = async (next: DnsRule[]) => {
+  const saveDnsRules = async (next: DnsRule[]): Promise<boolean> => {
     try {
       await saveSettings({ ...settings, dnsRules: next });
+      return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
+      return false;
     }
   };
 
@@ -274,7 +289,8 @@ export function RoutingPage() {
       domainSuffix: dnsDomain.trim(),
       server: dnsServer.trim() || "direct",
     };
-    await saveDnsRules([...dnsRules, next]);
+    const saved = await saveDnsRules([...dnsRules, next]);
+    if (!saved) return;
     setDnsDomain("");
     showToast("Split DNS rule added", "success");
   };
@@ -408,6 +424,7 @@ export function RoutingPage() {
 
                   <Button
                     type="submit"
+                    disabled={savingRule}
                     className="w-full sm:w-auto sm:shrink-0"
                   >
                     <Plus data-icon="inline-start" />

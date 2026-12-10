@@ -46,12 +46,18 @@ fn normalize_wg_key(raw: &str) -> Result<String, String> {
         .or_else(|_| URL_SAFE_NO_PAD.decode(trimmed))
         .map_err(|e| format!("Invalid WireGuard key encoding: {e}"))?;
     if bytes.len() != 32 {
-        return Err(format!("Unexpected WireGuard key length: {} bytes", bytes.len()));
+        return Err(format!(
+            "Unexpected WireGuard key length: {} bytes",
+            bytes.len()
+        ));
     }
     Ok(STANDARD.encode(bytes))
 }
 
-async fn generate_wg_keypair(core_bin: &Path, core_type: &CoreType) -> Result<(String, String), String> {
+async fn generate_wg_keypair(
+    core_bin: &Path,
+    core_type: &CoreType,
+) -> Result<(String, String), String> {
     let args: &[&str] = match core_type {
         CoreType::SingBox => &["generate", "wg-keypair"],
         CoreType::Xray | CoreType::PattCore => &["x25519"],
@@ -174,10 +180,8 @@ mod tests {
     #[test]
     fn normalizes_url_safe_unpadded_xray_keys_to_standard_padded() {
         let raw_bytes = [7u8; 32];
-        let url_unpadded = base64::Engine::encode(
-            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-            raw_bytes,
-        );
+        let url_unpadded =
+            base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, raw_bytes);
         let std_padded =
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, raw_bytes);
         assert_eq!(normalize_wg_key(&url_unpadded).unwrap(), std_padded);

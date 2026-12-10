@@ -16,10 +16,15 @@ use crate::core_manager::{
     start_core, stop_core, switch_active_proxy, switch_active_proxy_with_secret,
     switch_group_proxy_with_secret, CoreState, EventSender, SharedCore,
 };
+use crate::graph::{
+    active_group_ids_for_connected_setups, compile_graph_to_singbox, compile_graph_to_xray,
+    seed_graph_from_legacy, setup_ids_using_group_in_graph, validate_graph, GraphEdgeKind,
+    GraphNodeData, GraphSaveResult, RoutingGraph,
+};
 use crate::groups::{
-    best_group_server, build_group_plans, build_group_views, group_chosen_node,
-    group_primary_node, group_servers, group_tag, node_fingerprint, pick_test_servers, plan_group,
-    rank_servers, PolicyNode,
+    best_group_server, build_group_plans, build_group_views, group_chosen_node, group_primary_node,
+    group_servers, group_tag, node_fingerprint, pick_test_servers, plan_group, rank_servers,
+    PolicyNode,
 };
 use crate::latency::{
     classify_error, get_clash_group_now_with_secret, test_all_nodes, test_speed_via_http_proxy,
@@ -29,25 +34,20 @@ use crate::models::{
     ActiveAutoNode, ActiveConnection, ActiveConnectionsSnapshot, AppSettings, BackupBundle,
     BootstrapState, ChainConfig, ChainMode, ChainStatus, ConnectionSnapshot, ConnectionStatus,
     CoreInfo, CoreType, CoreUpdateInfo, GroupAutoPolicy, GroupKind, GroupPick, GroupView,
-    KillSwitchStatus,
-    LanShareInfo, LatencyTestResult, LeakTestEndpoint, LeakTestResult, LogEntry, LogLevel,
-    LuminaEvent, NetworkInfo, NodeReliability, PersistedState, Profile, ProxyGroup, ProxyMode,
-    ProxyNode, RouteRule, RouteTestResult, ServerRef, ServiceStatus, Setup, SetupView,
+    KillSwitchStatus, LanShareInfo, LatencyTestResult, LeakTestEndpoint, LeakTestResult, LogEntry,
+    LogLevel, LuminaEvent, NetworkInfo, NodeReliability, PersistedState, Profile, ProxyGroup,
+    ProxyMode, ProxyNode, RouteRule, RouteTestResult, ServerRef, ServiceStatus, Setup, SetupView,
     SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
     XrayGroupPlan,
 };
 use crate::parser::{
     decode_profile_title, detect_country_code, parse_content, parse_subscription_userinfo,
+    MAX_SUBSCRIPTION_BYTES,
 };
 use crate::service;
 use crate::storage::Storage;
 use crate::system_proxy::{
     apply_system_proxy, clear_system_proxy_if_matches, system_proxy_matches,
-};
-use crate::graph::{
-    active_group_ids_for_connected_setups, compile_graph_to_singbox, compile_graph_to_xray,
-    seed_graph_from_legacy, setup_ids_using_group_in_graph, validate_graph, GraphEdgeKind,
-    GraphNodeData, GraphSaveResult, RoutingGraph,
 };
 use crate::warp::register_warp;
 use crate::xray_config::generate_xray_config;
@@ -129,11 +129,7 @@ fn repair_profiles(profiles: &mut [Profile]) -> bool {
 /// Builds the first setup of a machine that was used before the setups
 /// existed. Everything it had becomes that one setup: the ports, the
 /// subscription, the group, the routing rules and the chain.
-fn migrate_to_setup(
-    settings: &AppSettings,
-    rules: &[RouteRule],
-    state: &PersistedState,
-) -> Setup {
+fn migrate_to_setup(settings: &AppSettings, rules: &[RouteRule], state: &PersistedState) -> Setup {
     Setup {
         id: Uuid::new_v4().to_string(),
         name: "Default".to_string(),
@@ -222,6 +218,77 @@ fn effective_settings(
     settings
 }
 
+/// Whether an address belongs to the machine itself or to the local
+/// network. A subscription URL is a place the user types, so it must not be
+/// able to make the service read the local network for it.
+fn is_private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                // Carrier grade NAT (100.64.0.0/10) reaches the network of the
+                // provider, not the internet.
+                || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
+        }
+        std::net::IpAddr::V6(v6) => {
+            let v6 = match v6.to_ipv4_mapped() {
+                Some(v4) => return is_private_ip(std::net::IpAddr::V4(v4)),
+                None => v6,
+            };
+            v6.is_loopback()
+                || v6.is_unspecified()
+                // Unique local (fc00::/7) and link local (fe80::/10).
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Whether a host points into the machine or the local network. A name that
+/// does not resolve is treated as private: there is nothing to fetch then.
+fn is_private_host_blocking(host: &str) -> bool {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty() {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return is_private_ip(ip);
+    }
+    use std::net::ToSocketAddrs;
+    match (host, 0u16).to_socket_addrs() {
+        Ok(mut addrs) => addrs.any(|addr| is_private_ip(addr.ip())),
+        Err(_) => true,
+    }
+}
+
+/// The same check, without blocking a worker thread. Used for the address
+/// the subscription URL itself points at.
+async fn is_private_host(host: &str) -> bool {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty() {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return is_private_ip(ip);
+    }
+    match tokio::net::lookup_host((host, 0u16)).await {
+        Ok(mut addrs) => {
+            let mut found = false;
+            for addr in addrs.by_ref() {
+                found = true;
+                if is_private_ip(addr.ip()) {
+                    return true;
+                }
+            }
+            !found
+        }
+        Err(_) => true,
+    }
+}
+
 impl LuminaRuntime {
     pub fn init(data_dir: PathBuf) -> Result<Self, String> {
         let storage = Arc::new(Storage::new(data_dir.clone())?);
@@ -253,7 +320,10 @@ impl LuminaRuntime {
         if !setups.iter().any(|s| s.default) {
             setups[0].default = true;
         }
-        if setups.iter().all(|s| s.profile_id.is_none() && s.group_id.is_none()) {
+        if setups
+            .iter()
+            .all(|s| s.profile_id.is_none() && s.group_id.is_none())
+        {
             let first = profiles.first().map(|p| p.id.clone());
             for setup in setups.iter_mut() {
                 if setup.default {
@@ -617,9 +687,10 @@ impl LuminaRuntime {
             }
             let http_port = setup.http_port;
             let mixed_port = setup.mixed_port;
-            let matches = tokio::task::spawn_blocking(move || system_proxy_matches("127.0.0.1", http_port))
-                .await
-                .unwrap_or(false);
+            let matches =
+                tokio::task::spawn_blocking(move || system_proxy_matches("127.0.0.1", http_port))
+                    .await
+                    .unwrap_or(false);
             if matches {
                 continue;
             }
@@ -748,14 +819,18 @@ impl LuminaRuntime {
             let excess = logs.len() - 600;
             logs.drain(..excess);
         }
-        let core_info = crate::core_manager::get_core_info_async(&self.app_data_dir(), &settings).await;
+        let core_info =
+            crate::core_manager::get_core_info_async(&self.app_data_dir(), &settings).await;
         let graph = self.graph.lock().await.clone();
 
         Ok(BootstrapState {
             profiles,
             active_profile_id: default.as_ref().and_then(|s| s.profile_id.clone()),
             settings,
-            rules: default.as_ref().map(|s| s.rules.clone()).unwrap_or_default(),
+            rules: default
+                .as_ref()
+                .map(|s| s.rules.clone())
+                .unwrap_or_default(),
             connection,
             core_info,
             logs,
@@ -803,20 +878,47 @@ impl LuminaRuntime {
     async fn fetch_subscription(
         url: &str,
         user_agent: &str,
-    ) -> Result<(Vec<ProxyNode>, Option<SubscriptionInfo>, Option<String>, u32), String> {
+    ) -> Result<
+        (
+            Vec<ProxyNode>,
+            Option<SubscriptionInfo>,
+            Option<String>,
+            u32,
+        ),
+        String,
+    > {
         let ua = if user_agent.trim().is_empty() {
             "Lumina/0.1.0"
         } else {
             user_agent.trim()
         };
+        let parsed = url::Url::parse(url.trim())
+            .map_err(|_| "Subscription URL is not a valid address.".to_string())?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| "Subscription URL has no host.".to_string())?;
+        // The service must not read the local network on behalf of a URL the
+        // user typed, and it must not follow a server into it either.
+        if is_private_host(host).await {
+            return Err("Subscription URL must point to a public address.".to_string());
+        }
+
         let client = reqwest::Client::builder()
             .user_agent(ua)
             .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                match attempt.url().host_str() {
+                    Some(host) if is_private_host_blocking(host) => {
+                        attempt.error("redirect to a private address")
+                    }
+                    _ => attempt.follow(),
+                }
+            }))
             .build()
             .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
-        let resp = client
-            .get(url.trim())
+        let mut resp = client
+            .get(parsed)
             .send()
             .await
             .map_err(|e| format!("Failed to fetch subscription URL: {e}"))?
@@ -843,10 +945,23 @@ impl LuminaRuntime {
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(12);
 
-        let body = resp
-            .text()
+        // The body is read with a limit, so a server that streams without
+        // an end cannot fill the memory of the machine.
+        let mut body = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
-            .map_err(|e| format!("Failed to read subscription body: {e}"))?;
+            .map_err(|e| format!("Failed to read subscription body: {e}"))?
+        {
+            if body.len() + chunk.len() > MAX_SUBSCRIPTION_BYTES {
+                return Err(format!(
+                    "Subscription is larger than the {} MB limit.",
+                    MAX_SUBSCRIPTION_BYTES / (1024 * 1024)
+                ));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let body = String::from_utf8_lossy(&body).to_string();
 
         let nodes = parse_content(&body);
         if nodes.is_empty() {
@@ -909,7 +1024,8 @@ impl LuminaRuntime {
             if group.profile_ids.iter().any(|pid| pid == &profile_id) {
                 let servers = group_servers(group, &profiles_snapshot);
                 group.manual_override = false;
-                group.active_fingerprint = best_group_server(group, &servers).map(|r| r.fingerprint);
+                group.active_fingerprint =
+                    best_group_server(group, &servers).map(|r| r.fingerprint);
                 affected_group_ids.push(group.id.clone());
             }
         }
@@ -950,8 +1066,7 @@ impl LuminaRuntime {
         };
 
         let ua = self.settings.lock().await.subscription_user_agent.clone();
-        let (nodes, sub_info, _, update_interval) =
-            Self::fetch_subscription(&sub_url, &ua).await?;
+        let (nodes, sub_info, _, update_interval) = Self::fetch_subscription(&sub_url, &ua).await?;
 
         let mut profiles = self.profiles.lock().await;
         let profile = profiles
@@ -972,7 +1087,10 @@ impl LuminaRuntime {
         // different names, and those entries must not share an id.
         let mut prev_by_fp: HashMap<String, VecDeque<ProxyNode>> = HashMap::new();
         for old in profile.nodes.drain(..) {
-            prev_by_fp.entry(node_fingerprint(&old)).or_default().push_back(old);
+            prev_by_fp
+                .entry(node_fingerprint(&old))
+                .or_default()
+                .push_back(old);
         }
         let mut nodes = nodes;
         for node in nodes.iter_mut() {
@@ -1041,7 +1159,10 @@ impl LuminaRuntime {
     /// Gives a subscription to the default setup when it does not have one.
     async fn adopt_profile(&self, profile_id: &str) -> Result<(), String> {
         let mut setups = self.setups.lock().await;
-        if setups.iter().any(|s| s.profile_id.as_deref() == Some(profile_id)) {
+        if setups
+            .iter()
+            .any(|s| s.profile_id.as_deref() == Some(profile_id))
+        {
             return Ok(());
         }
         let mut changed = false;
@@ -1124,9 +1245,7 @@ impl LuminaRuntime {
             let mut setups = self.setups.lock().await;
             let mut had = false;
             for setup in setups.iter_mut() {
-                if setup.group_id.is_some()
-                    && default_id.as_deref() == Some(setup.id.as_str())
-                {
+                if setup.group_id.is_some() && default_id.as_deref() == Some(setup.id.as_str()) {
                     had = true;
                     setup.group_id = None;
                 }
@@ -1280,24 +1399,19 @@ impl LuminaRuntime {
                     })
                     .map(|(sr, node)| (sr.profile_id, node.id))
             } else if let Some(pid) = setup.profile_id.as_deref() {
-                profiles
-                    .iter()
-                    .find(|p| p.id == pid)
-                    .and_then(|p| {
-                        p.active_node_id
-                            .clone()
-                            .or_else(|| p.nodes.first().map(|n| n.id.clone()))
-                            .map(|nid| (p.id.clone(), nid))
-                    })
+                profiles.iter().find(|p| p.id == pid).and_then(|p| {
+                    p.active_node_id
+                        .clone()
+                        .or_else(|| p.nodes.first().map(|n| n.id.clone()))
+                        .map(|nid| (p.id.clone(), nid))
+                })
             } else {
                 None
             }
         };
 
         let Some((profile_id, node_id)) = target else {
-            return Err(
-                "Start this endpoint or assign a profile/group to test it.".to_string()
-            );
+            return Err("Start this endpoint or assign a profile/group to test it.".to_string());
         };
         self.test_node_latency(profile_id, node_id).await
     }
@@ -1630,17 +1744,19 @@ impl LuminaRuntime {
                 CoreType::SingBox => {
                     generate_singbox_config(&profile, &all_profiles, &eph_settings, &[], &[], None)
                 }
-                CoreType::Xray | CoreType::PattCore => {
-                    generate_xray_config(&profile, &all_profiles, &eph_settings, &[], None, None, &[], None)?
-                }
+                CoreType::Xray | CoreType::PattCore => generate_xray_config(
+                    &profile,
+                    &all_profiles,
+                    &eph_settings,
+                    &[],
+                    None,
+                    None,
+                    &[],
+                    None,
+                )?,
             };
-            let spawned = spawn_ephemeral_core(
-                &self.app_data_dir(),
-                &eph_settings,
-                cfg,
-                "single",
-            )
-            .await?;
+            let spawned =
+                spawn_ephemeral_core(&self.app_data_dir(), &eph_settings, cfg, "single").await?;
             ephemeral = Some(spawned);
 
             if eph_settings.core_type == CoreType::SingBox {
@@ -1662,8 +1778,18 @@ impl LuminaRuntime {
         };
 
         let mut errors: Vec<String> = Vec::new();
-        let down = if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
-            match test_speed_via_http_proxy(effective_http_port, size_bytes, speed_timeout, &down_url).await {
+        let down = if matches!(
+            direction,
+            SpeedTestDirection::Download | SpeedTestDirection::Both
+        ) {
+            match test_speed_via_http_proxy(
+                effective_http_port,
+                size_bytes,
+                speed_timeout,
+                &down_url,
+            )
+            .await
+            {
                 Ok(v) => Some(v),
                 Err(e) => {
                     errors.push(e);
@@ -1673,8 +1799,18 @@ impl LuminaRuntime {
         } else {
             None
         };
-        let up = if matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both) {
-            match test_upload_via_http_proxy(effective_http_port, size_bytes, speed_timeout, &up_url).await {
+        let up = if matches!(
+            direction,
+            SpeedTestDirection::Upload | SpeedTestDirection::Both
+        ) {
+            match test_upload_via_http_proxy(
+                effective_http_port,
+                size_bytes,
+                speed_timeout,
+                &up_url,
+            )
+            .await
+            {
                 Ok(v) => Some(v),
                 Err(e) => {
                     errors.push(e);
@@ -1855,7 +1991,14 @@ impl LuminaRuntime {
                         eph_settings.mixed_port = m;
                         eph_settings.http_port = h;
                         eph_settings.clash_api_port = a;
-                        let cfg = generate_singbox_config(&profile, &all_profiles, &eph_settings, &[], &[], None);
+                        let cfg = generate_singbox_config(
+                            &profile,
+                            &all_profiles,
+                            &eph_settings,
+                            &[],
+                            &[],
+                            None,
+                        );
                         if let Ok((child, path)) =
                             spawn_ephemeral_core(&app_data_dir, &eph_settings, cfg, "batch").await
                         {
@@ -1886,26 +2029,41 @@ impl LuminaRuntime {
                 let mut node_error: Option<String> = None;
 
                 if use_existing_singbox {
-                    if let Err(raw) = switch_active_proxy_with_secret(
-                        clash_port,
-                        &tag,
-                        None,
-                    )
-                    .await
+                    if let Err(raw) = switch_active_proxy_with_secret(clash_port, &tag, None).await
                     {
                         node_error = Some(classify_error(&raw));
                     } else {
                         let mut errs: Vec<String> = Vec::new();
-                        if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
-                            match test_speed_via_http_proxy(http_port, size_bytes, speed_timeout, &down_url).await {
+                        if matches!(
+                            direction,
+                            SpeedTestDirection::Download | SpeedTestDirection::Both
+                        ) {
+                            match test_speed_via_http_proxy(
+                                http_port,
+                                size_bytes,
+                                speed_timeout,
+                                &down_url,
+                            )
+                            .await
+                            {
                                 Ok(v) => down = Some(v),
                                 Err(e) => errs.push(e),
                             }
                         }
                         if !cancel_flag.load(Ordering::SeqCst)
-                            && matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both)
+                            && matches!(
+                                direction,
+                                SpeedTestDirection::Upload | SpeedTestDirection::Both
+                            )
                         {
-                            match test_upload_via_http_proxy(http_port, size_bytes, speed_timeout, &up_url).await {
+                            match test_upload_via_http_proxy(
+                                http_port,
+                                size_bytes,
+                                speed_timeout,
+                                &up_url,
+                            )
+                            .await
+                            {
                                 Ok(v) => up = Some(v),
                                 Err(e) => errs.push(e),
                             }
@@ -1919,16 +2077,36 @@ impl LuminaRuntime {
                         node_error = Some(classify_error(&raw));
                     } else {
                         let mut errs: Vec<String> = Vec::new();
-                        if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
-                            match test_speed_via_http_proxy(eph_http, size_bytes, speed_timeout, &down_url).await {
+                        if matches!(
+                            direction,
+                            SpeedTestDirection::Download | SpeedTestDirection::Both
+                        ) {
+                            match test_speed_via_http_proxy(
+                                eph_http,
+                                size_bytes,
+                                speed_timeout,
+                                &down_url,
+                            )
+                            .await
+                            {
                                 Ok(v) => down = Some(v),
                                 Err(e) => errs.push(e),
                             }
                         }
                         if !cancel_flag.load(Ordering::SeqCst)
-                            && matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both)
+                            && matches!(
+                                direction,
+                                SpeedTestDirection::Upload | SpeedTestDirection::Both
+                            )
                         {
-                            match test_upload_via_http_proxy(eph_http, size_bytes, speed_timeout, &up_url).await {
+                            match test_upload_via_http_proxy(
+                                eph_http,
+                                size_bytes,
+                                speed_timeout,
+                                &up_url,
+                            )
+                            .await
+                            {
                                 Ok(v) => up = Some(v),
                                 Err(e) => errs.push(e),
                             }
@@ -1958,21 +2136,59 @@ impl LuminaRuntime {
                                 eph_settings.mixed_port = m;
                                 eph_settings.http_port = h;
                                 eph_settings.clash_api_port = a;
-                                match generate_xray_config(profile, &all_profiles, &eph_settings, &[], None, None, &[], None) {
+                                match generate_xray_config(
+                                    profile,
+                                    &all_profiles,
+                                    &eph_settings,
+                                    &[],
+                                    None,
+                                    None,
+                                    &[],
+                                    None,
+                                ) {
                                     Ok(cfg) => {
-                                        match spawn_ephemeral_core(&app_data_dir, &eph_settings, cfg, "batch-xray").await {
+                                        match spawn_ephemeral_core(
+                                            &app_data_dir,
+                                            &eph_settings,
+                                            cfg,
+                                            "batch-xray",
+                                        )
+                                        .await
+                                        {
                                             Ok((mut child, path)) => {
                                                 let mut errs: Vec<String> = Vec::new();
-                                                if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
-                                                    match test_speed_via_http_proxy(h, size_bytes, speed_timeout, &down_url).await {
+                                                if matches!(
+                                                    direction,
+                                                    SpeedTestDirection::Download
+                                                        | SpeedTestDirection::Both
+                                                ) {
+                                                    match test_speed_via_http_proxy(
+                                                        h,
+                                                        size_bytes,
+                                                        speed_timeout,
+                                                        &down_url,
+                                                    )
+                                                    .await
+                                                    {
                                                         Ok(v) => down = Some(v),
                                                         Err(e) => errs.push(e),
                                                     }
                                                 }
                                                 if !cancel_flag.load(Ordering::SeqCst)
-                                                    && matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both)
+                                                    && matches!(
+                                                        direction,
+                                                        SpeedTestDirection::Upload
+                                                            | SpeedTestDirection::Both
+                                                    )
                                                 {
-                                                    match test_upload_via_http_proxy(h, size_bytes, speed_timeout, &up_url).await {
+                                                    match test_upload_via_http_proxy(
+                                                        h,
+                                                        size_bytes,
+                                                        speed_timeout,
+                                                        &up_url,
+                                                    )
+                                                    .await
+                                                    {
                                                         Ok(v) => up = Some(v),
                                                         Err(e) => errs.push(e),
                                                     }
@@ -2047,12 +2263,9 @@ impl LuminaRuntime {
             }
 
             if use_existing_singbox {
-                let _ = switch_active_proxy_with_secret(
-                    clash_port,
-                    &prev_tag,
-                    clash_secret.as_deref(),
-                )
-                .await;
+                let _ =
+                    switch_active_proxy_with_secret(clash_port, &prev_tag, clash_secret.as_deref())
+                        .await;
             }
             if let Some((mut child, path, _, _)) = shared_ephemeral {
                 let _ = child.kill().await;
@@ -2145,14 +2358,7 @@ impl LuminaRuntime {
             auto_update_hours: 0,
         };
 
-        let (
-            clash_port,
-            http_port,
-            speed_timeout,
-            down_url,
-            up_url,
-            settings_snapshot,
-        ) = {
+        let (clash_port, http_port, speed_timeout, down_url, up_url, settings_snapshot) = {
             let core = self.default_core().await;
             let guard = core.lock().await;
             let mut settings = self.settings.lock().await;
@@ -2257,16 +2463,20 @@ impl LuminaRuntime {
                 let mut node_error: Option<String> = None;
 
                 if use_existing_singbox {
-                    if let Err(raw) = switch_active_proxy_with_secret(
-                        clash_port,
-                        &tag,
-                        None,
-                    )
-                    .await
+                    if let Err(raw) = switch_active_proxy_with_secret(clash_port, &tag, None).await
                     {
                         node_error = Some(classify_error(&raw));
                     } else {
-                        let (d, u, errs) = measure_speed(http_port, size_bytes, speed_timeout, &direction, &down_url, &up_url, &cancel_flag).await;
+                        let (d, u, errs) = measure_speed(
+                            http_port,
+                            size_bytes,
+                            speed_timeout,
+                            &direction,
+                            &down_url,
+                            &up_url,
+                            &cancel_flag,
+                        )
+                        .await;
                         down = d;
                         up = u;
                         if !errs.is_empty() {
@@ -2277,7 +2487,16 @@ impl LuminaRuntime {
                     if let Err(raw) = switch_active_proxy(eph_clash, &tag).await {
                         node_error = Some(classify_error(&raw));
                     } else {
-                        let (d, u, errs) = measure_speed(eph_http, size_bytes, speed_timeout, &direction, &down_url, &up_url, &cancel_flag).await;
+                        let (d, u, errs) = measure_speed(
+                            eph_http,
+                            size_bytes,
+                            speed_timeout,
+                            &direction,
+                            &down_url,
+                            &up_url,
+                            &cancel_flag,
+                        )
+                        .await;
                         down = d;
                         up = u;
                         if !errs.is_empty() {
@@ -2308,8 +2527,7 @@ impl LuminaRuntime {
                                 None,
                                 &group_plans,
                                 Some(&progress_group_id),
-                            )
-                            {
+                            ) {
                                 Ok(cfg) => match spawn_ephemeral_core(
                                     &app_data_dir,
                                     &eph_settings,
@@ -2319,7 +2537,16 @@ impl LuminaRuntime {
                                 .await
                                 {
                                     Ok((mut child, path)) => {
-                                        let (d, u, errs) = measure_speed(h, size_bytes, speed_timeout, &direction, &down_url, &up_url, &cancel_flag).await;
+                                        let (d, u, errs) = measure_speed(
+                                            h,
+                                            size_bytes,
+                                            speed_timeout,
+                                            &direction,
+                                            &down_url,
+                                            &up_url,
+                                            &cancel_flag,
+                                        )
+                                        .await;
                                         down = d;
                                         up = u;
                                         if !errs.is_empty() {
@@ -2405,7 +2632,8 @@ impl LuminaRuntime {
                 let profiles_snapshot = runtime.profiles.lock().await.clone();
                 if let Some(target_group) = groups_snapshot.iter().find(|g| g.id == group_id) {
                     let servers = group_servers(target_group, &profiles_snapshot);
-                    let winner_fp = best_group_server(target_group, &servers).map(|r| r.fingerprint);
+                    let winner_fp =
+                        best_group_server(target_group, &servers).map(|r| r.fingerprint);
                     let mut updated = groups_snapshot.clone();
                     if let Some(g) = updated.iter_mut().find(|g| g.id == group_id) {
                         g.manual_override = false;
@@ -2459,12 +2687,19 @@ impl LuminaRuntime {
         else {
             return Ok(None);
         };
-        let node_id = now_tag.strip_prefix("node-").unwrap_or(&now_tag).to_string();
+        let node_id = now_tag
+            .strip_prefix("node-")
+            .unwrap_or(&now_tag)
+            .to_string();
         let profiles = self.profiles.lock().await;
-        Ok(resolve_auto_node(&profiles, active_profile_id.as_deref(), &node_id))
+        Ok(resolve_auto_node(
+            &profiles,
+            active_profile_id.as_deref(),
+            &node_id,
+        ))
     }
 
-/// Brings every setup that is up.
+    /// Brings every setup that is up.
     pub async fn connect(&self) -> Result<(), String> {
         let setups = self.setup_list().await;
         let default = self.default_setup().await;
@@ -2532,7 +2767,9 @@ impl LuminaRuntime {
             .map(|n| n.id.clone())
             .collect();
         if !removed_default_nodes.is_empty() {
-            graph.nodes.retain(|n| !removed_default_nodes.contains(&n.id));
+            graph
+                .nodes
+                .retain(|n| !removed_default_nodes.contains(&n.id));
             graph.edges.retain(|e| {
                 !removed_default_nodes.contains(&e.source)
                     && !removed_default_nodes.contains(&e.target)
@@ -2763,12 +3000,8 @@ impl LuminaRuntime {
         let groups = self.groups.lock().await.clone();
         let plans = build_group_plans(&groups, &all_profiles);
         let active_group = groups.iter().find(|g| Some(&g.id) == group_id.as_ref());
-        let active_plan = active_group.and_then(|group| {
-            plans
-                .iter()
-                .find(|plan| plan.id == group.id)
-                .cloned()
-        });
+        let active_plan =
+            active_group.and_then(|group| plans.iter().find(|plan| plan.id == group.id).cloned());
 
         let base_settings = self.settings.lock().await.clone();
         let settings = effective_settings(&base_settings, &setup, active_group, setup.default);
@@ -2794,13 +3027,7 @@ impl LuminaRuntime {
                 } else {
                     (None, Some(setup.name.clone()))
                 };
-                (
-                    cfg,
-                    nodes,
-                    profile_id.unwrap_or_default(),
-                    nid,
-                    nname,
-                )
+                (cfg, nodes, profile_id.unwrap_or_default(), nid, nname)
             } else {
                 let profile = maybe_profile.ok_or_else(|| {
                     "No subscription selected. Add or select a profile first.".to_string()
@@ -2869,11 +3096,8 @@ impl LuminaRuntime {
                     )?,
                 };
 
-                let mut configured_nodes: HashSet<String> = profile
-                    .nodes
-                    .iter()
-                    .map(|node| node.id.clone())
-                    .collect();
+                let mut configured_nodes: HashSet<String> =
+                    profile.nodes.iter().map(|node| node.id.clone()).collect();
                 for plan in &plans {
                     configured_nodes.extend(plan.members.iter().map(|node| node.id.clone()));
                 }
@@ -2905,10 +3129,18 @@ impl LuminaRuntime {
         // Only the setup the operating system points at takes over the
         // system proxy.
         if setup.default {
+            // The proxy tools of the operating system are programs that block
+            // until they are done, so they run outside the worker that also
+            // serves the rest of the service.
+            let http_port = setup.http_port;
+            let mixed_port = setup.mixed_port;
             if settings.proxy_mode == ProxyMode::SystemProxy {
-                if let Err(err) =
-                    apply_system_proxy("127.0.0.1", setup.http_port, setup.mixed_port)
-                {
+                let applied = tokio::task::spawn_blocking(move || {
+                    apply_system_proxy("127.0.0.1", http_port, mixed_port)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Task failed: {e}")));
+                if let Err(err) = applied {
                     let mut guard = core.lock().await;
                     push_log(
                         &mut guard,
@@ -2919,7 +3151,10 @@ impl LuminaRuntime {
                     );
                 }
             } else {
-                let _ = clear_system_proxy_if_matches("127.0.0.1", setup.http_port);
+                let _ = tokio::task::spawn_blocking(move || {
+                    clear_system_proxy_if_matches("127.0.0.1", http_port)
+                })
+                .await;
             }
         }
 
@@ -2951,9 +3186,13 @@ impl LuminaRuntime {
             .await
             .map(|s| s.id == setup_id)
             .unwrap_or(false);
-        let clear_proxy = is_default
-            && self.settings.lock().await.proxy_mode == ProxyMode::SystemProxy;
-        let res = stop_core(&core, &self.events, clear_proxy).await;
+        let clear_proxy =
+            is_default && self.settings.lock().await.proxy_mode == ProxyMode::SystemProxy;
+        let proxy_owner = match (clear_proxy, self.setup_by_id(setup_id).await) {
+            (true, Some(setup)) => Some(("127.0.0.1", setup.http_port)),
+            _ => None,
+        };
+        let res = stop_core(&core, &self.events, proxy_owner).await;
         self.set_setup_connected(setup_id, false).await;
         res
     }
@@ -2982,8 +3221,7 @@ impl LuminaRuntime {
     pub async fn shutdown(&self) -> Result<(), String> {
         let _ = self.shutdown_tx.send(true);
         let mut last_error = None;
-        let proxy_is_system =
-            self.settings.lock().await.proxy_mode == ProxyMode::SystemProxy;
+        let proxy_is_system = self.settings.lock().await.proxy_mode == ProxyMode::SystemProxy;
         for setup in self.setup_list().await {
             let core = self.core_for(&setup.id).await;
             let is_default = self
@@ -2991,7 +3229,11 @@ impl LuminaRuntime {
                 .await
                 .map(|s| s.id == setup.id)
                 .unwrap_or(false);
-            if let Err(err) = stop_core(&core, &self.events, is_default && proxy_is_system).await {
+            let proxy_owner = match (is_default && proxy_is_system, setup.http_port) {
+                (true, port) => Some(("127.0.0.1", port)),
+                _ => None,
+            };
+            if let Err(err) = stop_core(&core, &self.events, proxy_owner).await {
                 last_error = Some(err);
             }
         }
@@ -3007,13 +3249,28 @@ impl LuminaRuntime {
     }
 
     pub async fn save_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {
-        if let Some(p) = settings.custom_core_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(p) = settings
+            .custom_core_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             crate::core_manager::validate_custom_core_path(&CoreType::SingBox, p)?;
         }
-        if let Some(p) = settings.custom_xray_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(p) = settings
+            .custom_xray_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             crate::core_manager::validate_custom_core_path(&CoreType::Xray, p)?;
         }
-        if let Some(p) = settings.custom_pattcore_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(p) = settings
+            .custom_pattcore_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             crate::core_manager::validate_custom_core_path(&CoreType::PattCore, p)?;
         }
         let mut guard = self.settings.lock().await;
@@ -3170,8 +3427,7 @@ impl LuminaRuntime {
             [CoreType::SingBox, CoreType::Xray, CoreType::PattCore]
                 .into_iter()
                 .find_map(|c| {
-                    find_core_binary(&self.app_data_dir(), &settings_snapshot, &c)
-                        .map(|p| (p, c))
+                    find_core_binary(&self.app_data_dir(), &settings_snapshot, &c).map(|p| (p, c))
                 })
         })
         .ok_or_else(|| {
@@ -3394,7 +3650,8 @@ impl LuminaRuntime {
         }
 
         if endpoint_changed {
-            self.reconnect_connected_setups(vec![setup.id.clone()]).await;
+            self.reconnect_connected_setups(vec![setup.id.clone()])
+                .await;
         }
 
         self.setup_view(&setup.id)
@@ -3425,14 +3682,18 @@ impl LuminaRuntime {
                 guard.connection.status == ConnectionStatus::Connected
             };
             let settings = self.settings.lock().await.clone();
+            let http_port = setup.http_port;
+            let mixed_port = setup.mixed_port;
             if connected && settings.proxy_mode == ProxyMode::SystemProxy {
-                let _ = apply_system_proxy(
-                    "127.0.0.1",
-                    setup.http_port,
-                    setup.mixed_port,
-                );
+                let _ = tokio::task::spawn_blocking(move || {
+                    apply_system_proxy("127.0.0.1", http_port, mixed_port)
+                })
+                .await;
             } else {
-                let _ = clear_system_proxy_if_matches("127.0.0.1", setup.http_port);
+                let _ = tokio::task::spawn_blocking(move || {
+                    clear_system_proxy_if_matches("127.0.0.1", http_port)
+                })
+                .await;
             }
         }
 
@@ -3451,6 +3712,7 @@ impl LuminaRuntime {
             return Err("Setup not found.".to_string());
         };
         let was_default = setups[index].default;
+        let removed_http_port = setups[index].http_port;
         setups.remove(index);
         if was_default {
             if let Some(first) = setups.first_mut() {
@@ -3463,10 +3725,15 @@ impl LuminaRuntime {
 
         // The setup that held the system proxy is gone: give the port back
         // to the system before the new default takes over.
-        let clear_proxy = was_default
-            && self.settings.lock().await.proxy_mode == ProxyMode::SystemProxy;
+        let clear_proxy =
+            was_default && self.settings.lock().await.proxy_mode == ProxyMode::SystemProxy;
+        let proxy_owner = if clear_proxy {
+            Some(("127.0.0.1", removed_http_port))
+        } else {
+            None
+        };
         let core = self.core_for(&setup_id).await;
-        stop_core(&core, &self.events, clear_proxy).await?;
+        stop_core(&core, &self.events, proxy_owner).await?;
         self.cores.lock().await.remove(&setup_id);
         self.connected_setups.lock().await.remove(&setup_id);
 
@@ -3765,7 +4032,9 @@ impl LuminaRuntime {
     ) -> Result<GroupView, String> {
         let speed_test_enabled = match policy.pick {
             GroupPick::Latency => false,
-            GroupPick::Speed | GroupPick::UploadSpeed => policy.enabled || policy.speed_test_enabled,
+            GroupPick::Speed | GroupPick::UploadSpeed => {
+                policy.enabled || policy.speed_test_enabled
+            }
         };
         let policy = GroupAutoPolicy {
             enabled: policy.enabled,
@@ -3884,16 +4153,16 @@ impl LuminaRuntime {
             let followed: Vec<String> = group
                 .profile_ids
                 .iter()
-                .filter(|id| {
-                    profiles
-                        .iter()
-                        .any(|p| p.id == **id && p.url.is_some())
-                })
+                .filter(|id| profiles.iter().any(|p| p.id == **id && p.url.is_some()))
                 .cloned()
                 .collect();
             let mut failed = 0;
             for profile_id in followed {
-                if self.update_profile_subscription_inner(profile_id).await.is_err() {
+                if self
+                    .update_profile_subscription_inner(profile_id)
+                    .await
+                    .is_err()
+                {
                     failed += 1;
                 }
             }
@@ -3908,25 +4177,31 @@ impl LuminaRuntime {
         let servers = group_servers(&group, &profiles);
         if servers.all.is_empty() {
             let summary = format!("{note}this group follows no subscription yet.");
-            self.record_group_run(group_id, &summary, refreshed_subs).await;
+            self.record_group_run(group_id, &summary, refreshed_subs)
+                .await;
             return Ok(summary);
         }
 
         // The run can measure a part of the servers only. They are picked at
         // random when the group says so, so the same servers are not always
         // the ones that get measured.
-        let (candidates, total_candidates) = pick_test_servers(
-            &servers.all,
-            group.auto.test_limit,
-            group.auto.test_random,
-        );
+        let (candidates, total_candidates) =
+            pick_test_servers(&servers.all, group.auto.test_limit, group.auto.test_random);
         let picked = candidates.len() < total_candidates;
         let pick_note = if picked {
-            let how = if group.auto.test_random { " at random" } else { "" };
+            let how = if group.auto.test_random {
+                " at random"
+            } else {
+                ""
+            };
             format!(
                 " (picked {} of {total_candidates} {}{how})",
                 candidates.len(),
-                if total_candidates == 1 { "server" } else { "servers" },
+                if total_candidates == 1 {
+                    "server"
+                } else {
+                    "servers"
+                },
             )
         } else {
             String::new()
@@ -3968,7 +4243,8 @@ impl LuminaRuntime {
         );
         if !plan.sane {
             let summary = format!("{note}no server answered, the group was left unchanged.");
-            self.record_group_run(group_id, &summary, refreshed_subs).await;
+            self.record_group_run(group_id, &summary, refreshed_subs)
+                .await;
             return Ok(summary);
         }
 
@@ -3985,7 +4261,11 @@ impl LuminaRuntime {
             "{note}tested {}{pick_note}, {} of {total_candidates} {} in the group",
             candidates.len(),
             members.len(),
-            if total_candidates == 1 { "server" } else { "servers" },
+            if total_candidates == 1 {
+                "server"
+            } else {
+                "servers"
+            },
         );
 
         {
@@ -4101,7 +4381,8 @@ impl LuminaRuntime {
                         let setup_id = core.lock().await.setup_id.clone();
                         if let Some(id) = setup_id {
                             if self.connect_setup(&id).await.is_err() {
-                                last_error = Some(format!("Could not switch the group server: {err}"));
+                                last_error =
+                                    Some(format!("Could not switch the group server: {err}"));
                             }
                         } else {
                             last_error = Some(format!("Could not switch the group server: {err}"));
@@ -4143,11 +4424,7 @@ impl LuminaRuntime {
 
     /// Points the running tunnel at another server of the group, without
     /// restarting the core.
-    async fn switch_group_server(
-        &self,
-        group_id: &str,
-        fingerprint: &str,
-    ) -> Result<(), String> {
+    async fn switch_group_server(&self, group_id: &str, fingerprint: &str) -> Result<(), String> {
         let groups = self.groups.lock().await.clone();
         let profiles = self.profiles.lock().await.clone();
         let group = groups
@@ -4299,9 +4576,15 @@ impl LuminaRuntime {
                     spawn_ephemeral_core(&self.app_data_dir(), &eph_settings, cfg, "group-test")
                         .await
                 {
-                    let results =
-                        test_all_nodes(&nodes, Some(a), timeout_ms, &test_url, concurrency, retries)
-                            .await;
+                    let results = test_all_nodes(
+                        &nodes,
+                        Some(a),
+                        timeout_ms,
+                        &test_url,
+                        concurrency,
+                        retries,
+                    )
+                    .await;
                     let _ = child.kill().await;
                     let _ = child.wait().await;
                     let _ = std::fs::remove_file(path);
@@ -4310,7 +4593,15 @@ impl LuminaRuntime {
             }
         }
 
-        test_all_nodes(&nodes, clash_port, timeout_ms, &test_url, concurrency, retries).await
+        test_all_nodes(
+            &nodes,
+            clash_port,
+            timeout_ms,
+            &test_url,
+            concurrency,
+            retries,
+        )
+        .await
     }
 
     /// The servers the running configurations know.
@@ -4392,9 +4683,10 @@ impl LuminaRuntime {
             }
             let has_network_rules = !self.settings.lock().await.network_rules.is_empty();
             if has_network_rules {
-                let info = tokio::task::spawn_blocking(crate::network_monitor::current_network_info)
-                    .await
-                    .ok();
+                let info =
+                    tokio::task::spawn_blocking(crate::network_monitor::current_network_info)
+                        .await
+                        .ok();
                 if let Some(ssid) = info.and_then(|i| i.ssid) {
                     if last_ssid.as_deref() != Some(ssid.as_str()) {
                         last_ssid = Some(ssid.clone());
@@ -4581,14 +4873,20 @@ async fn measure_speed(
     let mut errs: Vec<String> = Vec::new();
     let mut down = None;
     let mut up = None;
-    if matches!(direction, SpeedTestDirection::Download | SpeedTestDirection::Both) {
+    if matches!(
+        direction,
+        SpeedTestDirection::Download | SpeedTestDirection::Both
+    ) {
         match test_speed_via_http_proxy(http_port, size_bytes, speed_timeout, down_url).await {
             Ok(v) => down = Some(v),
             Err(e) => errs.push(e),
         }
     }
     if !cancel.load(Ordering::SeqCst)
-        && matches!(direction, SpeedTestDirection::Upload | SpeedTestDirection::Both)
+        && matches!(
+            direction,
+            SpeedTestDirection::Upload | SpeedTestDirection::Both
+        )
     {
         match test_upload_via_http_proxy(http_port, size_bytes, speed_timeout, up_url).await {
             Ok(v) => up = Some(v),
@@ -4793,13 +5091,7 @@ impl LuminaRuntime {
         let graph = self.graph.lock().await.clone();
         let settings = self.settings.lock().await.clone();
         Ok(crate::route_test::evaluate_route(
-            &setup,
-            trimmed,
-            port,
-            &profiles,
-            &groups,
-            &graph,
-            &settings,
+            &setup, trimmed, port, &profiles, &groups, &graph, &settings,
         ))
     }
 
@@ -4844,7 +5136,10 @@ impl LuminaRuntime {
                     let latency_ms = started.elapsed().as_millis() as u64;
                     match resp.json::<serde_json::Value>().await {
                         Ok(v) => LeakTestEndpoint {
-                            ip: v.get("ip").and_then(|s| s.as_str()).map(ToString::to_string),
+                            ip: v
+                                .get("ip")
+                                .and_then(|s| s.as_str())
+                                .map(ToString::to_string),
                             country: v
                                 .get("country")
                                 .and_then(|s| s.as_str())
@@ -4945,7 +5240,17 @@ impl LuminaRuntime {
 
     pub async fn get_kill_switch_status(&self) -> KillSwitchStatus {
         let enabled = self.settings.lock().await.kill_switch_enabled;
-        crate::kill_switch::kill_switch_status(enabled)
+        // The firewall rules are read with a program that blocks, so it runs
+        // outside the worker that also serves the rest of the service.
+        tokio::task::spawn_blocking(move || crate::kill_switch::kill_switch_status(enabled))
+            .await
+            .unwrap_or_else(|_| KillSwitchStatus {
+                enabled,
+                active: false,
+                supported: false,
+                backend: String::new(),
+                detail: "The kill switch status could not be read.".to_string(),
+            })
     }
 
     pub async fn set_kill_switch(&self, enabled: bool) -> Result<KillSwitchStatus, String> {
@@ -4957,11 +5262,18 @@ impl LuminaRuntime {
                 .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
                 .collect()
         };
-        let status = if enabled {
-            crate::kill_switch::apply_kill_switch(&allowed_ips)?
-        } else {
-            crate::kill_switch::clear_kill_switch()?
-        };
+        // The firewall rules are written with a program that blocks, and the
+        // fallback asks for a password on the screen, so it runs outside the
+        // worker that also serves the rest of the service.
+        let status = tokio::task::spawn_blocking(move || {
+            if enabled {
+                crate::kill_switch::apply_kill_switch(&allowed_ips)
+            } else {
+                crate::kill_switch::clear_kill_switch()
+            }
+        })
+        .await
+        .map_err(|e| format!("Task failed: {e}"))??;
         {
             let mut settings = self.settings.lock().await;
             settings.kill_switch_enabled = enabled;
@@ -4998,15 +5310,28 @@ impl LuminaRuntime {
         if bundle.version == 0 {
             return Err("Invalid backup bundle version".to_string());
         }
+        // A backup is a file the user picked, so the settings inside it are not
+        // trusted: a custom core path would run a program the file's author
+        // chose, sharing the proxy would open it to the network, and insecure
+        // would turn off the check of the server certificates. Those are put
+        // back to the safe values of this machine.
+        let mut settings = bundle.settings;
+        settings.custom_core_path = None;
+        settings.custom_xray_path = None;
+        settings.custom_pattcore_path = None;
+        settings.allow_lan = false;
+        settings.proxy_listen_host = "127.0.0.1".to_string();
+        settings.allow_insecure = false;
+
         self.storage.save_profiles(&bundle.profiles)?;
-        self.storage.save_settings(&bundle.settings)?;
+        self.storage.save_settings(&settings)?;
         self.storage.save_rules(&bundle.rules)?;
         self.storage.save_setups(&bundle.setups)?;
         self.storage.save_groups(&bundle.groups)?;
         self.storage.save_graph(&bundle.graph)?;
 
         *self.profiles.lock().await = bundle.profiles;
-        *self.settings.lock().await = bundle.settings;
+        *self.settings.lock().await = settings;
         *self.setups.lock().await = bundle.setups;
         *self.groups.lock().await = bundle.groups;
         *self.graph.lock().await = bundle.graph;
@@ -5132,9 +5457,76 @@ async fn spawn_ephemeral_core(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_local_network_is_recognized() {
+        use std::net::IpAddr;
+        use std::str::FromStr;
+        for private in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.0.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "100.64.0.1",
+            "::1",
+            "fe80::1",
+            "fc00::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(
+                is_private_ip(IpAddr::from_str(private).unwrap()),
+                "{private} must be treated as private"
+            );
+        }
+        for public in ["1.1.1.1", "8.8.8.8", "172.32.0.1", "2606:4700::1111"] {
+            assert!(
+                !is_private_ip(IpAddr::from_str(public).unwrap()),
+                "{public} must be treated as public"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_backup_cannot_bring_a_custom_core_or_an_open_proxy() {
+        let dir = std::env::temp_dir().join(format!("lumina-backup-test-{}", uuid::Uuid::new_v4()));
+        let rt = LuminaRuntime::init(dir.clone()).expect("runtime");
+        let bundle = BackupBundle {
+            version: 1,
+            exported_at: "2026-01-01T00:00:00Z".into(),
+            profiles: vec![],
+            settings: AppSettings {
+                allow_lan: true,
+                proxy_listen_host: "0.0.0.0".into(),
+                allow_insecure: true,
+                custom_core_path: Some("/tmp/xray".into()),
+                custom_xray_path: Some("/tmp/xray".into()),
+                custom_pattcore_path: Some("/tmp/pattcore".into()),
+                ..Default::default()
+            },
+            rules: vec![],
+            setups: vec![],
+            groups: vec![],
+            graph: RoutingGraph::default(),
+        };
+
+        rt.import_backup(bundle).await.expect("import");
+
+        let settings = rt.settings.lock().await.clone();
+        assert!(!settings.allow_lan, "the backup must not open the proxy");
+        assert_eq!(settings.proxy_listen_host, "127.0.0.1");
+        assert!(!settings.allow_insecure, "the backup must not weaken TLS");
+        assert!(settings.custom_core_path.is_none());
+        assert!(settings.custom_xray_path.is_none());
+        assert!(settings.custom_pattcore_path.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use crate::models::{
-        ChainMode, ProxyNode, ProxyProtocol, RegionPreset, RuleAction, RuleMatchType,
-        TlsSettings, TransportSettings,
+        ChainMode, ProxyNode, ProxyProtocol, RegionPreset, RuleAction, RuleMatchType, TlsSettings,
+        TransportSettings,
     };
 
     fn node(id: &str, name: &str) -> ProxyNode {
@@ -5503,7 +5895,9 @@ mod tests {
         rt.save_graph(empty_graph, false).await.unwrap();
         let remaining_after_clear = rt.setup_list().await;
         assert_eq!(remaining_after_clear.len(), 1);
-        assert!(remaining_after_clear.iter().any(|s| s.id == default_setup.id));
+        assert!(remaining_after_clear
+            .iter()
+            .any(|s| s.id == default_setup.id));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

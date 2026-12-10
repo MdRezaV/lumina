@@ -13,7 +13,9 @@ use sha2::{Digest, Sha256};
 
 use crate::models::AuthStatus;
 
-const PBKDF2_ITERATIONS: u32 = 100_000;
+/// The cost of the password hash. The stored hash is only as strong as
+/// this, because the file that holds it can be copied off the machine.
+const PBKDF2_ITERATIONS: u32 = 600_000;
 const SESSION_SHORT_SECS: i64 = 12 * 3600;
 const SESSION_REMEMBER_SECS: i64 = 30 * 24 * 3600;
 const FAILURE_WINDOW_SECS: u64 = 15 * 60;
@@ -176,9 +178,32 @@ fn write_secret_file(path: &std::path::Path, content: &str) -> Result<(), String
 }
 
 impl AuthManager {
+    /// Locks the stored credentials. A poisoned lock is recovered instead of
+    /// panicking: a panic elsewhere must not turn the login into a permanent
+    /// outage, and the data behind the lock is plain values.
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, StoredAuth> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Locks the list of sessions. See lock_state for the poisoned lock.
+    fn lock_sessions(&self) -> std::sync::MutexGuard<'_, Vec<StoredSession>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Locks the guard that counts failed logins. See lock_state for the
+    /// poisoned lock.
+    fn lock_guard(&self) -> std::sync::MutexGuard<'_, BruteForceGuard> {
+        self.guard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub fn new(base_dir: PathBuf) -> Result<Self, String> {
-        fs::create_dir_all(&base_dir)
-            .map_err(|e| format!("Failed to create auth dir: {e}"))?;
+        fs::create_dir_all(&base_dir).map_err(|e| format!("Failed to create auth dir: {e}"))?;
         let auth_path = base_dir.join("auth.json");
         let sessions_path = base_dir.join("sessions.json");
 
@@ -233,7 +258,7 @@ impl AuthManager {
     }
 
     pub fn status(&self, token: Option<&str>) -> AuthStatus {
-        let auth = self.state.lock().unwrap();
+        let auth = self.lock_state();
         if !auth.enabled {
             return AuthStatus {
                 auth_required: false,
@@ -258,12 +283,12 @@ impl AuthManager {
         }
         let hashed = hash_token(trimmed);
         let now = Utc::now().timestamp();
-        let mut sessions = self.sessions.lock().unwrap();
-        let before = sessions.len();
+        // The expired sessions are dropped from the list in memory only. They
+        // are not written to disk here: the fsync would run under the lock
+        // and stall every other request that needs the session list. The next
+        // login or logout writes the pruned list anyway.
+        let mut sessions = self.lock_sessions();
         sessions.retain(|s| s.expires_at > now);
-        if sessions.len() != before {
-            let _ = self.save_sessions(&sessions);
-        }
         sessions
             .iter()
             .find(|s| constant_time_eq(&s.token_hash, &hashed))
@@ -277,14 +302,14 @@ impl AuthManager {
         password: &str,
         remember: bool,
     ) -> Result<LoginSuccess, String> {
-        if let Some(retry) = self.guard.lock().unwrap().check_locked(ip) {
+        if let Some(retry) = self.lock_guard().check_locked(ip) {
             return Err(format!(
                 "Too many failed login attempts. Try again in {retry}s."
             ));
         }
 
         let (stored_user, stored_hash, salt_bytes) = {
-            let auth = self.state.lock().unwrap();
+            let auth = self.lock_state();
             if !auth.enabled {
                 return Err("Login authentication is not enabled.".to_string());
             }
@@ -303,7 +328,7 @@ impl AuthManager {
 
         if !valid {
             tokio::time::sleep(Duration::from_millis(250)).await;
-            let lockout = self.guard.lock().unwrap().record_failure(ip);
+            let lockout = self.lock_guard().record_failure(ip);
             if let Some(secs) = lockout {
                 return Err(format!(
                     "Too many failed login attempts. Locked for {secs}s."
@@ -312,7 +337,7 @@ impl AuthManager {
             return Err("Invalid username or password.".to_string());
         }
 
-        self.guard.lock().unwrap().record_success(ip);
+        self.lock_guard().record_success(ip);
 
         let mut raw = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut raw);
@@ -324,15 +349,21 @@ impl AuthManager {
         };
         let expires_at = Utc::now().timestamp() + ttl;
 
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.lock_sessions();
         let now = Utc::now().timestamp();
         sessions.retain(|s| s.expires_at > now);
+        // The list is written before it is put in place, so a failed write
+        // does not leave a session that the next start would forget.
+        let previous = sessions.clone();
         sessions.push(StoredSession {
             token_hash: hash_token(&token),
             username: username.trim().to_string(),
             expires_at,
         });
-        self.save_sessions(&sessions)?;
+        if let Err(err) = self.save_sessions(&sessions) {
+            *sessions = previous;
+            return Err(err);
+        }
 
         Ok(LoginSuccess {
             token,
@@ -344,9 +375,16 @@ impl AuthManager {
 
     pub fn logout(&self, token: &str) -> Result<(), String> {
         let hashed = hash_token(token.trim());
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.lock_sessions();
+        let previous = sessions.clone();
         sessions.retain(|s| !constant_time_eq(&s.token_hash, &hashed));
-        self.save_sessions(&sessions)
+        // The list is written before it is put in place, so a failed write
+        // does not leave a token that is gone from memory but still on disk.
+        if let Err(err) = self.save_sessions(&sessions) {
+            *sessions = previous;
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub fn set_password(&self, username: &str, new_password: &str) -> Result<(), String> {
@@ -367,7 +405,7 @@ impl AuthManager {
             salt: hex::encode(salt),
         };
         self.save_auth(&stored)?;
-        *self.state.lock().unwrap() = stored;
+        *self.lock_state() = stored;
         Ok(())
     }
 
@@ -381,7 +419,7 @@ impl AuthManager {
             return Err("New password must be at least 8 characters.".to_string());
         }
         let username = {
-            let auth = self.state.lock().unwrap();
+            let auth = self.lock_state();
             if !auth.enabled {
                 return Err("Login is not enabled yet.".to_string());
             }
@@ -397,19 +435,23 @@ impl AuthManager {
 
         // Revoke all other sessions
         let keep_hash = keep_token.map(hash_token);
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.lock_sessions();
+        let previous = sessions.clone();
         if let Some(kh) = keep_hash {
             sessions.retain(|s| constant_time_eq(&s.token_hash, &kh));
         } else {
             sessions.clear();
         }
-        self.save_sessions(&sessions)?;
+        if let Err(err) = self.save_sessions(&sessions) {
+            *sessions = previous;
+            return Err(err);
+        }
         Ok(())
     }
 
     pub fn disable(&self, current_password: &str) -> Result<(), String> {
         let (enabled, stored_hash, salt_bytes) = {
-            let auth = self.state.lock().unwrap();
+            let auth = self.lock_state();
             (
                 auth.enabled,
                 auth.password_hash.clone(),
@@ -433,8 +475,8 @@ impl AuthManager {
     pub fn disable_unchecked(&self) -> Result<(), String> {
         let cleared = StoredAuth::default();
         self.save_auth(&cleared)?;
-        *self.state.lock().unwrap() = cleared;
-        let mut sessions = self.sessions.lock().unwrap();
+        *self.lock_state() = cleared;
+        let mut sessions = self.lock_sessions();
         sessions.clear();
         self.save_sessions(&sessions)?;
         Ok(())
@@ -447,7 +489,10 @@ mod tests {
     use std::net::Ipv4Addr;
 
     fn temp_auth_dir(suffix: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("lumina-auth-test-{suffix}-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!(
+            "lumina-auth-test-{suffix}-{}",
+            uuid::Uuid::new_v4()
+        ));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -482,14 +527,23 @@ mod tests {
 
         let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
         for _ in 0..4 {
-            let err = mgr.login(ip, "admin", "wrongpass", false).await.unwrap_err();
+            let err = mgr
+                .login(ip, "admin", "wrongpass", false)
+                .await
+                .unwrap_err();
             assert!(err.contains("Invalid"));
         }
-        let locked_err = mgr.login(ip, "admin", "wrongpass", false).await.unwrap_err();
+        let locked_err = mgr
+            .login(ip, "admin", "wrongpass", false)
+            .await
+            .unwrap_err();
         assert!(locked_err.contains("Locked for"));
 
         // Even correct password is rejected while locked
-        let still_locked = mgr.login(ip, "admin", "correcthorse", false).await.unwrap_err();
+        let still_locked = mgr
+            .login(ip, "admin", "correcthorse", false)
+            .await
+            .unwrap_err();
         assert!(still_locked.contains("Too many failed"));
 
         let _ = fs::remove_dir_all(&dir);

@@ -95,8 +95,14 @@ fn err_json(status: StatusCode, msg: impl Into<String>) -> Response {
 }
 
 fn extract_token(headers: &HeaderMap, query_token: Option<&str>) -> Option<String> {
-    if let Some(auth_val) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        if let Some(bearer) = auth_val.strip_prefix("Bearer ").or_else(|| auth_val.strip_prefix("bearer ")) {
+    if let Some(auth_val) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(bearer) = auth_val
+            .strip_prefix("Bearer ")
+            .or_else(|| auth_val.strip_prefix("bearer "))
+        {
             let trimmed = bearer.trim();
             if !trimmed.is_empty() {
                 return Some(trimmed.to_string());
@@ -119,32 +125,38 @@ fn extract_token(headers: &HeaderMap, query_token: Option<&str>) -> Option<Strin
         .map(ToString::to_string)
 }
 
-fn client_ip(headers: &HeaderMap, addr: SocketAddr) -> IpAddr {
-    if addr.ip().is_loopback() {
-        if let Some(fwd) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.split(',').next())
-            .and_then(|s| s.trim().parse::<IpAddr>().ok())
-        {
-            return fwd;
-        }
-    }
+/// The address the request came from. The X-Forwarded-For header is not
+/// trusted: Lumina runs no reverse proxy, so the header is under the control
+/// of the caller and would let anyone reset the lockout of a failed login.
+fn client_ip(addr: SocketAddr) -> IpAddr {
     addr.ip()
 }
 
 fn check_auth(
     rt: &LuminaRuntime,
+    addr: SocketAddr,
     headers: &HeaderMap,
     query_token: Option<&str>,
 ) -> Result<Option<String>, Response> {
+    // A service that listens on the network without a password would hand the
+    // whole proxy configuration to anyone who can reach it. The loopback
+    // interface is the machine itself, so it is left alone.
+    if !addr.ip().is_loopback() && !rt.auth.is_enabled() {
+        return Err(err_json(
+            StatusCode::UNAUTHORIZED,
+            "Remote access requires the login password to be enabled.",
+        ));
+    }
     let token = extract_token(headers, query_token);
     if !rt.auth.is_enabled() {
         return Ok(token);
     }
     match token.as_deref().and_then(|t| rt.auth.verify_token(t)) {
         Some(_) => Ok(token),
-        None => Err(err_json(StatusCode::UNAUTHORIZED, "Authentication required.")),
+        None => Err(err_json(
+            StatusCode::UNAUTHORIZED,
+            "Authentication required.",
+        )),
     }
 }
 
@@ -152,10 +164,7 @@ async fn health() -> Response {
     ok_json(json!({ "status": "ok" }))
 }
 
-async fn auth_status(
-    State(rt): State<Arc<LuminaRuntime>>,
-    headers: HeaderMap,
-) -> Response {
+async fn auth_status(State(rt): State<Arc<LuminaRuntime>>, headers: HeaderMap) -> Response {
     let token = extract_token(&headers, None);
     ok_json(rt.auth.status(token.as_deref()))
 }
@@ -166,7 +175,7 @@ async fn auth_login(
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Response {
-    let ip = client_ip(&headers, addr);
+    let ip = client_ip(addr);
     match rt
         .auth
         .login(ip, &req.username, &req.password, req.remember)
@@ -203,6 +212,7 @@ async fn auth_login(
 async fn auth_logout(
     State(rt): State<Arc<LuminaRuntime>>,
     headers: HeaderMap,
+    Json(_body): Json<Value>,
 ) -> Response {
     if let Some(tok) = extract_token(&headers, None) {
         let _ = rt.auth.logout(&tok);
@@ -217,13 +227,29 @@ async fn auth_logout(
 
 async fn auth_set_password(
     State(rt): State<Arc<LuminaRuntime>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<SetPasswordRequest>,
 ) -> Response {
-    if let Err(resp) = check_auth(&rt, &headers, None) {
+    if let Err(resp) = check_auth(&rt, addr, &headers, None) {
         return resp;
     }
-    match rt.auth.set_password(&req.username, &req.password) {
+    // The password hash is deliberately slow, so it does not run on the
+    // worker that also serves the rest of the service.
+    let username = req.username;
+    let password = req.password;
+    let result =
+        match tokio::task::spawn_blocking(move || rt.auth.set_password(&username, &password)).await
+        {
+            Ok(result) => result,
+            Err(e) => {
+                return err_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Password task failed: {e}"),
+                )
+            }
+        };
+    match result {
         Ok(()) => ok_json(json!({ "enabled": true })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
@@ -231,17 +257,32 @@ async fn auth_set_password(
 
 async fn auth_change_password(
     State(rt): State<Arc<LuminaRuntime>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<ChangePasswordRequest>,
 ) -> Response {
-    let token = match check_auth(&rt, &headers, None) {
+    let token = match check_auth(&rt, addr, &headers, None) {
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    match rt
-        .auth
-        .change_password(&req.current_password, &req.new_password, token.as_deref())
+    let current_password = req.current_password;
+    let new_password = req.new_password;
+    let keep = token.clone();
+    let result = match tokio::task::spawn_blocking(move || {
+        rt.auth
+            .change_password(&current_password, &new_password, keep.as_deref())
+    })
+    .await
     {
+        Ok(result) => result,
+        Err(e) => {
+            return err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Password task failed: {e}"),
+            )
+        }
+    };
+    match result {
         Ok(()) => ok_json(json!({ "changed": true })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
@@ -249,16 +290,27 @@ async fn auth_change_password(
 
 async fn auth_disable(
     State(rt): State<Arc<LuminaRuntime>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<DisableAuthRequest>,
 ) -> Response {
-    if let Err(resp) = check_auth(&rt, &headers, None) {
+    if let Err(resp) = check_auth(&rt, addr, &headers, None) {
         return resp;
     }
     let Some(pwd) = req.current_password.as_deref().filter(|p| !p.is_empty()) else {
         return err_json(StatusCode::BAD_REQUEST, "Current password is required.");
     };
-    match rt.auth.disable(pwd) {
+    let password = pwd.to_string();
+    let result = match tokio::task::spawn_blocking(move || rt.auth.disable(&password)).await {
+        Ok(result) => result,
+        Err(e) => {
+            return err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Password task failed: {e}"),
+            )
+        }
+    };
+    match result {
         Ok(()) => ok_json(json!({ "enabled": false })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
@@ -288,7 +340,7 @@ async fn handle_command(
     headers: HeaderMap,
     Json(req): Json<CommandRequest>,
 ) -> Response {
-    if let Err(resp) = check_auth(&rt, &headers, None) {
+    if let Err(resp) = check_auth(&rt, addr, &headers, None) {
         return resp;
     }
 
@@ -299,7 +351,11 @@ async fn handle_command(
             .await
             .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
         "add_profile_from_content" => {
-            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             match str_arg(args, "content") {
                 Ok(content) => rt
                     .add_profile_from_content(name, content)
@@ -309,7 +365,11 @@ async fn handle_command(
             }
         }
         "add_profile_from_url" => {
-            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             match str_arg(args, "url") {
                 Ok(url) => rt
                     .add_profile_from_url(name, url)
@@ -387,12 +447,9 @@ async fn handle_command(
                 args.get("nodeIds").cloned().unwrap_or(Value::Array(vec![])),
             )
             .map_err(|e| e.to_string());
-            let dir: Result<SpeedTestDirection, String> = serde_json::from_value(
-                args.get("direction")
-                    .cloned()
-                    .unwrap_or(json!("download")),
-            )
-            .map_err(|e| e.to_string());
+            let dir: Result<SpeedTestDirection, String> =
+                serde_json::from_value(args.get("direction").cloned().unwrap_or(json!("download")))
+                    .map_err(|e| e.to_string());
             let size_mb = args.get("sizeMb").and_then(|v| v.as_u64()).unwrap_or(5) as u32;
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as u32;
             match (pid, node_ids, dir) {
@@ -414,15 +471,21 @@ async fn handle_command(
         "connect" => rt.connect().await.map(|_| Value::Null),
         "disconnect" => rt.disconnect().await.map(|_| Value::Null),
         "save_settings" => {
-            let parsed: Result<AppSettings, String> = serde_json::from_value(
-                args.get("settings").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(|e| e.to_string());
+            let parsed: Result<AppSettings, String> =
+                serde_json::from_value(args.get("settings").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string());
             match parsed {
                 Ok(s) => {
-                    let touches_custom_paths = s.custom_core_path.as_deref().is_some_and(|p| !p.trim().is_empty())
-                        || s.custom_xray_path.as_deref().is_some_and(|p| !p.trim().is_empty())
-                        || s.custom_pattcore_path.as_deref().is_some_and(|p| !p.trim().is_empty());
+                    let touches_custom_paths = s
+                        .custom_core_path
+                        .as_deref()
+                        .is_some_and(|p| !p.trim().is_empty())
+                        || s.custom_xray_path
+                            .as_deref()
+                            .is_some_and(|p| !p.trim().is_empty())
+                        || s.custom_pattcore_path
+                            .as_deref()
+                            .is_some_and(|p| !p.trim().is_empty());
                     if touches_custom_paths && !addr.ip().is_loopback() && !rt.auth.is_enabled() {
                         Err("Modifying custom core paths from a remote address requires authentication to be enabled.".to_string())
                     } else {
@@ -437,10 +500,9 @@ async fn handle_command(
         "save_route_rules" => {
             // The rules belong to a setup. The one that is not given is the
             // default setup.
-            let parsed: Result<Vec<RouteRule>, String> = serde_json::from_value(
-                args.get("rules").cloned().unwrap_or(Value::Array(vec![])),
-            )
-            .map_err(|e| e.to_string());
+            let parsed: Result<Vec<RouteRule>, String> =
+                serde_json::from_value(args.get("rules").cloned().unwrap_or(Value::Array(vec![])))
+                    .map_err(|e| e.to_string());
             match parsed {
                 Ok(r) => {
                     let setup_id = match args.get("setupId").and_then(|v| v.as_str()) {
@@ -462,13 +524,23 @@ async fn handle_command(
                 Err(e) => Err(e),
             }
         }
-        "get_setups" => {
-            serde_json::to_value(rt.setup_views().await).map_err(|e| e.to_string())
-        }
+        "get_setups" => serde_json::to_value(rt.setup_views().await).map_err(|e| e.to_string()),
         "create_setup" => {
-            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let mixed_port = args.get("mixedPort").and_then(|v| v.as_u64()).map(|v| v as u16);
-            let http_port = args.get("httpPort").and_then(|v| v.as_u64()).map(|v| v as u16);
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mixed_port = args
+                .get("mixedPort")
+                .and_then(|v| v.as_u64())
+                .and_then(|v| u16::try_from(v).ok())
+                .filter(|p| *p > 0);
+            let http_port = args
+                .get("httpPort")
+                .and_then(|v| v.as_u64())
+                .and_then(|v| u16::try_from(v).ok())
+                .filter(|p| *p > 0);
             rt.create_setup(name, mixed_port, http_port)
                 .await
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
@@ -509,9 +581,7 @@ async fn handle_command(
             Err(e) => Err(e),
         },
         "clear_logs" => rt.clear_logs().await.map(|_| Value::Null),
-        "get_groups" => {
-            serde_json::to_value(rt.group_views().await).map_err(|e| e.to_string())
-        }
+        "get_groups" => serde_json::to_value(rt.group_views().await).map_err(|e| e.to_string()),
         "get_graph" => {
             let graph = rt.get_graph().await;
             serde_json::to_value(graph).map_err(|e| e.to_string())
@@ -536,7 +606,11 @@ async fn handle_command(
             .await
             .and_then(|res| serde_json::to_value(res).map_err(|e| e.to_string())),
         "create_group" => {
-            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let kind = args
                 .get("kind")
                 .and_then(|v| v.as_str())
@@ -578,31 +652,26 @@ async fn handle_command(
                 Err(e) => Err(e),
             }
         }
-        "select_group_member" => {
-            match (str_arg(args, "groupId"), str_arg(args, "fingerprint")) {
-                (Ok(group_id), Ok(fingerprint)) => rt
-                    .select_group_member(group_id, fingerprint)
-                    .await
-                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
-                (Err(e), _) | (_, Err(e)) => Err(e),
-            }
-        }
+        "select_group_member" => match (str_arg(args, "groupId"), str_arg(args, "fingerprint")) {
+            (Ok(group_id), Ok(fingerprint)) => rt
+                .select_group_member(group_id, fingerprint)
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        },
         "set_active_group" => {
             let group_id = args
                 .get("groupId")
                 .and_then(|v| v.as_str())
                 .map(String::from)
                 .filter(|id| !id.trim().is_empty());
-            rt.set_active_group(group_id)
-                .await
-                .map(|_| Value::Null)
+            rt.set_active_group(group_id).await.map(|_| Value::Null)
         }
         "save_group_policy" => {
             let group_id = str_arg(args, "groupId");
-            let policy: Result<GroupAutoPolicy, String> = serde_json::from_value(
-                args.get("policy").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(|e| e.to_string());
+            let policy: Result<GroupAutoPolicy, String> =
+                serde_json::from_value(args.get("policy").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string());
             match (group_id, policy) {
                 (Ok(group_id), Ok(policy)) => rt
                     .save_group_policy(group_id, policy)
@@ -613,10 +682,9 @@ async fn handle_command(
         }
         "save_group_chain" => {
             let group_id = str_arg(args, "groupId");
-            let chain: Result<ChainConfig, String> = serde_json::from_value(
-                args.get("chain").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(|e| e.to_string());
+            let chain: Result<ChainConfig, String> =
+                serde_json::from_value(args.get("chain").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string());
             match (group_id, chain) {
                 (Ok(group_id), Ok(chain)) => rt
                     .save_group_chain(group_id, chain)
@@ -627,32 +695,27 @@ async fn handle_command(
         }
         "run_group_policy" => {
             let group_id = str_arg(args, "groupId");
-            let refresh = args.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false);
+            let refresh = args
+                .get("refresh")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             match group_id {
-                Ok(id) => rt
-                    .run_group_policy(&id, refresh)
-                    .await
-                    .map(Value::String),
+                Ok(id) => rt.run_group_policy(&id, refresh).await.map(Value::String),
                 Err(e) => Err(e),
             }
         }
-        "cancel_group_policy" => {
-            match str_arg(args, "groupId") {
-                Ok(id) => {
-                    rt.cancel_group_policy(&id).await;
-                    Ok(Value::Null)
-                }
-                Err(e) => Err(e),
+        "cancel_group_policy" => match str_arg(args, "groupId") {
+            Ok(id) => {
+                rt.cancel_group_policy(&id).await;
+                Ok(Value::Null)
             }
-        }
+            Err(e) => Err(e),
+        },
         "start_group_speed_test" => {
             let group_id = str_arg(args, "groupId");
-            let dir: Result<SpeedTestDirection, String> = serde_json::from_value(
-                args.get("direction")
-                    .cloned()
-                    .unwrap_or(json!("download")),
-            )
-            .map_err(|e| e.to_string());
+            let dir: Result<SpeedTestDirection, String> =
+                serde_json::from_value(args.get("direction").cloned().unwrap_or(json!("download")))
+                    .map_err(|e| e.to_string());
             let size_mb = args.get("sizeMb").and_then(|v| v.as_u64()).unwrap_or(5) as u32;
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as u32;
             match (group_id, dir) {
@@ -663,7 +726,9 @@ async fn handle_command(
                 (Err(e), _) | (_, Err(e)) => Err(e),
             }
         }
-        "get_core_info" => serde_json::to_value(rt.get_core_info().await).map_err(|e| e.to_string()),
+        "get_core_info" => {
+            serde_json::to_value(rt.get_core_info().await).map_err(|e| e.to_string())
+        }
         "download_core" => {
             let core_type: Option<crate::models::CoreType> = args
                 .get("coreType")
@@ -700,7 +765,10 @@ async fn handle_command(
             serde_json::to_value(rt.get_service_status()).map_err(|e| e.to_string())
         }
         "set_start_on_boot" => {
-            let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            let enabled = args
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             rt.set_start_on_boot(enabled)
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
         }
@@ -783,10 +851,14 @@ async fn handle_command(
                 .await
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
         }
-        "get_kill_switch_status" => serde_json::to_value(rt.get_kill_switch_status().await)
-            .map_err(|e| e.to_string()),
+        "get_kill_switch_status" => {
+            serde_json::to_value(rt.get_kill_switch_status().await).map_err(|e| e.to_string())
+        }
         "set_kill_switch" => {
-            let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            let enabled = args
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             rt.set_kill_switch(enabled)
                 .await
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
@@ -805,10 +877,12 @@ async fn handle_command(
                 Err(e) => Err(format!("Invalid backup bundle: {e}")),
             }
         }
-        "get_current_network" => serde_json::to_value(rt.get_current_network().await)
-            .map_err(|e| e.to_string()),
-        "get_node_reliability" => serde_json::to_value(rt.get_node_reliability().await)
-            .map_err(|e| e.to_string()),
+        "get_current_network" => {
+            serde_json::to_value(rt.get_current_network().await).map_err(|e| e.to_string())
+        }
+        "get_node_reliability" => {
+            serde_json::to_value(rt.get_node_reliability().await).map_err(|e| e.to_string())
+        }
         "check_core_update" => {
             let core_type = args
                 .get("coreType")
@@ -838,10 +912,11 @@ async fn handle_command(
 
 async fn sse_events(
     State(rt): State<Arc<LuminaRuntime>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Query(query): Query<EventsQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Response> {
-    check_auth(&rt, &headers, query.token.as_deref())?;
+    check_auth(&rt, addr, &headers, query.token.as_deref())?;
     let rx = rt.events.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
         Ok(ev) => {
@@ -904,6 +979,14 @@ pub async fn serve_http(
     port: u16,
     web_dir: Option<PathBuf>,
 ) -> Result<(), String> {
+    // A service that listens on the network without a password would hand the
+    // whole proxy configuration to anyone who can reach it, so it refuses to
+    // start in that state.
+    if !bind.is_loopback() && !rt.auth.is_enabled() {
+        return Err(format!(
+            "Refusing to listen on {bind} without a login password. Set one first, or bind to 127.0.0.1."
+        ));
+    }
     let mut shutdown_rx = rt.shutdown_tx.subscribe();
     let addr = SocketAddr::new(bind, port);
     let router = build_router(rt, web_dir);
@@ -928,4 +1011,92 @@ pub async fn serve_http(
 
 pub fn default_bind_addr() -> IpAddr {
     IpAddr::V4(Ipv4Addr::LOCALHOST)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::LuminaRuntime;
+    use std::fs;
+    use std::net::Ipv4Addr;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "lumina-server-test-{name}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn runtime(name: &str) -> (LuminaRuntime, PathBuf) {
+        let dir = temp_dir(name);
+        let rt = LuminaRuntime::init(dir.clone()).expect("runtime");
+        (rt, dir)
+    }
+
+    fn addr(ip: std::net::IpAddr) -> SocketAddr {
+        SocketAddr::new(ip, 17420)
+    }
+
+    #[test]
+    fn the_forwarded_header_does_not_change_the_address_of_the_caller() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
+        let peer = addr(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
+        // The header is under the control of the caller, so it must not
+        // decide who the caller is.
+        assert_eq!(client_ip(peer), std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+
+    #[test]
+    fn a_remote_caller_without_a_password_is_refused() {
+        let (rt, dir) = runtime("remote");
+        let remote = addr(std::net::IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)));
+        let response = check_auth(&rt, remote, &HeaderMap::new(), None)
+            .expect_err("a remote caller must be refused");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_machine_itself_is_allowed_without_a_password() {
+        let (rt, dir) = runtime("loopback");
+        let local = addr(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert!(check_auth(&rt, local, &HeaderMap::new(), None).is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_password_is_needed_once_it_is_set() {
+        let (rt, dir) = runtime("password");
+        rt.auth.set_password("admin", "secret1234").unwrap();
+
+        let local = addr(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let refused = check_auth(&rt, local, &HeaderMap::new(), None)
+            .expect_err("a caller without a token must be refused");
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+
+        let session = rt
+            .auth
+            .login(
+                std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
+                "admin",
+                "secret1234",
+                false,
+            )
+            .await
+            .unwrap();
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", session.token)).unwrap(),
+        );
+        assert!(check_auth(&rt, local, &headers, None).is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

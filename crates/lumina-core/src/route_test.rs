@@ -1,10 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use crate::graph::{GraphEdge, GraphEdgeKind, GraphNode, GraphNodeData, RoutingGraph};
+use crate::graph::{
+    GraphEdge, GraphEdgeKind, GraphNode, GraphNodeData, GraphRouteRule, RoutingGraph,
+};
 use crate::groups::{group_chosen_node, group_servers, node_fingerprint};
 use crate::models::{
-    AppSettings, ChainMode, ChainStatus, Profile, ProxyGroup, ProxyNode, RegionPreset,
+    AppSettings, ChainMode, ChainStatus, Profile, ProxyGroup, ProxyNode, RegionPreset, RouteRule,
     RouteTestResult, RouteTestStep, RuleAction, RuleMatchType, Setup,
 };
 
@@ -35,11 +37,9 @@ pub fn parse_query(
         .map(|(_, host_part)| host_part)
         .unwrap_or(authority);
 
-    let (raw_host, parsed_port) = if authority.starts_with('[') {
-        if let Some((inside, rest)) = authority[1..].split_once(']') {
-            let p = rest
-                .strip_prefix(':')
-                .and_then(|s| s.parse::<u16>().ok());
+    let (raw_host, parsed_port) = if let Some(stripped) = authority.strip_prefix('[') {
+        if let Some((inside, rest)) = stripped.split_once(']') {
+            let p = rest.strip_prefix(':').and_then(|s| s.parse::<u16>().ok());
             (inside, p)
         } else {
             (authority, None)
@@ -149,6 +149,16 @@ fn match_port(pattern: &str, port: u16) -> bool {
     trimmed.parse::<u16>().map(|p| p == port).unwrap_or(false)
 }
 
+/// Whether the route tester can judge a rule of this kind. A rule on the
+/// name of a program depends on the process that made the request, which the
+/// tester does not know, so it cannot say whether the rule matches.
+pub fn rule_type_is_evaluable(match_type: RuleMatchType) -> bool {
+    !matches!(
+        match_type,
+        RuleMatchType::ProcessName | RuleMatchType::ProcessPath
+    )
+}
+
 pub fn match_rule(
     match_type: RuleMatchType,
     value: &str,
@@ -165,7 +175,10 @@ pub fn match_rule(
             .map(|h| h == val.trim_end_matches('.').to_lowercase())
             .unwrap_or(false),
         RuleMatchType::DomainSuffix => {
-            let suffix = val.trim_start_matches('.').trim_end_matches('.').to_lowercase();
+            let suffix = val
+                .trim_start_matches('.')
+                .trim_end_matches('.')
+                .to_lowercase();
             if suffix.is_empty() {
                 return false;
             }
@@ -320,16 +333,7 @@ pub fn evaluate_route(
 
     if let Some(start_node) = setup_node {
         return evaluate_graph_route(
-            start_node,
-            setup,
-            query,
-            host,
-            ip,
-            port,
-            profiles,
-            groups,
-            graph,
-            settings,
+            start_node, setup, query, host, ip, port, profiles, groups, graph, settings,
         );
     }
 
@@ -354,13 +358,25 @@ fn evaluate_legacy_route(
         detail: format!("Inbound :{}", setup.mixed_port),
     }];
 
+    // A rule the tester cannot judge is not a rule that did not match. It
+    // is remembered, so the answer says that the route is unknown instead of
+    // naming the default route, which the core may well not take.
+    let mut unevaluated: Option<&RouteRule> = None;
     for rule in setup.rules.iter().filter(|r| r.enabled) {
+        if !rule_type_is_evaluable(rule.match_type) {
+            if unevaluated.is_none() {
+                unevaluated = Some(rule);
+            }
+            continue;
+        }
         if match_rule(rule.match_type, &rule.value, host.as_deref(), ip, port) {
             let act = action_str(rule.action).to_string();
             let outbound = match rule.action {
                 RuleAction::Direct => "Direct".to_string(),
                 RuleAction::Block => "Block".to_string(),
-                RuleAction::Proxy => resolve_setup_outbound_label(setup, profiles, groups, settings),
+                RuleAction::Proxy => {
+                    resolve_setup_outbound_label(setup, profiles, groups, settings)
+                }
             };
             path.push(RouteTestStep {
                 node_id: None,
@@ -386,6 +402,30 @@ fn evaluate_legacy_route(
                 path,
             };
         }
+    }
+
+    // A rule the tester cannot judge makes the whole route unknown: the
+    // rule could match the program that made the request and would then be
+    // the first rule the core looks at.
+    if let Some(rule) = unevaluated {
+        path.push(RouteTestStep {
+            node_id: None,
+            kind: "rule".to_string(),
+            label: rule.value.clone(),
+            detail: "This rule depends on the program that makes the request, so the route tester cannot judge it"
+                .to_string(),
+        });
+        return RouteTestResult {
+            query: query.to_string(),
+            host,
+            ip: ip.map(|a| a.to_string()),
+            port,
+            action: "unknown".to_string(),
+            matched_rule: rule.value.clone(),
+            matched_source: "ruleTypeNotEvaluated".to_string(),
+            outbound_label: "Cannot be judged".to_string(),
+            path,
+        };
     }
 
     if settings.bypass_lan && setup.region_preset != RegionPreset::Global {
@@ -492,7 +532,9 @@ fn evaluate_graph_route(
         };
 
         let next_handle: Option<String> = match &node.data {
-            GraphNodeData::Setup { label, mixed_port, .. } => {
+            GraphNodeData::Setup {
+                label, mixed_port, ..
+            } => {
                 let lbl = label.clone().unwrap_or_else(|| setup.name.clone());
                 let mp = mixed_port.unwrap_or(setup.mixed_port);
                 path.push(RouteTestStep {
@@ -515,7 +557,17 @@ fn evaluate_graph_route(
                 let mut detail = "Default branch".to_string();
 
                 let mut rule_matched = false;
+                // A rule the tester cannot judge is not a rule that did not
+                // match: it is remembered, so the answer says that the route
+                // is unknown instead of naming the default branch.
+                let mut unevaluated: Option<&GraphRouteRule> = None;
                 for r in rules.iter().filter(|r| r.enabled) {
+                    if !rule_type_is_evaluable(r.match_type) {
+                        if unevaluated.is_none() {
+                            unevaluated = Some(r);
+                        }
+                        continue;
+                    }
                     if match_rule(r.match_type, &r.value, host.as_deref(), ip, port) {
                         target = r.target.clone();
                         matched_rule = r.value.clone();
@@ -523,6 +575,16 @@ fn evaluate_graph_route(
                         detail = format!("Matched rule: {}", r.value);
                         rule_matched = true;
                         break;
+                    }
+                }
+
+                if !rule_matched {
+                    if let Some(rule) = unevaluated {
+                        matched_rule = rule.value.clone();
+                        matched_source = "ruleTypeNotEvaluated".to_string();
+                        detail = "This rule depends on the program that makes the request, so the route tester cannot judge it"
+                            .to_string();
+                        rule_matched = true;
                     }
                 }
 
@@ -591,7 +653,9 @@ fn evaluate_graph_route(
                     let servers = group_servers(g, profiles);
                     group_chosen_node(g, &servers.kept)
                 });
-                let group_label = resolved_group.map(|g| g.name.clone()).unwrap_or_else(|| name.clone());
+                let group_label = resolved_group
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| name.clone());
                 let detail = match &chosen {
                     Some(n) => format!("{group_kind:?} -> {}", n.name),
                     None => format!("{group_kind:?}"),
@@ -608,7 +672,9 @@ fn evaluate_graph_route(
                 });
                 Some("next".to_string())
             }
-            GraphNodeData::Balancer { label, strategy, .. } => {
+            GraphNodeData::Balancer {
+                label, strategy, ..
+            } => {
                 let lbl = label.clone().unwrap_or_else(|| "Balancer".to_string());
                 let targets = traffic_out.get(nid).map(|v| v.len()).unwrap_or(0);
                 last_outbound = format!("{lbl} ({strategy:?})");
@@ -652,7 +718,9 @@ fn evaluate_graph_route(
                 endpoint_port,
                 ..
             } => {
-                let lbl = label.clone().unwrap_or_else(|| "Cloudflare WARP".to_string());
+                let lbl = label
+                    .clone()
+                    .unwrap_or_else(|| "Cloudflare WARP".to_string());
                 let detail = match (endpoint_host, endpoint_port) {
                     (Some(h), Some(p)) => format!("{h}:{p}"),
                     _ => "WARP tunnel".to_string(),
@@ -722,15 +790,27 @@ fn evaluate_graph_route(
         last_outbound = resolve_setup_outbound_label(setup, profiles, groups, settings);
     }
 
+    // A rule the tester cannot judge leaves the route unknown: the answer
+    // must not name a route the core may well not take.
+    let unknown = matched_source == "ruleTypeNotEvaluated";
+
     RouteTestResult {
         query: query.to_string(),
         host,
         ip: ip.map(|a| a.to_string()),
         port,
-        action,
+        action: if unknown {
+            "unknown".to_string()
+        } else {
+            action
+        },
         matched_rule,
         matched_source,
-        outbound_label: last_outbound,
+        outbound_label: if unknown {
+            "Cannot be judged".to_string()
+        } else {
+            last_outbound
+        },
         path,
     }
 }
@@ -842,16 +922,18 @@ mod tests {
 
     #[test]
     fn evaluates_legacy_rules_lan_and_presets() {
-        let mut setup = Setup::default();
-        setup.region_preset = RegionPreset::Iran;
-        setup.rules = vec![RouteRule {
-            id: "r1".to_string(),
-            enabled: true,
-            match_type: RuleMatchType::DomainSuffix,
-            value: "ads.example".to_string(),
-            action: RuleAction::Block,
-            note: None,
-        }];
+        let setup = Setup {
+            region_preset: RegionPreset::Iran,
+            rules: vec![RouteRule {
+                id: "r1".to_string(),
+                enabled: true,
+                match_type: RuleMatchType::DomainSuffix,
+                value: "ads.example".to_string(),
+                action: RuleAction::Block,
+                note: None,
+            }],
+            ..Default::default()
+        };
         let profile = Profile {
             id: "p1".to_string(),
             name: "Main".to_string(),
@@ -868,7 +950,7 @@ mod tests {
             &setup,
             "tracker.ads.example",
             None,
-            &[profile.clone()],
+            std::slice::from_ref(&profile),
             &[],
             &RoutingGraph::default(),
             &settings,
@@ -880,7 +962,7 @@ mod tests {
             &setup,
             "192.168.1.1",
             None,
-            &[profile.clone()],
+            std::slice::from_ref(&profile),
             &[],
             &RoutingGraph::default(),
             &settings,
@@ -892,7 +974,7 @@ mod tests {
             &setup,
             "https://bank.ir",
             None,
-            &[profile.clone()],
+            std::slice::from_ref(&profile),
             &[],
             &RoutingGraph::default(),
             &settings,
@@ -911,6 +993,48 @@ mod tests {
         );
         assert_eq!(proxied.action, "proxy");
         assert_eq!(proxied.matched_source, "default");
+    }
+
+    #[test]
+    fn a_rule_the_tester_cannot_judge_leaves_the_route_unknown() {
+        // A rule on the name of a program depends on the program that makes
+        // the request. The tester cannot know it, so it must not name the
+        // default route: sing-box would apply the rule, Xray drops it.
+        let setup = Setup {
+            rules: vec![RouteRule {
+                id: "r1".to_string(),
+                enabled: true,
+                match_type: RuleMatchType::ProcessName,
+                value: "firefox".to_string(),
+                action: RuleAction::Block,
+                note: None,
+            }],
+            ..Default::default()
+        };
+        let profile = Profile {
+            id: "p1".to_string(),
+            name: "Main".to_string(),
+            url: None,
+            nodes: vec![dummy_node("n1", "Frankfurt")],
+            active_node_id: Some("n1".to_string()),
+            last_updated: "".to_string(),
+            subscription_info: None,
+            auto_update_hours: 0,
+        };
+        let settings = AppSettings::default();
+
+        let result = evaluate_route(
+            &setup,
+            "https://example.com",
+            None,
+            std::slice::from_ref(&profile),
+            &[],
+            &RoutingGraph::default(),
+            &settings,
+        );
+        assert_eq!(result.action, "unknown");
+        assert_eq!(result.matched_source, "ruleTypeNotEvaluated");
+        assert_eq!(result.matched_rule, "firefox");
     }
 
     #[test]

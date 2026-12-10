@@ -108,7 +108,11 @@ pub enum GraphNodeData {
         setup_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
-        #[serde(rename = "listenHost", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "listenHost",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         listen_host: Option<String>,
         #[serde(rename = "mixedPort", default, skip_serializing_if = "Option::is_none")]
         mixed_port: Option<u16>,
@@ -304,6 +308,32 @@ fn find_cycle_edges(edges: &[&GraphEdge]) -> HashSet<String> {
         }
     }
     cycle_edges
+}
+
+/// The address the proxy of a graph listens on. Sharing the proxy with
+/// the network has to be switched on: without it the address is the loopback,
+/// so a graph can never open the proxy to the network by accident.
+fn graph_listen_addr(settings: &AppSettings, listen_host: Option<&str>, setup: &Setup) -> String {
+    if !settings.allow_lan {
+        return "127.0.0.1".to_string();
+    }
+    let host = listen_host
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let s = setup.listen_host.trim();
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
+        })
+        .unwrap_or("127.0.0.1");
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        host.to_string()
+    } else {
+        "127.0.0.1".to_string()
+    }
 }
 
 pub fn validate_graph(
@@ -723,7 +753,12 @@ pub fn validate_graph(
     }
     for n in &graph.nodes {
         if c_state.get(n.id.as_str()).copied().unwrap_or(0) == 0 {
-            dfs_combined(n.id.as_str(), &combined_adj, &mut c_state, &mut combined_cycles);
+            dfs_combined(
+                n.id.as_str(),
+                &combined_adj,
+                &mut c_state,
+                &mut combined_cycles,
+            );
         }
     }
     for eid in combined_cycles {
@@ -776,7 +811,10 @@ pub fn seed_graph_from_legacy(
                 parent_id: None,
                 data: GraphNodeData::Frame {
                     label: setup.name.clone(),
-                    note: Some(format!("SOCKS :{} · HTTP :{}", setup.mixed_port, setup.http_port)),
+                    note: Some(format!(
+                        "SOCKS :{} · HTTP :{}",
+                        setup.mixed_port, setup.http_port
+                    )),
                     tone: None,
                     collapsed: false,
                 },
@@ -785,8 +823,20 @@ pub fn seed_graph_from_legacy(
         } else {
             None
         };
-        let to_child_x = |abs_x: f64| if frame_id.is_some() { abs_x - frame_x } else { abs_x };
-        let to_child_y = |abs_y: f64| if frame_id.is_some() { abs_y - frame_y } else { abs_y };
+        let to_child_x = |abs_x: f64| {
+            if frame_id.is_some() {
+                abs_x - frame_x
+            } else {
+                abs_x
+            }
+        };
+        let to_child_y = |abs_y: f64| {
+            if frame_id.is_some() {
+                abs_y - frame_y
+            } else {
+                abs_y
+            }
+        };
 
         let setup_node_id = format!("setup-{}", setup.id);
         nodes.push(GraphNode {
@@ -932,7 +982,9 @@ pub fn seed_graph_from_legacy(
                                                     group_id: Some(hg.id.clone()),
                                                     name: hg.name.clone(),
                                                     group_kind: hg.kind.clone(),
-                                                    active_fingerprint: hg.active_fingerprint.clone(),
+                                                    active_fingerprint: hg
+                                                        .active_fingerprint
+                                                        .clone(),
                                                 },
                                             });
                                         }
@@ -1067,7 +1119,9 @@ pub fn seed_graph_from_legacy(
                                                     group_id: Some(hg.id.clone()),
                                                     name: hg.name.clone(),
                                                     group_kind: hg.kind.clone(),
-                                                    active_fingerprint: hg.active_fingerprint.clone(),
+                                                    active_fingerprint: hg
+                                                        .active_fingerprint
+                                                        .clone(),
                                                 },
                                             });
                                         }
@@ -1223,7 +1277,9 @@ pub fn active_group_ids_for_connected_setups(
                 active.insert(gid.clone());
                 if let Some(group) = groups.iter().find(|g| &g.id == gid) {
                     let hop_pid = match group.chain.status {
-                        ChainStatus::Unblocker if group.chain.unblocker_mode == ChainMode::Profile => {
+                        ChainStatus::Unblocker
+                            if group.chain.unblocker_mode == ChainMode::Profile =>
+                        {
                             group.chain.unblocker_profile_id.as_deref()
                         }
                         ChainStatus::ExtraSecurity
@@ -1325,26 +1381,6 @@ fn resolve_server_node<'a>(
         .find(|n| node_fingerprint(n) == fingerprint || n.id == fingerprint)
 }
 
-fn resolve_subscription_active<'a>(
-    profiles: &'a [Profile],
-    profile_id: &str,
-    override_node_id: Option<&str>,
-) -> Option<&'a ProxyNode> {
-    let p = profiles.iter().find(|p| p.id == profile_id)?;
-    override_node_id
-        .and_then(|nid| {
-            p.nodes
-                .iter()
-                .find(|n| n.id == nid || node_fingerprint(n) == nid)
-        })
-        .or_else(|| {
-            p.active_node_id
-                .as_ref()
-                .and_then(|nid| p.nodes.iter().find(|n| &n.id == nid))
-        })
-        .or_else(|| p.nodes.first())
-}
-
 fn apply_warp_overrides(base: &WarpConfig, node_data: &GraphNodeData) -> WarpConfig {
     let mut w = base.clone();
     if let GraphNodeData::Warp {
@@ -1433,23 +1469,17 @@ impl<'a> SingboxCompiler<'a> {
         node_id: &str,
         upstream_detour: Option<&str>,
     ) -> Result<String, String> {
-        let cache_key = (
-            node_id.to_string(),
-            upstream_detour.map(|s| s.to_string()),
-        );
+        let cache_key = (node_id.to_string(), upstream_detour.map(|s| s.to_string()));
         let this_tag = if let Some(existing) = self.emitted.get(&cache_key) {
             existing.clone()
         } else {
             if !self.visiting.insert(cache_key.clone()) {
                 return Err("Cycle detected while compiling routing graph.".to_string());
             }
-            let node = (*self
-                .node_map
-                .get(node_id)
-                .ok_or_else(|| {
-                    self.visiting.remove(&cache_key);
-                    format!("Missing graph node '{node_id}'.")
-                })?)
+            let node = (*self.node_map.get(node_id).ok_or_else(|| {
+                self.visiting.remove(&cache_key);
+                format!("Missing graph node '{node_id}'.")
+            })?)
             .clone();
             let tag = match &node.data {
                 GraphNodeData::Server {
@@ -1459,7 +1489,9 @@ impl<'a> SingboxCompiler<'a> {
                 } => {
                     let proxy_node =
                         resolve_server_node(self.all_profiles, profile_id, fingerprint)
-                            .ok_or_else(|| "Server block references a missing server.".to_string())?;
+                            .ok_or_else(|| {
+                                "Server block references a missing server.".to_string()
+                            })?;
                     let base_tag = if upstream_detour.is_none() {
                         node_tag(proxy_node)
                     } else {
@@ -1468,11 +1500,9 @@ impl<'a> SingboxCompiler<'a> {
                     self.emit_node_outbound_with_detour(proxy_node, base_tag, upstream_detour)
                 }
                 GraphNodeData::Warp { .. } => {
-                    let base_warp = self
-                        .settings
-                        .warp_config
-                        .as_ref()
-                        .ok_or_else(|| "WARP block requires a registered WARP account.".to_string())?;
+                    let base_warp = self.settings.warp_config.as_ref().ok_or_else(|| {
+                        "WARP block requires a registered WARP account.".to_string()
+                    })?;
                     let warp = apply_warp_overrides(base_warp, &node.data);
                     let tag = self.unique_tag(&format!("warp-{}", node.id));
                     self.endpoints.push(build_warp_endpoint(
@@ -1550,8 +1580,8 @@ impl<'a> SingboxCompiler<'a> {
                 }
                 GraphNodeData::Block { .. } => "block".to_string(),
                 GraphNodeData::Dns { label, .. } => {
-                    let out_edge = outgoing_traffic_edge(self.graph, &node.id, "out")
-                        .ok_or_else(|| {
+                    let out_edge =
+                        outgoing_traffic_edge(self.graph, &node.id, "out").ok_or_else(|| {
                             format!(
                                 "DNS '{}' has no connected output.",
                                 label.as_deref().unwrap_or("DNS")
@@ -1756,10 +1786,18 @@ fn resolve_leading_dns<'a>(
         if !seen.insert(cur.id.clone()) {
             return Err("Cycle detected in DNS blocks.".to_string());
         }
-        if let Some(r) = remote_dns.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(r) = remote_dns
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             settings.remote_dns = r.to_string();
         }
-        if let Some(d) = direct_dns.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(d) = direct_dns
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             settings.direct_dns = d.to_string();
         }
         if *fake_ip {
@@ -1797,7 +1835,13 @@ pub fn compile_graph_to_singbox(
     };
 
     let reachable = collect_reachable_from(graph, &setup_node.id);
-    let diagnostics = validate_graph(graph, std::slice::from_ref(setup), all_profiles, groups, settings);
+    let diagnostics = validate_graph(
+        graph,
+        std::slice::from_ref(setup),
+        all_profiles,
+        groups,
+        settings,
+    );
     for diag in diagnostics {
         if diag.severity == "error" {
             let hits_node = diag
@@ -1886,8 +1930,14 @@ pub fn compile_graph_to_singbox(
                 }
             }
 
+            // The rules of the user come before the built-in ones: the
+            // tester in the interface reads them in the same order, so the
+            // tool and the core agree. The built-in rules are collected and
+            // added at the end.
+            let mut builtin_rules = Vec::new();
+
             if *bypass_lan && *region_preset != RegionPreset::Global {
-                route_rules.push(json!({
+                builtin_rules.push(json!({
                     "ip_is_private": true,
                     "outbound": direct_tag
                 }));
@@ -1895,18 +1945,21 @@ pub fn compile_graph_to_singbox(
 
             match region_preset {
                 RegionPreset::Iran => {
-                    route_rules.push(json!({ "domain_suffix": [".ir"], "outbound": direct_tag }))
+                    builtin_rules.push(json!({ "domain_suffix": [".ir"], "outbound": direct_tag }))
                 }
                 RegionPreset::China => {
-                    route_rules.push(json!({ "domain_suffix": [".cn"], "outbound": direct_tag }))
+                    builtin_rules.push(json!({ "domain_suffix": [".cn"], "outbound": direct_tag }))
                 }
-                RegionPreset::Russia => route_rules.push(
+                RegionPreset::Russia => builtin_rules.push(
                     json!({ "domain_suffix": [".ru", ".su", ".xn--p1ai"], "outbound": direct_tag }),
                 ),
                 RegionPreset::Global | RegionPreset::BypassLan => {}
             }
 
-            for rule in rules.iter().filter(|r| r.enabled && !r.value.trim().is_empty()) {
+            for rule in rules
+                .iter()
+                .filter(|r| r.enabled && !r.value.trim().is_empty())
+            {
                 let val = rule.value.trim();
                 let mut obj = match rule.match_type {
                     RuleMatchType::Domain => json!({ "domain": [val] }),
@@ -1948,6 +2001,9 @@ pub fn compile_graph_to_singbox(
                 route_rules.push(obj);
             }
 
+            // The built-in rules come after the rules of the user.
+            route_rules.extend(builtin_rules);
+
             default_tag
         }
         _ => {
@@ -1969,16 +2025,7 @@ pub fn compile_graph_to_singbox(
             http_port,
             ..
         } => {
-            let host = listen_host
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    let s = setup.listen_host.trim();
-                    if s.is_empty() { None } else { Some(s) }
-                })
-                .unwrap_or("127.0.0.1")
-                .to_string();
+            let host = graph_listen_addr(settings, listen_host.as_deref(), setup);
             (
                 host,
                 mixed_port.unwrap_or(setup.mixed_port),
@@ -2257,11 +2304,10 @@ impl<'a> XrayCompiler<'a> {
                 t
             }
             GraphNodeData::Warp { .. } => {
-                let base_warp = self
-                    .settings
-                    .warp_config
-                    .as_ref()
-                    .ok_or_else(|| "WARP block requires a registered WARP account.".to_string())?;
+                let base_warp =
+                    self.settings.warp_config.as_ref().ok_or_else(|| {
+                        "WARP block requires a registered WARP account.".to_string()
+                    })?;
                 let warp = apply_warp_overrides(base_warp, &node.data);
                 let t = self.unique_tag(&format!("x-warp-{}", node.id));
                 self.outbounds
@@ -2280,7 +2326,8 @@ impl<'a> XrayCompiler<'a> {
                         label.as_deref().unwrap_or("Balancer")
                     ));
                 }
-                let target_ids: Vec<String> = out_edges.into_iter().map(|e| e.target.clone()).collect();
+                let target_ids: Vec<String> =
+                    out_edges.into_iter().map(|e| e.target.clone()).collect();
                 let mut target_tags = Vec::with_capacity(target_ids.len());
                 for tid in target_ids {
                     target_tags.push(self.compile_hop(&tid, dialer_proxy)?);
@@ -2294,10 +2341,13 @@ impl<'a> XrayCompiler<'a> {
                 };
                 if matches!(
                     strat,
-                    BalancerStrategy::LeastPing | BalancerStrategy::Fallback | BalancerStrategy::LeastLoad
+                    BalancerStrategy::LeastPing
+                        | BalancerStrategy::Fallback
+                        | BalancerStrategy::LeastLoad
                 ) {
                     self.needs_observatory = true;
-                    self.observatory_selectors.extend(target_tags.iter().cloned());
+                    self.observatory_selectors
+                        .extend(target_tags.iter().cloned());
                 }
                 self.balancers.push(json!({
                     "tag": bal_tag,
@@ -2310,8 +2360,8 @@ impl<'a> XrayCompiler<'a> {
             }
             GraphNodeData::Block { .. } => "block".to_string(),
             GraphNodeData::Dns { label, .. } => {
-                let out_edge = outgoing_traffic_edge(self.graph, &node.id, "out")
-                    .ok_or_else(|| {
+                let out_edge =
+                    outgoing_traffic_edge(self.graph, &node.id, "out").ok_or_else(|| {
                         format!(
                             "DNS '{}' has no connected output.",
                             label.as_deref().unwrap_or("DNS")
@@ -2324,7 +2374,9 @@ impl<'a> XrayCompiler<'a> {
 
         if let Some(next_edge) = outgoing_traffic_edge(self.graph, node_id, "next") {
             if is_balancer {
-                return Err("Xray does not support chaining another hop after a Balancer.".to_string());
+                return Err(
+                    "Xray does not support chaining another hop after a Balancer.".to_string(),
+                );
             }
             return self.compile_hop(&next_edge.target, Some(&tag));
         }
@@ -2350,7 +2402,13 @@ pub fn compile_graph_to_xray(
     };
 
     let reachable = collect_reachable_from(graph, &setup_node.id);
-    let diagnostics = validate_graph(graph, std::slice::from_ref(setup), all_profiles, groups, settings);
+    let diagnostics = validate_graph(
+        graph,
+        std::slice::from_ref(setup),
+        all_profiles,
+        groups,
+        settings,
+    );
     for diag in diagnostics {
         if diag.severity == "error" {
             let hits_node = diag
@@ -2379,11 +2437,8 @@ pub fn compile_graph_to_xray(
     let mut effective_settings = settings.clone();
     let target_node = resolve_leading_dns(graph, &node_map, first_target, &mut effective_settings)?;
     let settings = &effective_settings;
-    let mut used_tags = HashSet::from([
-        "direct".to_string(),
-        "block".to_string(),
-        "api".to_string(),
-    ]);
+    let mut used_tags =
+        HashSet::from(["direct".to_string(), "block".to_string(), "api".to_string()]);
     if settings.tls_fragment {
         used_tags.insert("fragment".to_string());
     }
@@ -2454,6 +2509,12 @@ pub fn compile_graph_to_xray(
                 }
             }
 
+            // The rules of the user come before the built-in ones: the
+            // tester in the interface reads them in the same order, so the
+            // tool and the core agree. The built-in rules are collected and
+            // added at the end.
+            let mut builtin_rules = Vec::new();
+
             if *bypass_lan && *region_preset != RegionPreset::Global {
                 let mut r = json!({
                     "type": "field",
@@ -2463,18 +2524,18 @@ pub fn compile_graph_to_xray(
                     ],
                 });
                 set_xray_target(&mut r, &direct_tag, &compiler.balancer_tags);
-                route_rules.push(r);
+                builtin_rules.push(r);
             }
             match region_preset {
                 RegionPreset::Iran => {
                     let mut r = json!({ "type": "field", "domain": ["domain:ir"] });
                     set_xray_target(&mut r, &direct_tag, &compiler.balancer_tags);
-                    route_rules.push(r);
+                    builtin_rules.push(r);
                 }
                 RegionPreset::China => {
                     let mut r = json!({ "type": "field", "domain": ["domain:cn"] });
                     set_xray_target(&mut r, &direct_tag, &compiler.balancer_tags);
-                    route_rules.push(r);
+                    builtin_rules.push(r);
                 }
                 RegionPreset::Russia => {
                     let mut r = json!({
@@ -2482,12 +2543,15 @@ pub fn compile_graph_to_xray(
                         "domain": ["domain:ru", "domain:su", "domain:xn--p1ai"],
                     });
                     set_xray_target(&mut r, &direct_tag, &compiler.balancer_tags);
-                    route_rules.push(r);
+                    builtin_rules.push(r);
                 }
                 RegionPreset::Global | RegionPreset::BypassLan => {}
             }
 
-            for rule in rules.iter().filter(|r| r.enabled && !r.value.trim().is_empty()) {
+            for rule in rules
+                .iter()
+                .filter(|r| r.enabled && !r.value.trim().is_empty())
+            {
                 let val = rule.value.trim();
                 let target = match rule.target.as_str() {
                     "block" => "block",
@@ -2529,6 +2593,10 @@ pub fn compile_graph_to_xray(
                 set_xray_target(&mut obj, target, &compiler.balancer_tags);
                 route_rules.push(obj);
             }
+
+            // The built-in rules come after the rules of the user.
+            route_rules.extend(builtin_rules);
+
             default_tag
         }
         _ => compiler.compile_hop(&target_node.id, initial_dialer)?,
@@ -2593,16 +2661,7 @@ pub fn compile_graph_to_xray(
             http_port,
             ..
         } => {
-            let host = listen_host
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    let s = setup.listen_host.trim();
-                    if s.is_empty() { None } else { Some(s) }
-                })
-                .unwrap_or("127.0.0.1")
-                .to_string();
+            let host = graph_listen_addr(settings, listen_host.as_deref(), setup);
             (
                 host,
                 mixed_port.unwrap_or(setup.mixed_port),
@@ -2913,10 +2972,7 @@ mod tests {
     fn compiles_nested_groups() {
         let n1 = make_node("n1", "DE-1", "de1.example.com", 443);
         let n2 = make_node("n2", "US-1", "us1.example.com", 443);
-        let profiles = vec![
-            make_profile("p1", vec![n1]),
-            make_profile("p2", vec![n2]),
-        ];
+        let profiles = vec![make_profile("p1", vec![n1]), make_profile("p2", vec![n2])];
         let setup = make_setup("s1");
         let settings = AppSettings::default();
 
@@ -3510,18 +3566,14 @@ mod tests {
             .nodes
             .iter()
             .any(|n| matches!(&n.data, GraphNodeData::Setup { setup_id, .. } if setup_id == "s1")));
-        assert!(graph
-            .nodes
-            .iter()
-            .any(|n| matches!(&n.data, GraphNodeData::Group { group_id: Some(gid), .. } if gid == "g1")));
+        assert!(graph.nodes.iter().any(
+            |n| matches!(&n.data, GraphNodeData::Group { group_id: Some(gid), .. } if gid == "g1")
+        ));
         assert!(graph
             .nodes
             .iter()
             .any(|n| matches!(&n.data, GraphNodeData::Warp { .. })));
-        assert!(graph
-            .edges
-            .iter()
-            .any(|e| e.kind == GraphEdgeKind::Member));
+        assert!(graph.edges.iter().any(|e| e.kind == GraphEdgeKind::Member));
     }
 
     #[test]
@@ -3663,10 +3715,25 @@ mod tests {
         let (cfg, _) = compile_graph_to_singbox(&graph, &setup1, &profiles, &[], &settings)
             .unwrap()
             .unwrap();
-        assert_eq!(cfg["inbounds"][0]["listen"], "0.0.0.0");
+        // Sharing the proxy with the network is off, so the address of the
+        // graph can never open the proxy to the network.
+        assert_eq!(cfg["inbounds"][0]["listen"], "127.0.0.1");
         assert_eq!(cfg["inbounds"][0]["listen_port"], 20808);
-        assert_eq!(cfg["inbounds"][1]["listen"], "0.0.0.0");
+        assert_eq!(cfg["inbounds"][1]["listen"], "127.0.0.1");
         assert_eq!(cfg["inbounds"][1]["listen_port"], 20809);
+
+        // With sharing on, the address of the graph is used.
+        let lan_settings = AppSettings {
+            allow_lan: true,
+            ..Default::default()
+        };
+        let (lan_cfg, _) = compile_graph_to_singbox(&graph, &setup1, &profiles, &[], &lan_settings)
+            .unwrap()
+            .unwrap();
+        assert_eq!(lan_cfg["inbounds"][0]["listen"], "0.0.0.0");
+        assert_eq!(lan_cfg["inbounds"][0]["listen_port"], 20808);
+        assert_eq!(lan_cfg["inbounds"][1]["listen"], "0.0.0.0");
+        assert_eq!(lan_cfg["inbounds"][1]["listen_port"], 20809);
 
         // Port collision & invalid IP check
         let bad_graph = RoutingGraph {
@@ -3692,8 +3759,12 @@ mod tests {
             edges: vec![],
         };
         let diags = validate_graph(&bad_graph, &[setup1, setup2], &profiles, &[], &settings);
-        assert!(diags.iter().any(|d| d.message.contains("Invalid listen IP")));
-        assert!(diags.iter().any(|d| d.message.contains("Port 20808 is used")));
+        assert!(diags
+            .iter()
+            .any(|d| d.message.contains("Invalid listen IP")));
+        assert!(diags
+            .iter()
+            .any(|d| d.message.contains("Port 20808 is used")));
     }
 
     #[test]
@@ -3763,12 +3834,16 @@ mod tests {
             }],
         };
 
-        assert!(compile_graph_to_singbox(&graph, &default_setup, &profiles, &[], &settings)
-            .unwrap()
-            .is_none());
-        assert!(compile_graph_to_xray(&graph, &default_setup, &profiles, &[], &settings)
-            .unwrap()
-            .is_none());
+        assert!(
+            compile_graph_to_singbox(&graph, &default_setup, &profiles, &[], &settings)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            compile_graph_to_xray(&graph, &default_setup, &profiles, &[], &settings)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -3821,7 +3896,13 @@ mod tests {
             }],
         };
 
-        let diags = validate_graph(&bad_graph, std::slice::from_ref(&setup), &profiles, &[], &settings);
+        let diags = validate_graph(
+            &bad_graph,
+            std::slice::from_ref(&setup),
+            &profiles,
+            &[],
+            &settings,
+        );
         assert!(diags.iter().any(|d| d.severity == "error"));
         assert!(compile_graph_to_singbox(&bad_graph, &setup, &profiles, &[], &settings).is_err());
 
@@ -3871,7 +3952,11 @@ mod tests {
                 .unwrap();
         assert!(configured.contains("n1"));
         assert!(configured.contains("n2"));
-        assert!(cfg["outbounds"].as_array().unwrap().iter().any(|o| o["type"] == "urltest"));
+        assert!(cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["type"] == "urltest"));
     }
 
     #[test]
@@ -3971,7 +4056,13 @@ mod tests {
             ],
         };
 
-        let diags = validate_graph(&graph, std::slice::from_ref(&setup), &profiles, &[], &settings);
+        let diags = validate_graph(
+            &graph,
+            std::slice::from_ref(&setup),
+            &profiles,
+            &[],
+            &settings,
+        );
         assert!(diags.is_empty(), "expected no diagnostics, got {diags:?}");
 
         let (sb_cfg, sb_nodes) =
@@ -3990,7 +4081,10 @@ mod tests {
         let (xr_cfg, _) = compile_graph_to_xray(&graph, &setup, &profiles, &[], &settings)
             .unwrap()
             .unwrap();
-        assert_eq!(xr_cfg["routing"]["balancers"][0]["strategy"]["type"], "roundRobin");
+        assert_eq!(
+            xr_cfg["routing"]["balancers"][0]["strategy"]["type"],
+            "roundRobin"
+        );
 
         // Non-balancer node with two outgoing traffic edges on the same handle must error
         let invalid = RoutingGraph {
@@ -4024,7 +4118,10 @@ mod tests {
         let mut setup = make_setup("setup1");
         setup.mixed_port = 2180;
         setup.http_port = 2181;
-        let profiles = vec![make_profile("p1", vec![make_node("n1", "N1", "1.2.3.4", 443)])];
+        let profiles = vec![make_profile(
+            "p1",
+            vec![make_node("n1", "N1", "1.2.3.4", 443)],
+        )];
         let settings = AppSettings::default();
 
         // G2 --Member--> G1 and G2 --Traffic(next)--> G1
@@ -4103,9 +4200,17 @@ mod tests {
             ],
         };
 
-        let diags = validate_graph(&graph, std::slice::from_ref(&setup), &profiles, &[], &settings);
+        let diags = validate_graph(
+            &graph,
+            std::slice::from_ref(&setup),
+            &profiles,
+            &[],
+            &settings,
+        );
         assert!(
-            diags.iter().any(|d| d.severity == "error" && d.message.contains("cycle")),
+            diags
+                .iter()
+                .any(|d| d.severity == "error" && d.message.contains("cycle")),
             "expected mixed cycle diagnostic, got {diags:?}"
         );
         assert!(compile_graph_to_singbox(&graph, &setup, &profiles, &[], &settings).is_err());
@@ -4114,9 +4219,11 @@ mod tests {
 
     #[test]
     fn compiles_dns_override_and_block_sinkhole_in_singbox() {
-        let mut setup = Setup::default();
-        setup.id = "s1".into();
-        setup.default = false;
+        let setup = Setup {
+            id: "s1".into(),
+            default: false,
+            ..Default::default()
+        };
         let profiles = vec![make_profile(
             "p1",
             vec![make_node("n1", "Node1", "1.2.3.4", 443)],

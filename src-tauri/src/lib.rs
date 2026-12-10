@@ -78,7 +78,11 @@ fn set_tray_state(app: AppHandle, status: String, reachable: bool) {
     }
     let menu = app.state::<TrayMenu>();
     if let Some(item) = menu.state_item.lock().ok().and_then(|item| item.clone()) {
-        let _ = item.set_text(if connected { "Connected" } else { "Disconnected" });
+        let _ = item.set_text(if connected {
+            "Connected"
+        } else {
+            "Disconnected"
+        });
     }
 }
 
@@ -320,7 +324,6 @@ pub fn run() {
                 let _ = win.set_focus();
             }
         }))
-        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             // The window starts hidden so a session autostart never flashes it
             // on screen; a normal launch brings it up right away.
@@ -343,8 +346,7 @@ pub fn run() {
             let show_item = MenuItem::with_id(app, "show", "Show Lumina", true, None::<&str>)?;
             // The line that says whether the tunnel is up. It is kept so it
             // can be written to when the state changes.
-            let state_item =
-                MenuItem::with_id(app, "state", "Disconnected", true, None::<&str>)?;
+            let state_item = MenuItem::with_id(app, "state", "Disconnected", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Lumina UI", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&state_item, &show_item, &quit_item])?;
             app.manage(TrayMenu {

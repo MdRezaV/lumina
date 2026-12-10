@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useState } from "react"
-import jsQR from "jsqr"
 import {
   AlertCircle,
   ClipboardPaste,
@@ -90,6 +89,9 @@ export function AddProfileModal() {
       if (!ctx) throw new Error("Canvas 2D context unavailable");
       ctx.drawImage(bitmap, 0, 0);
       const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      // The decoder is only needed when a QR image is picked, so it is
+      // loaded on demand instead of weighing down the main bundle.
+      const { default: jsQR } = await import("jsqr");
       const decoded = jsQR(imgData.data, imgData.width, imgData.height);
       if (!decoded?.data) {
         throw new Error("No QR code found in the selected image.");
@@ -134,6 +136,9 @@ export function AddProfileModal() {
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // The input only reports a change when its value changes, so the same
+    // file can be picked twice.
+    e.target.value = "";
     if (!file) return;
     const text = await file.text();
     setContent(text);

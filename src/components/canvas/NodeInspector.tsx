@@ -84,6 +84,93 @@ function CommittedNumberInput({
     />
   );
 }
+
+function CommittedTextInput({
+  value,
+  onCommit,
+  onBlur,
+  placeholder,
+  className,
+  type = "text",
+  min,
+  max,
+}: {
+  value: string;
+  onCommit: (next: string) => void;
+  onBlur?: (draft: string) => void;
+  placeholder?: string;
+  className?: string;
+  type?: string;
+  min?: number;
+  max?: number;
+}) {
+  const [text, setText] = useState(value);
+  useEffect(() => {
+    setText(value);
+  }, [value]);
+
+  const commit = () => {
+    if (text !== value) {
+      onCommit(text);
+    }
+    onBlur?.(text);
+  };
+
+  return (
+    <Input
+      type={type}
+      min={min}
+      max={max}
+      className={className}
+      placeholder={placeholder}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
+function CommittedTextarea({
+  value,
+  onCommit,
+  placeholder,
+  className,
+  rows,
+}: {
+  value: string;
+  onCommit: (next: string) => void;
+  placeholder?: string;
+  className?: string;
+  rows?: number;
+}) {
+  const [text, setText] = useState(value);
+  useEffect(() => {
+    setText(value);
+  }, [value]);
+
+  const commit = () => {
+    if (text !== value) {
+      onCommit(text);
+    }
+  };
+
+  return (
+    <Textarea
+      rows={rows}
+      className={className}
+      placeholder={placeholder}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+    />
+  );
+}
+
 import { useLumina } from "@/store/useLuminaStore";
 import type {
   BalancerStrategy,
@@ -712,12 +799,10 @@ function SetupInspector({
     <div className="space-y-4">
       <div className="space-y-1.5">
         <Label>Input name</Label>
-        <Input
+        <CommittedTextInput
           value={data.label ?? setup?.name ?? ""}
           placeholder="Default"
-          onChange={(e) =>
-            onChange({ ...data, label: e.target.value || null })
-          }
+          onCommit={(next) => onChange({ ...data, label: next || null })}
         />
       </div>
 
@@ -741,27 +826,25 @@ function SetupInspector({
             </button>
           </div>
         </div>
-        <Input
+        <CommittedTextInput
           className="font-mono"
           value={listenHost}
           placeholder="127.0.0.1"
-          onChange={(e) =>
-            onChange({ ...data, listenHost: e.target.value })
-          }
+          onCommit={(next) => onChange({ ...data, listenHost: next })}
         />
       </div>
 
       <div className="grid grid-cols-2 gap-2">
         <div className="space-y-1.5">
           <Label>SOCKS5 / Mixed port</Label>
-          <Input
+          <CommittedTextInput
             type="number"
             min={1}
             max={65535}
             className="font-mono"
-            value={mixedPort}
-            onChange={(e) => {
-              const v = Number(e.target.value);
+            value={String(mixedPort)}
+            onCommit={(next) => {
+              const v = Number(next);
               onChange({
                 ...data,
                 mixedPort: Number.isFinite(v) && v > 0 ? v : null,
@@ -771,14 +854,14 @@ function SetupInspector({
         </div>
         <div className="space-y-1.5">
           <Label>HTTP port</Label>
-          <Input
+          <CommittedTextInput
             type="number"
             min={1}
             max={65535}
             className="font-mono"
-            value={httpPort}
-            onChange={(e) => {
-              const v = Number(e.target.value);
+            value={String(httpPort)}
+            onCommit={(next) => {
+              const v = Number(next);
               onChange({
                 ...data,
                 httpPort: Number.isFinite(v) && v > 0 ? v : null,
@@ -1051,12 +1134,12 @@ function GroupInspector({
     <div className="space-y-4">
       <div className="space-y-1.5">
         <Label>Group name</Label>
-        <Input
+        <CommittedTextInput
           value={data.name}
-          onChange={(e) => onChange({ ...data, name: e.target.value })}
-          onBlur={() => {
-            if (gv && data.name.trim() && data.name !== gv.group.name) {
-              void updateGroup(gv.group.id, { name: data.name.trim() });
+          onCommit={(next) => onChange({ ...data, name: next })}
+          onBlur={(draft) => {
+            if (gv && draft.trim() && draft !== gv.group.name) {
+              void updateGroup(gv.group.id, { name: draft.trim() });
             }
           }}
         />
@@ -1756,36 +1839,34 @@ function WarpInspector({
 
       <div className="space-y-1.5">
         <Label>Block label</Label>
-        <Input
+        <CommittedTextInput
           value={data.label ?? ""}
           placeholder="Cloudflare WARP"
-          onChange={(e) =>
-            onChange({ ...data, label: e.target.value || null })
-          }
+          onCommit={(next) => onChange({ ...data, label: next || null })}
         />
       </div>
 
       <div className="grid grid-cols-2 gap-2">
         <div className="space-y-1.5">
           <Label>Endpoint host</Label>
-          <Input
+          <CommittedTextInput
             value={data.endpointHost ?? ""}
             placeholder={settings.warpConfig?.endpointHost ?? "162.159.192.1"}
-            onChange={(e) =>
-              onChange({ ...data, endpointHost: e.target.value || null })
+            onCommit={(next) =>
+              onChange({ ...data, endpointHost: next || null })
             }
           />
         </div>
         <div className="space-y-1.5">
           <Label>Port</Label>
-          <Input
+          <CommittedTextInput
             type="number"
-            value={data.endpointPort ?? ""}
+            value={String(data.endpointPort ?? "")}
             placeholder={String(settings.warpConfig?.endpointPort ?? 2408)}
-            onChange={(e) =>
+            onCommit={(next) =>
               onChange({
                 ...data,
-                endpointPort: e.target.value ? Number(e.target.value) : null,
+                endpointPort: next ? Number(next) : null,
               })
             }
           />
@@ -2002,12 +2083,10 @@ function BalancerInspector({
     <div className="space-y-4">
       <div className="space-y-1.5">
         <Label>Balancer name</Label>
-        <Input
+        <CommittedTextInput
           value={data.label ?? ""}
           placeholder="Balancer"
-          onChange={(e) =>
-            onChange({ ...data, label: e.target.value || null })
-          }
+          onCommit={(next) => onChange({ ...data, label: next || null })}
         />
       </div>
 
@@ -2036,13 +2115,13 @@ function BalancerInspector({
         <div className="grid grid-cols-2 gap-2">
           <div className="space-y-1">
             <Label className="text-[11px]">Interval (s)</Label>
-            <Input
+            <CommittedTextInput
               type="number"
               min={30}
               className="font-mono tabular-nums"
-              value={data.intervalSecs ?? 180}
-              onChange={(e) => {
-                const v = Number(e.target.value);
+              value={String(data.intervalSecs ?? 180)}
+              onCommit={(next) => {
+                const v = Number(next);
                 onChange({
                   ...data,
                   intervalSecs: Number.isFinite(v) && v >= 30 ? v : null,
@@ -2052,13 +2131,13 @@ function BalancerInspector({
           </div>
           <div className="space-y-1">
             <Label className="text-[11px]">Tolerance (ms)</Label>
-            <Input
+            <CommittedTextInput
               type="number"
               min={0}
               className="font-mono tabular-nums"
-              value={data.toleranceMs ?? 50}
-              onChange={(e) => {
-                const v = Number(e.target.value);
+              value={String(data.toleranceMs ?? 50)}
+              onCommit={(next) => {
+                const v = Number(next);
                 onChange({
                   ...data,
                   toleranceMs: Number.isFinite(v) && v >= 0 ? v : null,
@@ -2089,20 +2168,18 @@ function FrameInspector({
     <div className="space-y-4">
       <div className="space-y-1.5">
         <Label>Frame title</Label>
-        <Input
+        <CommittedTextInput
           value={data.label}
-          onChange={(e) => onChange({ ...data, label: e.target.value })}
+          onCommit={(next) => onChange({ ...data, label: next })}
         />
       </div>
       <div className="space-y-1.5">
         <Label>Note</Label>
-        <Textarea
+        <CommittedTextarea
           rows={3}
           value={data.note ?? ""}
           placeholder="Note"
-          onChange={(e) =>
-            onChange({ ...data, note: e.target.value || null })
-          }
+          onCommit={(next) => onChange({ ...data, note: next || null })}
         />
       </div>
       <div className="space-y-1.5">
@@ -2153,12 +2230,10 @@ function BlockInspector({
     <div className="space-y-4">
       <div className="space-y-1.5">
         <Label>Label</Label>
-        <Input
+        <CommittedTextInput
           value={data.label ?? ""}
           placeholder="Ad / Sinkhole Block"
-          onChange={(e) =>
-            onChange({ ...data, label: e.target.value || null })
-          }
+          onCommit={(next) => onChange({ ...data, label: next || null })}
         />
       </div>
       <div className="space-y-1.5">
@@ -2193,34 +2268,28 @@ function DnsInspector({
     <div className="space-y-4">
       <div className="space-y-1.5">
         <Label>Label</Label>
-        <Input
+        <CommittedTextInput
           value={data.label ?? ""}
           placeholder="Custom DNS"
-          onChange={(e) =>
-            onChange({ ...data, label: e.target.value || null })
-          }
+          onCommit={(next) => onChange({ ...data, label: next || null })}
         />
       </div>
       <div className="space-y-1.5">
         <Label>Remote DNS</Label>
-        <Input
+        <CommittedTextInput
           className="font-mono text-[12px]"
           value={data.remoteDns ?? ""}
           placeholder="https://1.1.1.1/dns-query"
-          onChange={(e) =>
-            onChange({ ...data, remoteDns: e.target.value || null })
-          }
+          onCommit={(next) => onChange({ ...data, remoteDns: next || null })}
         />
       </div>
       <div className="space-y-1.5">
         <Label>Direct DNS</Label>
-        <Input
+        <CommittedTextInput
           className="font-mono text-[12px]"
           value={data.directDns ?? ""}
           placeholder="1.1.1.1"
-          onChange={(e) =>
-            onChange({ ...data, directDns: e.target.value || null })
-          }
+          onCommit={(next) => onChange({ ...data, directDns: next || null })}
         />
       </div>
       <div className="flex items-center justify-between rounded-lg border border-hairline bg-field px-3 py-2.5">

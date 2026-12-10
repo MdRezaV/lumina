@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::models::{ProxyNode, ProxyProtocol, SubscriptionInfo, TlsSettings, TransportSettings};
 
-const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
 const MAX_PARSED_NODES: usize = 5000;
 
 fn decode_base64_flexible(raw: &str) -> Option<Vec<u8>> {
@@ -257,7 +257,11 @@ fn parse_vmess(line: &str) -> Option<ProxyNode> {
         congestion_control: None,
         transport: TransportSettings {
             network: network.clone(),
-            path: if network == "grpc" { None } else { path.clone() },
+            path: if network == "grpc" {
+                None
+            } else {
+                path.clone()
+            },
             host,
             service_name: if network == "grpc" { path } else { None },
         },
@@ -369,47 +373,47 @@ fn parse_shadowsocks(line: &str) -> Option<ProxyNode> {
     };
     let (addr_part, _query_part) = main_part.split_once('?').unwrap_or((main_part, ""));
 
-    let (method, password, server, port) = if let Some((userinfo, hostport)) = addr_part.split_once('@')
-    {
-        let userinfo_decoded = percent_decode(userinfo);
-        let decoded_userinfo = if userinfo_decoded.contains(':') {
-            userinfo_decoded
+    let (method, password, server, port) =
+        if let Some((userinfo, hostport)) = addr_part.split_once('@') {
+            let userinfo_decoded = percent_decode(userinfo);
+            let decoded_userinfo = if userinfo_decoded.contains(':') {
+                userinfo_decoded
+            } else {
+                let bytes = decode_base64_flexible(&userinfo_decoded)?;
+                String::from_utf8(bytes).ok()?
+            };
+            let (method, password) = decoded_userinfo.split_once(':')?;
+            let (server, port_str) = hostport.rsplit_once(':')?;
+            let server_clean = clean_host(server);
+            let port = port_str.parse::<u16>().ok().filter(|&p| p > 0)?;
+            if method.trim().is_empty() || server_clean.is_empty() {
+                return None;
+            }
+            (
+                method.trim().to_string(),
+                password.to_string(),
+                server_clean,
+                port,
+            )
         } else {
-            let bytes = decode_base64_flexible(&userinfo_decoded)?;
-            String::from_utf8(bytes).ok()?
+            // Legacy full-base64 ss://base64(method:password@host:port)
+            let bytes = decode_base64_flexible(addr_part)?;
+            let decoded = String::from_utf8(bytes).ok()?;
+            let (userinfo, hostport) = decoded.split_once('@')?;
+            let (method, password) = userinfo.split_once(':')?;
+            let (server, port_str) = hostport.rsplit_once(':')?;
+            let server_clean = clean_host(server);
+            let port = port_str.parse::<u16>().ok().filter(|&p| p > 0)?;
+            if method.trim().is_empty() || server_clean.is_empty() {
+                return None;
+            }
+            (
+                method.trim().to_string(),
+                password.to_string(),
+                server_clean,
+                port,
+            )
         };
-        let (method, password) = decoded_userinfo.split_once(':')?;
-        let (server, port_str) = hostport.rsplit_once(':')?;
-        let server_clean = clean_host(server);
-        let port = port_str.parse::<u16>().ok().filter(|&p| p > 0)?;
-        if method.trim().is_empty() || server_clean.is_empty() {
-            return None;
-        }
-        (
-            method.trim().to_string(),
-            password.to_string(),
-            server_clean,
-            port,
-        )
-    } else {
-        // Legacy full-base64 ss://base64(method:password@host:port)
-        let bytes = decode_base64_flexible(addr_part)?;
-        let decoded = String::from_utf8(bytes).ok()?;
-        let (userinfo, hostport) = decoded.split_once('@')?;
-        let (method, password) = userinfo.split_once(':')?;
-        let (server, port_str) = hostport.rsplit_once(':')?;
-        let server_clean = clean_host(server);
-        let port = port_str.parse::<u16>().ok().filter(|&p| p > 0)?;
-        if method.trim().is_empty() || server_clean.is_empty() {
-            return None;
-        }
-        (
-            method.trim().to_string(),
-            password.to_string(),
-            server_clean,
-            port,
-        )
-    };
 
     let name = name_part
         .filter(|s| !s.is_empty())
@@ -888,7 +892,9 @@ fn parse_singbox_json(input: &str) -> Option<Vec<ProxyNode>> {
     let val: Value = serde_json::from_str(input).ok()?;
     let outbounds = if let Some(arr) = val.get("outbounds").and_then(|o| o.as_array()) {
         arr
-    } else { val.as_array()? };
+    } else {
+        val.as_array()?
+    };
     let mut nodes: Vec<ProxyNode> = outbounds
         .iter()
         .filter_map(parse_singbox_outbound)
@@ -1037,7 +1043,10 @@ mod tests {
 
     #[test]
     fn decodes_base64_profile_title() {
-        assert_eq!(decode_profile_title("base64:U3Vic2NyaXB0aW9u"), "Subscription");
+        assert_eq!(
+            decode_profile_title("base64:U3Vic2NyaXB0aW9u"),
+            "Subscription"
+        );
         assert_eq!(decode_profile_title("My Server"), "My Server");
     }
 
@@ -1097,7 +1106,10 @@ mod tests {
         assert_eq!(nodes[0].flow.as_deref(), Some("xtls-rprx-vision"));
         assert_eq!(nodes[0].tls.fingerprint.as_deref(), Some("chrome"));
         assert_eq!(nodes[1].transport.network, "http");
-        assert_eq!(nodes[1].transport.host.as_deref(), Some("speed.example.com"));
+        assert_eq!(
+            nodes[1].transport.host.as_deref(),
+            Some("speed.example.com")
+        );
         assert_eq!(nodes[2].protocol, ProxyProtocol::Vmess);
         assert_eq!(nodes[2].transport.host.as_deref(), Some("ws.example.com"));
         assert_eq!(nodes[3].protocol, ProxyProtocol::Hysteria2);
@@ -1106,9 +1118,15 @@ mod tests {
 
     #[test]
     fn detects_country_codes_from_flags_and_names() {
-        assert_eq!(detect_country_code("🇩🇪 Frankfurt 01"), Some("DE".to_string()));
+        assert_eq!(
+            detect_country_code("🇩🇪 Frankfurt 01"),
+            Some("DE".to_string())
+        );
         assert_eq!(detect_country_code("Germany VIP"), Some("DE".to_string()));
-        assert_eq!(detect_country_code("NL-Amsterdam-2"), Some("NL".to_string()));
+        assert_eq!(
+            detect_country_code("NL-Amsterdam-2"),
+            Some("NL".to_string())
+        );
         assert_eq!(detect_country_code("Random Server"), None);
     }
 
@@ -1128,6 +1146,8 @@ mod tests {
         assert_eq!(wrapped_nodes[0].server, "2001:db8::1");
 
         // Port 0 must be rejected
-        assert!(parse_content("vless://11111111-2222-3333-4444-555555555555@1.2.3.4:0#Zero").is_empty());
+        assert!(
+            parse_content("vless://11111111-2222-3333-4444-555555555555@1.2.3.4:0#Zero").is_empty()
+        );
     }
 }

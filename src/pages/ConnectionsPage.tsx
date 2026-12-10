@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
   ArrowDown,
@@ -74,6 +74,17 @@ export function ConnectionsPage() {
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<ConnectionSort>("newest");
   const [viewTab, setViewTab] = useState<"live" | "breakdown">("live");
+  // Only the newest poll may write the snapshot, and nothing may be written
+  // once the page is gone.
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (setupId && setups.some((s) => s.id === setupId)) return;
@@ -86,10 +97,16 @@ export function ConnectionsPage() {
 
   const fetchSnapshot = useCallback(async () => {
     if (!setupId) return;
+    const seq = ++requestSeqRef.current;
     try {
       const data = await api.getConnections(setupId);
+      // A newer request has been started: this one is stale.
+      if (seq !== requestSeqRef.current) return;
+      if (!mountedRef.current) return;
       setSnapshot(data);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      if (!mountedRef.current) return;
       showToast(err instanceof Error ? err.message : String(err), "error");
     }
   }, [setupId, showToast]);

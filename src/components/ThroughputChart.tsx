@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { cn } from "cn"
 
 interface ThroughputChartProps {
@@ -41,11 +41,18 @@ export function ThroughputChart({
 }: ThroughputChartProps) {
   const [downSeries, setDownSeries] = useState<number[]>([]);
   const [upSeries, setUpSeries] = useState<number[]>([]);
+  // The trace is sampled on a timer, so the newest reading is read through a
+  // ref instead of restarting the timer on every change.
+  const latest = useRef({ down, up });
+  latest.current = { down, up };
 
   useEffect(() => {
-    setDownSeries((prev) => [...prev, down].slice(-sampleWindow));
-    setUpSeries((prev) => [...prev, up].slice(-sampleWindow));
-  }, [down, up, sampleWindow]);
+    const timer = setInterval(() => {
+      setDownSeries((prev) => [...prev, latest.current.down].slice(-sampleWindow));
+      setUpSeries((prev) => [...prev, latest.current.up].slice(-sampleWindow));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [sampleWindow]);
 
   const peak = Math.max(
     1024,
