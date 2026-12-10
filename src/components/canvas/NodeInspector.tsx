@@ -926,8 +926,18 @@ function GroupInspector({
   const handleEnableManaged = async () => {
     setCreatingGroup(true);
     try {
+      const existingNames = new Set(
+        groups.map((g) => g.group.name.trim().toLowerCase())
+      );
+      const base = data.name.trim() || "Group";
+      let candidate = base;
+      let n = 2;
+      while (existingNames.has(candidate.toLowerCase())) {
+        candidate = `${base} (${n})`;
+        n += 1;
+      }
       const created = await createGroup(
-        data.name.trim() || "Group",
+        candidate,
         data.groupKind,
         []
       );

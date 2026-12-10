@@ -129,6 +129,8 @@ function CanvasWorkspace() {
     groups,
     settings,
     createGroup,
+    deleteGroup,
+    saveGroupPolicy,
     runGroupPolicy,
     startGroupSpeedTest,
     updateProfileSubscription,
@@ -491,7 +493,14 @@ function CanvasWorkspace() {
           };
         }
         case "group": {
-          const created = await createGroup(`Group ${groups.length + 1}`, "urlTest", []);
+          const existingNames = new Set(
+            groups.map((g) => g.group.name.trim().toLowerCase())
+          );
+          let idx = groups.length + 1;
+          while (existingNames.has(`group ${idx}`)) {
+            idx += 1;
+          }
+          const created = await createGroup(`Group ${idx}`, "urlTest", []);
           return {
             kind: "group",
             groupId: created.group.id,
@@ -566,7 +575,7 @@ function CanvasWorkspace() {
           };
       }
     },
-    [advancedSetups.length, createGroup, refreshSetups, profiles, groups.length]
+    [advancedSetups.length, createGroup, refreshSetups, profiles, groups]
   );
 
   const addBlock = useCallback(
@@ -706,29 +715,48 @@ function CanvasWorkspace() {
     [setEdges]
   );
 
-  const cleanupDeletedSetupNodes = useCallback(
+  const cleanupDeletedNodes = useCallback(
     (deletedNodes: CanvasFlowNode[], remainingNodes: CanvasFlowNode[]) => {
       const remainingSetupIds = new Set(
         remainingNodes
           .filter((n) => n.data.kind === "setup")
           .map((n) => (n.data as Extract<GraphNodeData, { kind: "setup" }>).setupId)
       );
-      const toDelete = new Set<string>();
+      const setupsToDelete = new Set<string>();
+      const remainingGroupIds = new Set(
+        remainingNodes
+          .filter((n) => n.data.kind === "group")
+          .map((n) => (n.data as Extract<GraphNodeData, { kind: "group" }>).groupId)
+          .filter((id): id is string => Boolean(id))
+      );
+      const groupsToDelete = new Set<string>();
+
       for (const dn of deletedNodes) {
         if (dn.data.kind === "setup") {
           const sid = (dn.data as Extract<GraphNodeData, { kind: "setup" }>).setupId;
           if (sid && !remainingSetupIds.has(sid)) {
-            toDelete.add(sid);
+            setupsToDelete.add(sid);
+          }
+        } else if (dn.data.kind === "group") {
+          const gid = (dn.data as Extract<GraphNodeData, { kind: "group" }>).groupId;
+          if (gid && !remainingGroupIds.has(gid)) {
+            groupsToDelete.add(gid);
           }
         }
       }
-      for (const sid of toDelete) {
+      for (const sid of setupsToDelete) {
         if (setups.some((s) => s.id === sid && !s.default)) {
           void deleteSetup(sid).catch((err) => showToast(String(err), "error"));
         }
       }
+      const defaultSetupGroupId = setups.find((s) => s.default)?.groupId;
+      for (const gid of groupsToDelete) {
+        if (gid !== defaultSetupGroupId && groups.some((g) => g.group.id === gid)) {
+          void deleteGroup(gid).catch((err) => showToast(String(err), "error"));
+        }
+      }
     },
-    [deleteSetup, setups, showToast]
+    [deleteGroup, deleteSetup, groups, setups, showToast]
   );
 
   const handleSave = useCallback(
@@ -1547,7 +1575,7 @@ function CanvasWorkspace() {
                 const remaining = reactFlow
                   .getNodes()
                   .filter((n) => !deletedIds.has(n.id));
-                cleanupDeletedSetupNodes(deleted, remaining);
+                cleanupDeletedNodes(deleted, remaining);
               }}
               onEdgesDelete={() => {
                 pushHistory();
@@ -1755,10 +1783,39 @@ function CanvasWorkspace() {
               const copyId = `${orig.data.kind}-${crypto.randomUUID().slice(0, 8)}`;
               let copyData = orig.data;
               if (orig.data.kind === "group") {
-                copyData = {
-                  ...orig.data,
-                  groupId: undefined,
-                };
+                try {
+                  const existingNames = new Set(
+                    groups.map((g) => g.group.name.trim().toLowerCase())
+                  );
+                  const base = orig.data.name.trim() || "Group";
+                  let candidate = `${base} copy`;
+                  let n = 2;
+                  while (existingNames.has(candidate.toLowerCase())) {
+                    candidate = `${base} copy ${n}`;
+                    n += 1;
+                  }
+                  const created = await createGroup(
+                    candidate,
+                    orig.data.groupKind,
+                    []
+                  );
+                  const origGroup = orig.data.groupId
+                    ? groups.find((g) => g.group.id === orig.data.groupId)
+                    : undefined;
+                  if (origGroup?.group.auto) {
+                    await saveGroupPolicy(created.group.id, origGroup.group.auto);
+                  }
+                  copyData = {
+                    kind: "group",
+                    groupId: created.group.id,
+                    name: created.group.name,
+                    groupKind: created.group.kind,
+                    activeFingerprint: created.group.activeFingerprint ?? null,
+                  };
+                } catch (err) {
+                  showToast(String(err), "error");
+                  return;
+                }
               } else if (orig.data.kind === "setup") {
                 try {
                   const idx = advancedSetups.length + 1;
@@ -1808,7 +1865,7 @@ function CanvasWorkspace() {
               setSelectedNodeId(null);
               setDirty(true);
               if (target) {
-                cleanupDeletedSetupNodes([target], remaining);
+                cleanupDeletedNodes([target], remaining);
               }
             }}
             onClose={() => setSelectedNodeId(null)}

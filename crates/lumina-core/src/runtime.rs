@@ -2584,6 +2584,35 @@ impl LuminaRuntime {
             self.store_groups(groups.clone()).await?;
         }
 
+        // Delete any orphaned managed groups that are no longer present on the canvas
+        // (unless still referenced by the default setup).
+        let referenced_group_ids: HashSet<String> = graph
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.data {
+                GraphNodeData::Group {
+                    group_id: Some(gid),
+                    ..
+                } => Some(gid.clone()),
+                _ => None,
+            })
+            .collect();
+        let default_group_id = setups
+            .iter()
+            .find(|s| s.default)
+            .and_then(|s| s.group_id.clone());
+        let orphan_group_ids: Vec<String> = groups
+            .iter()
+            .filter(|g| {
+                !referenced_group_ids.contains(&g.id)
+                    && default_group_id.as_deref() != Some(g.id.as_str())
+            })
+            .map(|g| g.id.clone())
+            .collect();
+        for orphan_gid in orphan_group_ids {
+            let _ = self.delete_group(orphan_gid).await;
+        }
+
         // Sync Input (Setup) node IP, ports, and name back to setups.json when valid,
         // and delete any orphaned setups that are no longer present on the canvas.
         let referenced_setup_ids: HashSet<String> = graph
@@ -5440,6 +5469,48 @@ mod tests {
         let remaining_after_clear = rt.setup_list().await;
         assert_eq!(remaining_after_clear.len(), 1);
         assert!(remaining_after_clear.iter().any(|s| s.id == default_setup.id));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn save_graph_deletes_orphaned_groups_not_on_canvas() {
+        let dir = temp_dir("orphan-groups");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        let g1 = rt
+            .create_group("Group 1".into(), GroupKind::UrlTest, vec![])
+            .await
+            .unwrap();
+        let g2 = rt
+            .create_group("Group 2".into(), GroupKind::UrlTest, vec![])
+            .await
+            .unwrap();
+        assert_eq!(rt.groups.lock().await.len(), 2);
+
+        let graph = RoutingGraph {
+            version: 1,
+            nodes: vec![crate::graph::GraphNode {
+                id: "group-1".into(),
+                x: 60.0,
+                y: 60.0,
+                width: None,
+                height: None,
+                parent_id: None,
+                data: GraphNodeData::Group {
+                    group_id: Some(g1.group.id.clone()),
+                    name: g1.group.name.clone(),
+                    group_kind: GroupKind::UrlTest,
+                    active_fingerprint: None,
+                },
+            }],
+            edges: vec![],
+        };
+
+        rt.save_graph(graph, false).await.unwrap();
+        let remaining = rt.groups.lock().await.clone();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, g1.group.id);
+        assert!(!remaining.iter().any(|g| g.id == g2.group.id));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
