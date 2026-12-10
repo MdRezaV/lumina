@@ -28,7 +28,8 @@ use crate::latency::{
 use crate::models::{
     ActiveAutoNode, ActiveConnection, ActiveConnectionsSnapshot, AppSettings, BackupBundle,
     BootstrapState, ChainConfig, ChainMode, ChainStatus, ConnectionSnapshot, ConnectionStatus,
-    CoreInfo, CoreType, CoreUpdateInfo, GroupAutoPolicy, GroupKind, GroupView, KillSwitchStatus,
+    CoreInfo, CoreType, CoreUpdateInfo, GroupAutoPolicy, GroupKind, GroupPick, GroupView,
+    KillSwitchStatus,
     LanShareInfo, LatencyTestResult, LeakTestEndpoint, LeakTestResult, LogEntry, LogLevel,
     LuminaEvent, NetworkInfo, NodeReliability, PersistedState, Profile, ProxyGroup, ProxyMode,
     ProxyNode, RouteRule, RouteTestResult, ServerRef, ServiceStatus, Setup, SetupView,
@@ -2585,8 +2586,8 @@ impl LuminaRuntime {
         }
 
         // Delete any orphaned managed groups that are no longer present on the canvas
-        // (unless still referenced by the default setup).
-        let referenced_group_ids: HashSet<String> = graph
+        // (unless still referenced by the default setup or by another group's hop chain).
+        let mut referenced_group_ids: HashSet<String> = graph
             .nodes
             .iter()
             .filter_map(|n| match &n.data {
@@ -2601,12 +2602,27 @@ impl LuminaRuntime {
             .iter()
             .find(|s| s.default)
             .and_then(|s| s.group_id.clone());
+        if let Some(ref dgid) = default_group_id {
+            referenced_group_ids.insert(dgid.clone());
+        }
+        for g in &groups {
+            if referenced_group_ids.contains(&g.id) {
+                for hop in [
+                    g.chain.extra_security_profile_id.as_deref(),
+                    g.chain.unblocker_profile_id.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if let Some(gid) = hop.strip_prefix("group:") {
+                        referenced_group_ids.insert(gid.to_string());
+                    }
+                }
+            }
+        }
         let orphan_group_ids: Vec<String> = groups
             .iter()
-            .filter(|g| {
-                !referenced_group_ids.contains(&g.id)
-                    && default_group_id.as_deref() != Some(g.id.as_str())
-            })
+            .filter(|g| !referenced_group_ids.contains(&g.id))
             .map(|g| g.id.clone())
             .collect();
         for orphan_gid in orphan_group_ids {
@@ -3739,6 +3755,10 @@ impl LuminaRuntime {
         group_id: String,
         policy: GroupAutoPolicy,
     ) -> Result<GroupView, String> {
+        let speed_test_enabled = match policy.pick {
+            GroupPick::Latency => false,
+            GroupPick::Speed | GroupPick::UploadSpeed => policy.enabled || policy.speed_test_enabled,
+        };
         let policy = GroupAutoPolicy {
             enabled: policy.enabled,
             update_hours: policy.update_hours.clamp(0, 168),
@@ -3748,7 +3768,7 @@ impl LuminaRuntime {
             test_limit: policy.test_limit.min(1000),
             test_random: policy.test_random,
             pick: policy.pick,
-            speed_test_enabled: policy.speed_test_enabled,
+            speed_test_enabled,
             speed_test_interval_hours: policy.speed_test_interval_hours.clamp(1, 168),
             speed_test_size_mb: policy.speed_test_size_mb.clamp(1, 50),
             speed_test_limit: policy.speed_test_limit.min(100),
@@ -4388,7 +4408,10 @@ impl LuminaRuntime {
                 .ok_or_else(|| "Group not found.".to_string())?;
             group.auto.clone()
         };
-        if !policy.speed_test_enabled {
+        if policy.pick == GroupPick::Latency {
+            return Err("Speed test is disabled while picking by latency.".to_string());
+        }
+        if !policy.speed_test_enabled && !policy.enabled {
             return Err("The speed test of this group is off.".to_string());
         }
         if policy.speed_test_alive_only {
@@ -4452,7 +4475,7 @@ impl LuminaRuntime {
         for group in groups {
             if !group.enabled
                 || !group.auto.enabled
-                || !group.auto.speed_test_enabled
+                || group.auto.pick == GroupPick::Latency
                 || !active_groups.contains(&group.id)
             {
                 continue;
@@ -4485,7 +4508,11 @@ impl LuminaRuntime {
         let now = Utc::now();
         let mut due = Vec::new();
         for group in groups {
-            if !group.enabled || !group.auto.enabled || !active_groups.contains(&group.id) {
+            if !group.enabled
+                || !group.auto.enabled
+                || group.auto.pick != GroupPick::Latency
+                || !active_groups.contains(&group.id)
+            {
                 continue;
             }
             let interval = group.auto.test_minutes.clamp(5, 1440) as i64;
@@ -5511,6 +5538,38 @@ mod tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, g1.group.id);
         assert!(!remaining.iter().any(|g| g.id == g2.group.id));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn due_runs_respect_pick_mode() {
+        let dir = temp_dir("due-pick-mode");
+        let (rt, gid) = runtime_with_group(dir.clone()).await;
+        rt.set_active_group(Some(gid.clone())).await.unwrap();
+        let _ = rt.reset_graph().await;
+        let default_sid = rt.default_setup().await.unwrap().id;
+        rt.set_setup_connected(&default_sid, true).await;
+
+        // Latency pick: only ping runs (due_group_runs), never speed tests.
+        {
+            let mut groups = rt.groups.lock().await;
+            let g = groups.iter_mut().find(|g| g.id == gid).unwrap();
+            g.auto.enabled = true;
+            g.auto.pick = GroupPick::Latency;
+            g.auto.speed_test_enabled = true;
+        }
+        assert_eq!(rt.due_group_runs().await.len(), 1);
+        assert!(rt.due_speed_tests().await.is_empty());
+
+        // Speed pick: only speed tests (due_speed_tests), never ping runs.
+        {
+            let mut groups = rt.groups.lock().await;
+            let g = groups.iter_mut().find(|g| g.id == gid).unwrap();
+            g.auto.pick = GroupPick::Speed;
+        }
+        assert!(rt.due_group_runs().await.is_empty());
+        assert_eq!(rt.due_speed_tests().await.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -367,7 +367,9 @@ export const GroupNode = memo(function GroupNode({
                 {isBusy
                   ? "Testing"
                   : gv.group.auto.enabled
-                    ? `${gv.group.auto.testMinutes}m`
+                    ? isSpeedMode
+                      ? `${gv.group.auto.speedTestIntervalHours}h`
+                      : `${gv.group.auto.testMinutes}m`
                     : "Run"}
               </button>
             ) : null}
