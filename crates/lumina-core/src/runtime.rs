@@ -31,14 +31,14 @@ use crate::latency::{
     test_upload_via_http_proxy,
 };
 use crate::models::{
-    ActiveAutoNode, ActiveConnection, ActiveConnectionsSnapshot, AppSettings, BackupBundle,
-    BootstrapState, ChainConfig, ChainMode, ChainStatus, ConnectionSnapshot, ConnectionStatus,
-    CoreInfo, CoreType, CoreUpdateInfo, GroupAutoPolicy, GroupKind, GroupPick, GroupView,
-    KillSwitchStatus, LanShareInfo, LatencyTestResult, LeakTestEndpoint, LeakTestResult, LogEntry,
-    LogLevel, LuminaEvent, NetworkInfo, NodeReliability, PersistedState, Profile, ProxyGroup,
-    ProxyMode, ProxyNode, RouteRule, RouteTestResult, ServerRef, ServiceStatus, Setup, SetupView,
-    SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo, WarpConfig,
-    XrayGroupPlan,
+    ActiveAutoNode, ActiveConnection, ActiveConnectionsSnapshot, AppSettings, AppliedProxy,
+    BackupBundle, BootstrapState, ChainConfig, ChainMode, ChainStatus, ConnectionSnapshot,
+    ConnectionStatus, CoreInfo, CoreType, CoreUpdateInfo, GroupAutoPolicy, GroupKind, GroupPick,
+    GroupView, KillSwitchStatus, LanShareInfo, LatencyTestResult, LeakTestEndpoint, LeakTestResult,
+    LogEntry, LogLevel, LuminaEvent, NetworkInfo, NodeReliability, PersistedState, Profile,
+    ProxyGroup, ProxyMode, ProxyNode, RouteRule, RouteTestResult, ServerRef, ServiceStatus, Setup,
+    SetupView, SpeedTestDirection, SpeedTestNodeResult, SpeedTestProgress, SubscriptionInfo,
+    WarpConfig, XrayGroupPlan,
 };
 use crate::parser::{
     decode_profile_title, detect_country_code, parse_content, parse_subscription_userinfo,
@@ -73,6 +73,8 @@ pub struct LuminaRuntime {
     pub telemetry: Arc<Mutex<HashMap<String, NodeReliability>>>,
     pub http_client: reqwest::Client,
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
+    /// The address Lumina put into the system proxy of the operating system.
+    pub applied_proxy: Arc<Mutex<Option<AppliedProxy>>>,
 }
 
 struct AtomicFlagGuard(Arc<AtomicBool>);
@@ -385,6 +387,7 @@ impl LuminaRuntime {
         };
 
         let telemetry = storage.load_telemetry();
+        let applied_proxy = storage.load_applied_proxy();
         let (shutdown_tx, _) = tokio::sync::watch::channel(false);
         let http_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
@@ -409,6 +412,7 @@ impl LuminaRuntime {
             telemetry: Arc::new(Mutex::new(telemetry)),
             http_client,
             shutdown_tx,
+            applied_proxy: Arc::new(Mutex::new(applied_proxy)),
         })
     }
 
@@ -650,6 +654,82 @@ impl LuminaRuntime {
         false
     }
 
+    /// The addresses the OS system proxy may hold because Lumina put it
+    /// there: the port of the setup that is up, and the address Lumina wrote
+    /// down the last time. The ports of a setup can change while the proxy is
+    /// set, and the address that was taken is the one that has to be given
+    /// back.
+    fn proxy_owner_candidates(
+        http_port: u16,
+        applied: Option<&AppliedProxy>,
+    ) -> Vec<(String, u16)> {
+        let mut owners = vec![("127.0.0.1".to_string(), http_port)];
+        if let Some(applied) = applied {
+            if !owners.iter().any(|(_, port)| *port == applied.http_port) {
+                owners.push((applied.host.clone(), applied.http_port));
+            }
+        }
+        owners
+    }
+
+    /// Puts the address into the system proxy of the operating system and
+    /// writes it down, so it can be given back later.
+    async fn apply_owned_system_proxy(
+        &self,
+        host: &str,
+        http_port: u16,
+        socks_port: u16,
+    ) -> Result<(), String> {
+        let host = host.to_string();
+        let applied = tokio::task::spawn_blocking({
+            let host = host.clone();
+            move || apply_system_proxy(&host, http_port, socks_port)
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("Task failed: {e}")));
+        if applied.is_ok() {
+            let applied = AppliedProxy {
+                host: host.clone(),
+                http_port,
+                socks_port,
+            };
+            *self.applied_proxy.lock().await = Some(applied.clone());
+            let _ = self.storage.save_applied_proxy(Some(&applied));
+        }
+        applied
+    }
+
+    /// The address the system proxy of the operating system holds because
+    /// Lumina put it there. Without a match there is nothing to give back,
+    /// and the proxy of another program is never touched.
+    async fn owned_proxy_owner(&self, http_port: u16) -> Option<(String, u16)> {
+        let applied = self.applied_proxy.lock().await.clone();
+        for (host, port) in Self::proxy_owner_candidates(http_port, applied.as_ref()) {
+            let matches = tokio::task::spawn_blocking({
+                let host = host.clone();
+                move || system_proxy_matches(&host, port)
+            })
+            .await
+            .unwrap_or(false);
+            if matches {
+                return Some((host, port));
+            }
+        }
+        None
+    }
+
+    /// Gives the system proxy back to the system, but only when it points at
+    /// Lumina.
+    async fn clear_owned_system_proxy(&self, http_port: u16) {
+        let Some((host, port)) = self.owned_proxy_owner(http_port).await else {
+            return;
+        };
+        let _ =
+            tokio::task::spawn_blocking(move || clear_system_proxy_if_matches(&host, port)).await;
+        *self.applied_proxy.lock().await = None;
+        let _ = self.storage.save_applied_proxy(None);
+    }
+
     /// Keeps the OS proxy pointed at the tunnel while the connection is up.
     /// At boot the desktop session may not exist yet, and the proxy settings
     /// can be cleared by the session itself or by another application.
@@ -694,11 +774,9 @@ impl LuminaRuntime {
             if matches {
                 continue;
             }
-            let apply_res = tokio::task::spawn_blocking(move || {
-                apply_system_proxy("127.0.0.1", http_port, mixed_port)
-            })
-            .await
-            .unwrap_or_else(|e| Err(format!("Task failed: {e}")));
+            let apply_res = self
+                .apply_owned_system_proxy("127.0.0.1", http_port, mixed_port)
+                .await;
             if let Err(err) = apply_res {
                 let mut guard = core.lock().await;
                 push_log(
@@ -3135,11 +3213,9 @@ impl LuminaRuntime {
             let http_port = setup.http_port;
             let mixed_port = setup.mixed_port;
             if settings.proxy_mode == ProxyMode::SystemProxy {
-                let applied = tokio::task::spawn_blocking(move || {
-                    apply_system_proxy("127.0.0.1", http_port, mixed_port)
-                })
-                .await
-                .unwrap_or_else(|e| Err(format!("Task failed: {e}")));
+                let applied = self
+                    .apply_owned_system_proxy("127.0.0.1", http_port, mixed_port)
+                    .await;
                 if let Err(err) = applied {
                     let mut guard = core.lock().await;
                     push_log(
@@ -3151,10 +3227,7 @@ impl LuminaRuntime {
                     );
                 }
             } else {
-                let _ = tokio::task::spawn_blocking(move || {
-                    clear_system_proxy_if_matches("127.0.0.1", http_port)
-                })
-                .await;
+                self.clear_owned_system_proxy(http_port).await;
             }
         }
 
@@ -3188,10 +3261,11 @@ impl LuminaRuntime {
             .unwrap_or(false);
         let clear_proxy =
             is_default && self.settings.lock().await.proxy_mode == ProxyMode::SystemProxy;
-        let proxy_owner = match (clear_proxy, self.setup_by_id(setup_id).await) {
-            (true, Some(setup)) => Some(("127.0.0.1", setup.http_port)),
+        let owner = match (clear_proxy, self.setup_by_id(setup_id).await) {
+            (true, Some(setup)) => self.owned_proxy_owner(setup.http_port).await,
             _ => None,
         };
+        let proxy_owner = owner.as_ref().map(|(host, port)| (host.as_str(), *port));
         let res = stop_core(&core, &self.events, proxy_owner).await;
         self.set_setup_connected(setup_id, false).await;
         res
@@ -3229,10 +3303,11 @@ impl LuminaRuntime {
                 .await
                 .map(|s| s.id == setup.id)
                 .unwrap_or(false);
-            let proxy_owner = match (is_default && proxy_is_system, setup.http_port) {
-                (true, port) => Some(("127.0.0.1", port)),
+            let owner = match (is_default && proxy_is_system, setup.http_port) {
+                (true, port) => self.owned_proxy_owner(port).await,
                 _ => None,
             };
+            let proxy_owner = owner.as_ref().map(|(host, port)| (host.as_str(), *port));
             if let Err(err) = stop_core(&core, &self.events, proxy_owner).await {
                 last_error = Some(err);
             }
@@ -3698,15 +3773,11 @@ impl LuminaRuntime {
             let http_port = setup.http_port;
             let mixed_port = setup.mixed_port;
             if connected && settings.proxy_mode == ProxyMode::SystemProxy {
-                let _ = tokio::task::spawn_blocking(move || {
-                    apply_system_proxy("127.0.0.1", http_port, mixed_port)
-                })
-                .await;
+                let _ = self
+                    .apply_owned_system_proxy("127.0.0.1", http_port, mixed_port)
+                    .await;
             } else {
-                let _ = tokio::task::spawn_blocking(move || {
-                    clear_system_proxy_if_matches("127.0.0.1", http_port)
-                })
-                .await;
+                self.clear_owned_system_proxy(http_port).await;
             }
         }
 
@@ -3740,11 +3811,12 @@ impl LuminaRuntime {
         // to the system before the new default takes over.
         let clear_proxy =
             was_default && self.settings.lock().await.proxy_mode == ProxyMode::SystemProxy;
-        let proxy_owner = if clear_proxy {
-            Some(("127.0.0.1", removed_http_port))
+        let owner = if clear_proxy {
+            self.owned_proxy_owner(removed_http_port).await
         } else {
             None
         };
+        let proxy_owner = owner.as_ref().map(|(host, port)| (host.as_str(), *port));
         let core = self.core_for(&setup_id).await;
         stop_core(&core, &self.events, proxy_owner).await?;
         self.cores.lock().await.remove(&setup_id);
@@ -5997,6 +6069,57 @@ mod tests {
         }
         assert!(rt.due_group_runs().await.is_empty());
         assert_eq!(rt.due_speed_tests().await.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_proxy_of_lumina_is_recognised_even_after_the_ports_changed() {
+        // The port of the setup comes first: it is the one that is live.
+        let owners = LuminaRuntime::proxy_owner_candidates(10709, None);
+        assert_eq!(owners, vec![("127.0.0.1".to_string(), 10709)]);
+
+        // The address Lumina wrote down comes second. The ports of a setup can
+        // change while the proxy is set, and the address that was taken is
+        // the one that has to be given back.
+        let applied = AppliedProxy {
+            host: "127.0.0.1".into(),
+            http_port: 12335,
+            socks_port: 12334,
+        };
+        let owners = LuminaRuntime::proxy_owner_candidates(10709, Some(&applied));
+        assert_eq!(
+            owners,
+            vec![
+                ("127.0.0.1".to_string(), 10709),
+                ("127.0.0.1".to_string(), 12335),
+            ]
+        );
+
+        // The same address is not written down twice.
+        let owners = LuminaRuntime::proxy_owner_candidates(12335, Some(&applied));
+        assert_eq!(owners, vec![("127.0.0.1".to_string(), 12335)]);
+    }
+
+    #[tokio::test]
+    async fn the_address_lumina_took_is_remembered() {
+        let dir = temp_dir("applied-proxy");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        assert!(rt.applied_proxy.lock().await.is_none());
+
+        // The address Lumina writes down is the proof that the proxy of the
+        // machine belongs to it, so it has to survive a restart.
+        let applied = AppliedProxy {
+            host: "127.0.0.1".into(),
+            http_port: 12335,
+            socks_port: 12334,
+        };
+        *rt.applied_proxy.lock().await = Some(applied.clone());
+        rt.storage.save_applied_proxy(Some(&applied)).unwrap();
+        drop(rt);
+
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        assert_eq!(rt.applied_proxy.lock().await.as_ref(), Some(&applied));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

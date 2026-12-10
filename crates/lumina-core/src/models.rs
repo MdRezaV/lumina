@@ -1151,6 +1151,18 @@ pub struct PersistedState {
     pub connected_setups: Vec<String>,
 }
 
+/// The address Lumina wrote into the system proxy of the operating
+/// system. It is the proof that the proxy belongs to Lumina: the ports of a
+/// setup can change while the proxy is set, and the address that was taken is
+/// the one that has to be given back to the system.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedProxy {
+    pub host: String,
+    pub http_port: u16,
+    pub socks_port: u16,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload", rename_all = "camelCase")]
 pub enum LuminaEvent {

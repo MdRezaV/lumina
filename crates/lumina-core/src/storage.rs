@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{de::DeserializeOwned, Serialize};
 
-use crate::models::{AppSettings, PersistedState, Profile, ProxyGroup, RouteRule, Setup};
+use crate::models::{
+    AppSettings, AppliedProxy, PersistedState, Profile, ProxyGroup, RouteRule, Setup,
+};
 
 /// Atomically writes `content` to `target` using a unique temporary file,
 /// `0o600` permissions on Unix, and `sync_all()` before renaming.
@@ -143,6 +145,17 @@ impl Storage {
 
     pub fn save_setups(&self, setups: &[Setup]) -> Result<(), String> {
         self.write_json_atomic("setups.json", &setups)
+    }
+
+    /// The address Lumina put into the system proxy of the operating
+    /// system. It is kept in a file of its own, so the proxy of Lumina can be
+    /// given back even after the service has restarted.
+    pub fn load_applied_proxy(&self) -> Option<AppliedProxy> {
+        self.read_json_or_default("applied_proxy.json")
+    }
+
+    pub fn save_applied_proxy(&self, proxy: Option<&AppliedProxy>) -> Result<(), String> {
+        self.write_json_atomic("applied_proxy.json", &proxy)
     }
 
     pub fn load_state(&self) -> PersistedState {
