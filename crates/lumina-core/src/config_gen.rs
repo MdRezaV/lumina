@@ -7,6 +7,26 @@ use crate::models::{
     RuleMatchType, TunStack, WarpConfig,
 };
 
+/// The address the proxy of a setup listens on. Sharing the proxy with the
+/// network has to be switched on in the settings: without it the address is
+/// the loopback, so the proxy never reaches the network by accident. The host
+/// that comes with it is the address of the setup, or the one of the settings
+/// when the setup has none.
+pub fn effective_listen_addr(allow_lan: bool, host: &str) -> String {
+    if !allow_lan {
+        return "127.0.0.1".to_string();
+    }
+    let host = host.trim();
+    if host.is_empty() {
+        return "0.0.0.0".to_string();
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        host.to_string()
+    } else {
+        "127.0.0.1".to_string()
+    }
+}
+
 pub(crate) fn ipv6_strategy_str(mode: &Ipv6Mode) -> &'static str {
     match mode {
         Ipv6Mode::Disable => "ipv4_only",
@@ -506,18 +526,7 @@ pub fn generate_singbox_config(
     groups: &[GroupPlan],
     active_group_id: Option<&str>,
 ) -> Value {
-    let listen_addr = if settings.allow_lan {
-        let host = settings.proxy_listen_host.trim();
-        if host.is_empty() {
-            "0.0.0.0"
-        } else if host.parse::<std::net::IpAddr>().is_ok() {
-            host
-        } else {
-            "127.0.0.1"
-        }
-    } else {
-        "127.0.0.1"
-    };
+    let listen_addr = effective_listen_addr(settings.allow_lan, &settings.proxy_listen_host);
 
     let mut inbounds = vec![
         json!({
@@ -1338,5 +1347,58 @@ mod tests {
             user < preset,
             "the rule of the user has to come before the rule of the preset"
         );
+    }
+
+    #[test]
+    fn the_proxy_only_reaches_the_network_when_the_sharing_is_on() {
+        // The address of a setup is only used when the sharing with the
+        // network is switched on: without it the proxy stays on the loopback.
+        assert_eq!(effective_listen_addr(false, "0.0.0.0"), "127.0.0.1");
+        assert_eq!(effective_listen_addr(false, "192.168.1.10"), "127.0.0.1");
+        assert_eq!(effective_listen_addr(true, "0.0.0.0"), "0.0.0.0");
+        assert_eq!(effective_listen_addr(true, "127.0.0.1"), "127.0.0.1");
+        // An address that is not one keeps the proxy on the loopback.
+        assert_eq!(effective_listen_addr(true, "not-an-ip"), "127.0.0.1");
+        // Without an address of its own the proxy listens on every address
+        // of the machine, but only when the sharing is on.
+        assert_eq!(effective_listen_addr(true, ""), "0.0.0.0");
+        assert_eq!(effective_listen_addr(false, ""), "127.0.0.1");
+    }
+
+    #[test]
+    fn the_generated_config_does_not_open_the_ports_of_the_machine() {
+        let profile = sample_profile();
+
+        // The address asks for the network, but the sharing with the network
+        // is off: the ports stay on the loopback.
+        let settings = AppSettings {
+            allow_lan: false,
+            proxy_listen_host: "0.0.0.0".into(),
+            ..Default::default()
+        };
+        let cfg = generate_singbox_config(&profile, &[], &settings, &[], &[], None);
+        let inbounds = cfg["inbounds"].as_array().expect("inbounds");
+        assert!(!inbounds.is_empty());
+        for inbound in inbounds {
+            if let Some(listen) = inbound.get("listen").and_then(|v| v.as_str()) {
+                assert_eq!(
+                    listen, "127.0.0.1",
+                    "the port of the machine stays on the loopback"
+                );
+            }
+        }
+
+        // With the sharing on, the ports open where the address asks to.
+        let open_settings = AppSettings {
+            allow_lan: true,
+            proxy_listen_host: "0.0.0.0".into(),
+            ..Default::default()
+        };
+        let open_cfg = generate_singbox_config(&profile, &[], &open_settings, &[], &[], None);
+        let open_inbounds = open_cfg["inbounds"].as_array().expect("inbounds");
+        assert!(open_inbounds
+            .iter()
+            .filter(|inbound| inbound.get("listen").is_some())
+            .all(|inbound| inbound["listen"] == "0.0.0.0"));
     }
 }

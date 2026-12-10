@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use crate::config_gen::{
     build_dns_server, build_node_outbound, build_warp_endpoint, core_log_level_str,
-    ipv6_strategy_str, node_tag, tun_stack_str,
+    effective_listen_addr, ipv6_strategy_str, node_tag, tun_stack_str,
 };
 use crate::groups::{
     group_chosen_node, group_kept_servers, group_servers, group_tag, node_fingerprint,
@@ -314,9 +314,6 @@ fn find_cycle_edges(edges: &[&GraphEdge]) -> HashSet<String> {
 /// the network has to be switched on: without it the address is the loopback,
 /// so a graph can never open the proxy to the network by accident.
 fn graph_listen_addr(settings: &AppSettings, listen_host: Option<&str>, setup: &Setup) -> String {
-    if !settings.allow_lan {
-        return "127.0.0.1".to_string();
-    }
     let host = listen_host
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -328,12 +325,8 @@ fn graph_listen_addr(settings: &AppSettings, listen_host: Option<&str>, setup: &
                 Some(s)
             }
         })
-        .unwrap_or("127.0.0.1");
-    if host.parse::<std::net::IpAddr>().is_ok() {
-        host.to_string()
-    } else {
-        "127.0.0.1".to_string()
-    }
+        .unwrap_or("");
+    effective_listen_addr(settings.allow_lan, host)
 }
 
 pub fn validate_graph(

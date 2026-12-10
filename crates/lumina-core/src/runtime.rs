@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, Mutex};
 use uuid::Uuid;
 
 use crate::auth::AuthManager;
-use crate::config_gen::{generate_singbox_config, node_tag};
+use crate::config_gen::{effective_listen_addr, generate_singbox_config, node_tag};
 use crate::core_manager::{
     close_all_clash_connections, close_clash_connection, download_core_binary, emit_status,
     fetch_clash_connections, find_core_binary, get_core_info as query_core_info, push_log,
@@ -3274,8 +3274,21 @@ impl LuminaRuntime {
             crate::core_manager::validate_custom_core_path(&CoreType::PattCore, p)?;
         }
         let mut guard = self.settings.lock().await;
+        let previous = guard.clone();
         self.storage.save_settings(&settings)?;
         *guard = settings.clone();
+        drop(guard);
+
+        // The address the proxy listens on belongs to the configuration of
+        // the core, so a change of it has to reach the core that is running.
+        // Without the restart the core keeps the address it was started with,
+        // and the setting says one thing while the machine does another.
+        if previous.allow_lan != settings.allow_lan
+            || previous.proxy_listen_host != settings.proxy_listen_host
+        {
+            let ids = self.setup_list().await.into_iter().map(|s| s.id).collect();
+            self.reconnect_connected_setups(ids).await;
+        }
         Ok(settings)
     }
 
@@ -5219,17 +5232,29 @@ impl LuminaRuntime {
                 }
             }
         }
-        let host = lan_ips
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "127.0.0.1".to_string());
-        let socks_uri = format!("socks5://{host}:{}", setup.mixed_port);
-        let http_uri = format!("http://{host}:{}", setup.http_port);
+        // The address the proxy really listens on: the address of the setup,
+        // but only when the sharing with the network is switched on. The
+        // report has to match the core, or the code that is handed out points
+        // at a port nobody listens on.
+        let listen_host = effective_listen_addr(settings.allow_lan, &setup.listen_host);
+        let exposed = listen_host != "127.0.0.1";
+        // A machine that is not on a network of its own has no address to
+        // share, so the code points at the loopback until there is one.
+        let share_ip = if exposed {
+            lan_ips
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "127.0.0.1".to_string())
+        } else {
+            "127.0.0.1".to_string()
+        };
+        let socks_uri = format!("socks5://{share_ip}:{}", setup.mixed_port);
+        let http_uri = format!("http://{share_ip}:{}", setup.http_port);
         Ok(LanShareInfo {
             setup_id: setup.id,
             setup_name: setup.name,
-            allow_lan: settings.allow_lan || setup.listen_host == "0.0.0.0",
-            listen_host: setup.listen_host,
+            allow_lan: exposed,
+            listen_host,
             lan_ips,
             mixed_port: setup.mixed_port,
             http_port: setup.http_port,
@@ -5972,6 +5997,40 @@ mod tests {
         }
         assert!(rt.due_group_runs().await.is_empty());
         assert_eq!(rt.due_speed_tests().await.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_lan_report_says_where_the_proxy_really_listens() {
+        let dir = temp_dir("lan-share");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+
+        // A setup that asks for the network, while the sharing with the
+        // network is off: the core keeps the loopback, and the report has to
+        // say so, or the code that is handed out points at a port nobody
+        // listens on.
+        let setup = rt.setup_list().await.first().cloned().unwrap();
+        let mut wanted = setup.clone();
+        wanted.listen_host = "0.0.0.0".to_string();
+        rt.update_setup(wanted).await.unwrap();
+
+        let info = rt.get_lan_share_info(None).await.unwrap();
+        assert!(
+            !info.allow_lan,
+            "the proxy is not open to the network while the sharing is off"
+        );
+        assert_eq!(info.listen_host, "127.0.0.1");
+        assert!(info.socks_uri.starts_with("socks5://127.0.0.1:"));
+
+        // With the sharing on, the setup listens where it asks to.
+        let mut settings = rt.settings.lock().await.clone();
+        settings.allow_lan = true;
+        rt.save_settings(settings).await.unwrap();
+
+        let info = rt.get_lan_share_info(None).await.unwrap();
+        assert!(info.allow_lan, "the proxy is open to the network");
+        assert_eq!(info.listen_host, "0.0.0.0");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

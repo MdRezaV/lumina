@@ -89,6 +89,49 @@ function groupKindLabel(kind: string): string {
   return GROUP_KIND_LABELS[kind] ?? "Group";
 }
 
+// Whether the text is an address of the machine. An address that is not
+// one is no address at all, so the core keeps the loopback.
+function isIpAddress(host: string): boolean {
+  const h = host.trim();
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) {
+    return h.split(".").every((part) => Number(part) <= 255);
+  }
+  // An IPv6 address holds only hex digits and colons.
+  return h.includes(":") && /^[0-9a-f:]+$/i.test(h);
+}
+
+// Whether the address is the loopback, where only this machine can reach it.
+function isLoopbackAddress(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  return (
+    h === "127.0.0.1" ||
+    h.startsWith("127.") ||
+    h === "::1" ||
+    h === "0:0:0:0:0:0:0:1"
+  );
+}
+
+// The address the proxy listens on, the same way the core works it out:
+// the address of the setup, but only when the sharing with the network is
+// switched on, and only when the address is one.
+function listenAddr(allowLan: boolean, host?: string): string {
+  if (!allowLan) {
+    return "127.0.0.1";
+  }
+  const h = (host ?? "").trim();
+  if (h === "") {
+    return "0.0.0.0";
+  }
+  return isIpAddress(h) ? h : "127.0.0.1";
+}
+
+// Whether an address asks for the network: an address of the machine that
+// is not the loopback.
+function hostWantsLan(host: string): boolean {
+  const h = host.trim();
+  return isIpAddress(h) && !isLoopbackAddress(h);
+}
+
 export function HomePage() {
   const {
     profiles,
@@ -140,6 +183,14 @@ export function HomePage() {
     String(defaultSetup?.httpPort ?? settings.httpPort)
   );
   const [savingEndpoint, setSavingEndpoint] = useState(false);
+  // The address the proxy really listens on: the address of the setup, but
+  // only when the sharing with the network is switched on in the settings.
+  // The card has to show the address that works, not the one that was asked
+  // for, or the address that is copied leads nowhere.
+  const effectiveListenHost = listenAddr(
+    settings.allowLan,
+    defaultSetup?.listenHost
+  );
   // The mark that shows the copied port fades on its own.
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -266,6 +317,16 @@ export function HomePage() {
     }
     setSavingEndpoint(true);
     try {
+      // An address of the network only works when the sharing with the
+      // network is on. The setting is the master switch, so it is turned on
+      // with the address that asks for it.
+      if (hostWantsLan(trimmedHost) && !settings.allowLan) {
+        await saveSettings({
+          ...settings,
+          allowLan: true,
+          proxyListenHost: "0.0.0.0",
+        });
+      }
       await updateSetup({
         id: defaultSetup.id,
         name: defaultSetup.name,
@@ -290,8 +351,7 @@ export function HomePage() {
   };
 
   const copyEndpoint = async (label: string, port: number) => {
-    const host = defaultSetup?.listenHost || "127.0.0.1";
-    const addr = `${host}:${port}`;
+    const addr = `${effectiveListenHost}:${port}`;
     try {
       await navigator.clipboard.writeText(addr);
       setCopiedPort(label);
@@ -569,7 +629,7 @@ export function HomePage() {
                       >
                         <span className="text-muted-foreground">{endpoint.label}</span>
                         <span>
-                          {(defaultSetup?.listenHost || "127.0.0.1")}:{endpoint.port}
+                          {effectiveListenHost}:{endpoint.port}
                         </span>
                         {copiedPort === endpoint.id ? (
                           <Check className="size-3.5 text-success" strokeWidth={2} aria-hidden="true" />
@@ -610,6 +670,12 @@ export function HomePage() {
                         placeholder="127.0.0.1"
                         onChange={(e) => setListenHost(e.target.value)}
                       />
+                      {!settings.allowLan && (
+                        <p className="text-[11px] text-muted-foreground">
+                          LAN sharing is off, so the proxy only listens on
+                          127.0.0.1.
+                        </p>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">

@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-use crate::config_gen::node_tag;
+use crate::config_gen::{effective_listen_addr, node_tag};
 use crate::models::{
     AppSettings, ChainMode, ChainStatus, CoreLogLevel, GroupKind, GroupPlan, Ipv6Mode, Profile,
     ProxyMode, ProxyNode, ProxyProtocol, RegionPreset, RouteRule, RuleAction, RuleMatchType,
@@ -431,16 +431,7 @@ pub fn generate_xray_config(
         }
     };
 
-    let listen_addr = if settings.allow_lan {
-        let host = settings.proxy_listen_host.trim();
-        if host.is_empty() {
-            "0.0.0.0"
-        } else {
-            host
-        }
-    } else {
-        "127.0.0.1"
-    };
+    let listen_addr = effective_listen_addr(settings.allow_lan, &settings.proxy_listen_host);
 
     let mut inbounds = vec![
         json!({
