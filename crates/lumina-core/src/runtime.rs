@@ -41,7 +41,9 @@ use crate::parser::{
 };
 use crate::service;
 use crate::storage::Storage;
-use crate::system_proxy::{apply_system_proxy, clear_system_proxy, system_proxy_matches};
+use crate::system_proxy::{
+    apply_system_proxy, clear_system_proxy_if_matches, system_proxy_matches,
+};
 use crate::graph::{
     active_group_ids_for_connected_setups, compile_graph_to_singbox, compile_graph_to_xray,
     seed_graph_from_legacy, setup_ids_using_group_in_graph, validate_graph, GraphEdgeKind,
@@ -2917,7 +2919,7 @@ impl LuminaRuntime {
                     );
                 }
             } else {
-                let _ = clear_system_proxy();
+                let _ = clear_system_proxy_if_matches("127.0.0.1", setup.http_port);
             }
         }
 
@@ -2949,7 +2951,9 @@ impl LuminaRuntime {
             .await
             .map(|s| s.id == setup_id)
             .unwrap_or(false);
-        let res = stop_core(&core, &self.events, is_default).await;
+        let clear_proxy = is_default
+            && self.settings.lock().await.proxy_mode == ProxyMode::SystemProxy;
+        let res = stop_core(&core, &self.events, clear_proxy).await;
         self.set_setup_connected(setup_id, false).await;
         res
     }
@@ -2978,6 +2982,8 @@ impl LuminaRuntime {
     pub async fn shutdown(&self) -> Result<(), String> {
         let _ = self.shutdown_tx.send(true);
         let mut last_error = None;
+        let proxy_is_system =
+            self.settings.lock().await.proxy_mode == ProxyMode::SystemProxy;
         for setup in self.setup_list().await {
             let core = self.core_for(&setup.id).await;
             let is_default = self
@@ -2985,7 +2991,7 @@ impl LuminaRuntime {
                 .await
                 .map(|s| s.id == setup.id)
                 .unwrap_or(false);
-            if let Err(err) = stop_core(&core, &self.events, is_default).await {
+            if let Err(err) = stop_core(&core, &self.events, is_default && proxy_is_system).await {
                 last_error = Some(err);
             }
         }
@@ -3426,7 +3432,7 @@ impl LuminaRuntime {
                     setup.mixed_port,
                 );
             } else {
-                let _ = clear_system_proxy();
+                let _ = clear_system_proxy_if_matches("127.0.0.1", setup.http_port);
             }
         }
 
@@ -3457,8 +3463,10 @@ impl LuminaRuntime {
 
         // The setup that held the system proxy is gone: give the port back
         // to the system before the new default takes over.
+        let clear_proxy = was_default
+            && self.settings.lock().await.proxy_mode == ProxyMode::SystemProxy;
         let core = self.core_for(&setup_id).await;
-        stop_core(&core, &self.events, was_default).await?;
+        stop_core(&core, &self.events, clear_proxy).await?;
         self.cores.lock().await.remove(&setup_id);
         self.connected_setups.lock().await.remove(&setup_id);
 

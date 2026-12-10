@@ -133,6 +133,16 @@ pub fn apply_system_proxy(host: &str, http_port: u16, socks_port: u16) -> Result
     }
 }
 
+/// Clears the OS system proxy only if it currently points at `host:http_port`.
+/// Prevents Lumina from wiping another proxy client's system proxy settings.
+pub fn clear_system_proxy_if_matches(host: &str, http_port: u16) -> Result<(), String> {
+    if system_proxy_matches(host, http_port) {
+        clear_system_proxy()
+    } else {
+        Ok(())
+    }
+}
+
 pub fn clear_system_proxy() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
