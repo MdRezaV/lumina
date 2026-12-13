@@ -80,6 +80,20 @@ pub struct LuminaRuntime {
     pub applied_proxy: Arc<Mutex<Option<AppliedProxy>>>,
 }
 
+struct GroupSwitchFailure {
+    error: String,
+    reloaded_setups: Vec<String>,
+}
+
+impl From<String> for GroupSwitchFailure {
+    fn from(error: String) -> Self {
+        Self {
+            error,
+            reloaded_setups: Vec::new(),
+        }
+    }
+}
+
 struct AtomicFlagGuard(Arc<AtomicBool>);
 
 impl Drop for AtomicFlagGuard {
@@ -3899,25 +3913,54 @@ impl LuminaRuntime {
             previous
         };
 
-        if let Err(error) = self.switch_group_server(&group_id, &fingerprint).await {
-            let mut groups = self.groups.lock().await;
-            let mut restored = groups.clone();
-            if let Some(group) = restored.iter_mut().find(|group| group.id == group_id) {
-                // Preserve a newer selection made while the switch was running.
-                if group.active_fingerprint.as_deref() == Some(fingerprint.as_str())
-                    && group.manual_override
-                {
-                    group.active_fingerprint = previous.0;
-                    group.manual_override = previous.1;
-                    self.storage.save_groups(&restored).map_err(|rollback| {
-                        format!(
-                            "{error} Could not restore the previous saved selection: {rollback}"
-                        )
-                    })?;
-                    *groups = restored;
+        if let Err(failure) = self.switch_group_server(&group_id, &fingerprint).await {
+            let mut restored_selection = false;
+            {
+                let mut groups = self.groups.lock().await;
+                let mut restored = groups.clone();
+                if let Some(group) = restored.iter_mut().find(|group| group.id == group_id) {
+                    // Preserve a newer selection made while the switch was running.
+                    if group.active_fingerprint.as_deref() == Some(fingerprint.as_str())
+                        && group.manual_override
+                    {
+                        group.active_fingerprint = previous.0;
+                        group.manual_override = previous.1;
+                        self.storage.save_groups(&restored).map_err(|rollback| {
+                            format!(
+                                "{} Could not restore the previous saved selection: {rollback}",
+                                failure.error
+                            )
+                        })?;
+                        *groups = restored;
+                        restored_selection = true;
+                    }
                 }
             }
-            return Err(error);
+            let mut rollback_failures = Vec::new();
+            if restored_selection {
+                // A fixed Xray Group is compiled directly into the core. Reapply
+                // the restored selection to each Setup already reloaded before
+                // another Setup failed. Do not hold the groups lock: compilation
+                // reads it, and each reload already has its own lifecycle lock.
+                for setup_id in failure.reloaded_setups {
+                    if let Err(rollback) = self.connect_setup(&setup_id).await {
+                        rollback_failures.push(format!("Setup '{setup_id}': {rollback}"));
+                    }
+                }
+            } else if !failure.reloaded_setups.is_empty() {
+                rollback_failures.push(
+                    "The saved selection changed before its Setups could be restored".to_string(),
+                );
+            }
+            return if rollback_failures.is_empty() {
+                Err(failure.error)
+            } else {
+                Err(format!(
+                    "{} Rollback was incomplete: {}",
+                    failure.error,
+                    rollback_failures.join("; ")
+                ))
+            };
         }
 
         self.group_view(&group_id)
@@ -4197,7 +4240,11 @@ impl LuminaRuntime {
 
     /// Points the running tunnel at another server of the group, without
     /// restarting the core.
-    async fn switch_group_server(&self, group_id: &str, fingerprint: &str) -> Result<(), String> {
+    async fn switch_group_server(
+        &self,
+        group_id: &str,
+        fingerprint: &str,
+    ) -> Result<(), GroupSwitchFailure> {
         let groups = self.groups.lock().await.clone();
         let profiles = self.profiles.lock().await.clone();
         let group = groups
@@ -4224,6 +4271,7 @@ impl LuminaRuntime {
             }
         }
         let mut receipts = Vec::new();
+        let mut reloaded_setups = Vec::new();
         let hops: HashSet<_> = self
             .setups_using_group_as_hop(group_id)
             .await
@@ -4235,6 +4283,8 @@ impl LuminaRuntime {
             .into_iter()
             .collect();
         ids.extend(hops.iter().cloned());
+        let mut ids: Vec<_> = ids.into_iter().collect();
+        ids.sort_unstable();
         for id in ids {
             let core = self.core_for(&id).await;
             let active_core = {
@@ -4256,7 +4306,13 @@ impl LuminaRuntime {
                     switch_xray_configured_group(&core, &xray_aliases, &node.id).await
                 }
                 CoreType::Xray | CoreType::PattCore if group.kind == GroupKind::Select => {
-                    self.connect_setup(&id).await.map(|()| None)
+                    match self.connect_setup(&id).await {
+                        Ok(()) => {
+                            reloaded_setups.push(id.clone());
+                            Ok(None)
+                        }
+                        Err(error) => Err(error),
+                    }
                 }
                 _ => Err(
                     "This core controls automatic groups. Use Fixed server for manual selection."
@@ -4273,14 +4329,15 @@ impl LuminaRuntime {
                             failures.push(rollback);
                         }
                     }
-                    return if failures.is_empty() {
-                        Err(error)
+                    let error = if failures.is_empty() {
+                        error
                     } else {
-                        Err(format!(
-                            "{error} Rollback was incomplete: {}",
-                            failures.join("; ")
-                        ))
+                        format!("{error} Rollback was incomplete: {}", failures.join("; "))
                     };
+                    return Err(GroupSwitchFailure {
+                        error,
+                        reloaded_setups,
+                    });
                 }
             }
         }
@@ -5532,6 +5589,130 @@ mod tests {
             .await
             .unwrap();
         (rt, group.group.id)
+    }
+
+    async fn fixed_group_rollback(binary: std::ffi::OsString, core_type: CoreType) {
+        let dir = temp_dir("fixed-group-rollback");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        let mut first = node("first", "First");
+        first.uuid_or_password = "37ec4a68-c6fa-4a16-8dad-6e1033d2bb80".into();
+        let mut second = first.clone();
+        second.id = "second".into();
+        second.name = "Second".into();
+        second.server = "example.net".into();
+        rt.profiles
+            .lock()
+            .await
+            .push(profile(vec![first, second.clone()]));
+        let group = rt
+            .create_group("Fixed".into(), GroupKind::Select, vec!["p1".into()])
+            .await
+            .unwrap();
+        {
+            let mut settings = rt.settings.lock().await;
+            settings.core_type = core_type.clone();
+            match core_type {
+                CoreType::Xray => {
+                    settings.custom_xray_path = Some(binary.to_string_lossy().into_owned())
+                }
+                CoreType::PattCore => {
+                    settings.custom_pattcore_path = Some(binary.to_string_lossy().into_owned())
+                }
+                _ => unreachable!(),
+            }
+            settings.proxy_mode = ProxyMode::ProxyOnly;
+        }
+        *rt.graph.lock().await = RoutingGraph::default();
+        let sockets: Vec<_> = (0..6)
+            .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+            .collect();
+        let ports: Vec<_> = sockets
+            .iter()
+            .map(|s| s.local_addr().unwrap().port())
+            .collect();
+        let blocked = sockets[4].try_clone().unwrap();
+        drop(sockets);
+        let good = Setup {
+            id: "a".into(),
+            name: "A".into(),
+            default: false,
+            group_id: Some(group.group.id.clone()),
+            mixed_port: ports[0],
+            http_port: ports[1],
+            clash_api_port: ports[2],
+            region_preset: RegionPreset::Global,
+            ..Setup::default()
+        };
+        let bad = Setup {
+            id: "z".into(),
+            name: "Z".into(),
+            default: false,
+            group_id: Some(group.group.id.clone()),
+            mixed_port: ports[3],
+            http_port: ports[4],
+            clash_api_port: ports[5],
+            region_preset: RegionPreset::Global,
+            ..Setup::default()
+        };
+        *rt.setups.lock().await = vec![good.clone(), bad.clone()];
+        rt.connect_setup(&good.id).await.unwrap();
+        let good_core = rt.core_for(&good.id).await;
+        assert_eq!(
+            good_core.lock().await.connection.active_node_id.as_deref(),
+            Some("first")
+        );
+        let original_pid = good_core
+            .lock()
+            .await
+            .child
+            .as_ref()
+            .and_then(tokio::process::Child::id)
+            .unwrap();
+        let bad_core = rt.core_for(&bad.id).await;
+        {
+            let mut state = bad_core.lock().await;
+            state.connection.status = ConnectionStatus::Connected;
+            state.active_core = core_type;
+        }
+        let error = rt
+            .select_group_member(group.group.id.clone(), node_fingerprint(&second))
+            .await
+            .unwrap_err();
+        assert!(!error.contains("Rollback was incomplete"), "{error}");
+        let state = good_core.lock().await;
+        assert_eq!(state.connection.status, ConnectionStatus::Connected);
+        assert_eq!(state.connection.active_node_id.as_deref(), Some("first"));
+        assert_ne!(
+            state.child.as_ref().and_then(tokio::process::Child::id),
+            Some(original_pid),
+            "the first Setup must have been reloaded before rollback"
+        );
+        drop(state);
+        let persisted = rt.storage.load_groups();
+        assert!(persisted
+            .iter()
+            .find(|g| g.id == group.group.id)
+            .unwrap()
+            .active_fingerprint
+            .is_none());
+        drop(blocked);
+        rt.disconnect_setup(&good.id).await.unwrap();
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn fixed_xray_group_rolls_back_earlier_setup_after_later_failure() {
+        if let Some(binary) = std::env::var_os("LUMINA_TEST_XRAY") {
+            fixed_group_rollback(binary, CoreType::Xray).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn fixed_pattcore_group_rolls_back_earlier_setup_after_later_failure() {
+        if let Some(binary) = std::env::var_os("LUMINA_TEST_PATTCORE") {
+            fixed_group_rollback(binary, CoreType::PattCore).await;
+        }
     }
 
     #[tokio::test]
