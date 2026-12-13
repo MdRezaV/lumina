@@ -133,7 +133,6 @@ function CanvasWorkspace() {
     createGroup,
     saveGroupPolicy,
     runGroupPolicy,
-    startGroupSpeedTest,
     updateProfileSubscription,
     refreshSetups,
     connectSetup,
@@ -472,26 +471,7 @@ function CanvasWorkspace() {
       onConnectSetup: (id) => void flushGraph().then(() => connectSetup(id)),
       onDisconnectSetup: (id) => void disconnectSetup(id),
       onRunGroupPolicy: (id) => {
-        const gv = groups.find((g) => g.group.id === id);
-        const policy = gv?.group.auto;
-        if (policy && (policy.pick === "speed" || policy.pick === "uploadSpeed")) {
-          const dir =
-            policy.pick === "uploadSpeed"
-              ? policy.speedTestDirection === "download"
-                ? "upload"
-                : policy.speedTestDirection
-              : policy.speedTestDirection === "upload"
-                ? "download"
-                : policy.speedTestDirection;
-          void startGroupSpeedTest(
-            id,
-            dir,
-            policy.speedTestSizeMb,
-            policy.speedTestLimit
-          );
-        } else {
-          void runGroupPolicy(id, false);
-        }
+        void runGroupPolicy(id, false).catch((error) => showToast(String(error), "error"));
       },
       onUpdateProfile: (id) => void onUpdateProfile(id),
       onCopyEndpoint,
@@ -514,7 +494,7 @@ function CanvasWorkspace() {
     connectSetup,
     disconnectSetup,
     runGroupPolicy,
-    startGroupSpeedTest,
+    showToast,
     onUpdateProfile,
     onCopyEndpoint,
   ]);

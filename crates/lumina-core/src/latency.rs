@@ -220,7 +220,6 @@ pub async fn test_speed_via_http_proxy(
     if !resp.status().is_success() {
         return Err(format!("Speed test server returned HTTP {}", resp.status()));
     }
-    let max_cap = download_bytes.saturating_mul(2).max(128 * 1024 * 1024);
     let mut total_bytes: usize = 0;
     let start = Instant::now();
     while let Some(chunk) = resp
@@ -228,8 +227,8 @@ pub async fn test_speed_via_http_proxy(
         .await
         .map_err(|e| classify_error(&e.to_string()))?
     {
-        total_bytes = total_bytes.saturating_add(chunk.len());
-        if total_bytes >= max_cap {
+        total_bytes += chunk.len().min(download_bytes.saturating_sub(total_bytes));
+        if total_bytes >= download_bytes {
             break;
         }
     }
@@ -410,6 +409,36 @@ pub async fn test_all_nodes(
 #[cfg(test)]
 mod tests {
     use super::{classify_error, format_host_port};
+
+    #[tokio::test]
+    async fn download_stops_after_requested_size_even_if_server_keeps_streaming() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 2048];
+            let received = socket.read(&mut request).await.unwrap();
+            assert!(received > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n")
+                .await
+                .unwrap();
+            socket.write_all(&vec![0u8; 8192]).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            super::test_speed_via_http_proxy(port, 1024, 5, "http://example.com/test"),
+        )
+        .await
+        .expect("test continued reading after its configured size");
+        assert!(result.is_ok(), "{result:?}");
+        server.abort();
+    }
 
     #[test]
     fn format_host_port_brackets_ipv6() {

@@ -309,9 +309,8 @@ export const GroupNode = memo(function GroupNode({
     kind === "select" ? "Fixed server" : "Automatic recovery";
   const pick = gv?.group.auto.pick ?? "latency";
   const activeServer = gv?.servers.find((s) => s.active);
-  const isSpeedMode = pick === "speed" || pick === "uploadSpeed";
   const isGroupSpeedBusy =
-    isSpeedMode && Boolean(speedTestProgress?.running);
+    Boolean(speedTestProgress?.running && speedTestProgress.groupId === gv?.group.id);
   const isBusy = Boolean(gv?.running) || isGroupSpeedBusy;
 
   return (
@@ -355,9 +354,7 @@ export const GroupNode = memo(function GroupNode({
                 type="button"
                 disabled={isBusy}
                 title={
-                  isSpeedMode
-                    ? "Run speed test and select fastest server"
-                    : "Run ping test now"
+                  "Run latency diagnostics"
                 }
                 onClick={(e) => {
                   e.stopPropagation();
@@ -369,13 +366,7 @@ export const GroupNode = memo(function GroupNode({
                   className={cn("size-3", isBusy && "animate-spin")}
                   strokeWidth={1.5}
                 />
-                {isBusy
-                  ? "Testing"
-                  : gv.group.auto.enabled
-                    ? isSpeedMode
-                      ? `${gv.group.auto.speedTestIntervalHours}h`
-                      : `${gv.group.auto.testMinutes}m`
-                    : "Run"}
+                {isBusy ? "Testing" : "Test"}
               </button>
             ) : null}
           </div>

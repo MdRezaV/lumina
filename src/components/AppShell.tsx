@@ -192,7 +192,7 @@ function TunnelSummary() {
         <span>{formatDuration(stats.uptimeSecs)}</span>
       </div>
 
-      {speedTestProgress?.running && (
+      {speedTestProgress?.running && !speedTestProgress.groupId && (
         <Button
           type="button"
           variant="ghost"

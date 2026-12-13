@@ -982,6 +982,7 @@ function GroupInspector({
 }) {
   const {
     groups,
+    settings,
     createGroup,
     runGroupPolicy,
     cancelGroupPolicy,
@@ -999,7 +1000,7 @@ function GroupInspector({
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [memberFilter, setMemberFilter] = useState("");
 
-  const [benchmarkDirection, setBenchmarkDirection] = useState<SpeedTestDirection>("download");
+  const [benchmarkDirection, setBenchmarkDirection] = useState<SpeedTestDirection>(settings.speedTestDirection);
 
   const handleEnableManaged = async () => {
     setCreatingGroup(true);
@@ -1052,8 +1053,8 @@ function GroupInspector({
       await startGroupSpeedTest(
         gv.group.id,
         benchmarkDirection,
-        2,
-        5
+        settings.speedTestSizeMb,
+        settings.speedTestLimit
       );
       showToast("Group speed test started", "info");
     } catch (err) {
@@ -1189,7 +1190,7 @@ function GroupInspector({
               <div className="flex flex-col gap-2 px-2.5 pb-2.5">
                 <p className="text-xs text-muted-foreground">
                   These on-demand tests measure candidates and leave live selection alone.
-                  A benchmark tests up to five members using 2 MB per direction per member.
+                  Benchmarks use the size, server limit, timeout, and test URLs from Settings.
                 </p>
                 <Button
                   size="sm"
