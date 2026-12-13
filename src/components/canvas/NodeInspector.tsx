@@ -986,6 +986,7 @@ function GroupInspector({
     updateProfileMeta,
     settings,
     createGroup,
+    saveGroupPolicy,
     runGroupPolicy,
     cancelGroupPolicy,
     startGroupSpeedTest,
@@ -1109,6 +1110,43 @@ function GroupInspector({
 
       {gv ? (
         <>
+          {data.groupKind !== "select" && (
+            <div className="space-y-1.5 border-t border-hairline pt-3">
+              <Label htmlFor="group-recovery-priority">Recovery preference</Label>
+              <Select value={gv.group.auto.pick} onValueChange={(value) => {
+                void saveGroupPolicy(gv.group.id, { ...gv.group.auto, pick: value as "latency" | "speed" | "uploadSpeed" })
+                  .catch((error) => showToast(String(error), "error"));
+              }}>
+                <SelectTrigger id="group-recovery-priority" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="latency">Low latency</SelectItem>
+                  <SelectItem value="speed" disabled={settings.coreType !== "singBox"}>Download speed</SelectItem>
+                  <SelectItem value="uploadSpeed" disabled={settings.coreType !== "singBox"}>Upload speed</SelectItem>
+                </SelectContent>
+              </Select>
+              {gv.group.auto.pick !== "latency" && settings.coreType === "singBox" && (
+                <div className="space-y-1.5 pt-1">
+                  <Label htmlFor="group-benchmark-interval">Speed test interval</Label>
+                  <Select value={String(gv.group.auto.speedTestIntervalHours)} onValueChange={(value) => {
+                    void saveGroupPolicy(gv.group.id, { ...gv.group.auto, speedTestIntervalHours: Number(value) })
+                      .catch((error) => showToast(String(error), "error"));
+                  }}>
+                    <SelectTrigger id="group-benchmark-interval" className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {[...new Set([1, 6, 12, 24, gv.group.auto.speedTestIntervalHours])].sort((a, b) => a - b).map((hours) => (
+                        <SelectItem key={hours} value={String(hours)}>{hours === 1 ? "Every hour" : `Every ${hours} hours`}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              <p className="text-xs text-muted-foreground">
+                {settings.coreType === "singBox"
+                  ? "Recovery verifies connectivity first. Speed preferences use periodic Setup path tests where the complete path can be tested, and use latency when speed results are unavailable."
+                  : "Speed-based recovery is available with sing-box. This core uses its own recovery selection."}
+              </p>
+            </div>
+          )}
           <div className="space-y-2 border-t border-hairline pt-3">
             {gv.group.lastSummary || gv.running || running ? (
               <div className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-muted/40 px-2.5 py-2 text-[11px] text-muted-foreground">
@@ -1191,8 +1229,9 @@ function GroupInspector({
               <summary className="cursor-pointer px-2.5 py-2 text-xs font-medium">Diagnostics and benchmark</summary>
               <div className="flex flex-col gap-2 px-2.5 pb-2.5">
                 <p className="text-xs text-muted-foreground">
-                  These on-demand tests measure candidates and leave live selection alone.
+                  These on-demand tests measure candidates without changing live selection.
                   Benchmarks use the size, server limit, timeout, and test URLs from Settings.
+                  Automatic recovery runs separate tests through the Setup path.
                 </p>
                 <Button
                   size="sm"

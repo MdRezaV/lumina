@@ -684,6 +684,12 @@ impl LuminaRuntime {
         }
         let mut state = CoreState::default();
         state.setup_id = Some(setup_id.to_string());
+        state.health_context = Some(crate::health::HealthContext {
+            groups: Arc::clone(&self.groups),
+            graph: Arc::clone(&self.graph),
+            settings: Arc::clone(&self.settings),
+            manual_benchmark_running: Arc::clone(&self.speed_test_running),
+        });
         let core = Arc::new(Mutex::new(state));
         cores.insert(setup_id.to_string(), Arc::clone(&core));
         core

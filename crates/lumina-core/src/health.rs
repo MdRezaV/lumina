@@ -1,16 +1,19 @@
 //! The live sing-box data plane carries probes through the same outbound
 //! instances used by traffic. Health and selection belong to one core run.
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use futures::{stream, StreamExt};
 use reqwest::{Client, Proxy, Url};
 use serde_json::{json, Value};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::task::JoinSet;
 
 use crate::core_manager::{push_log, EventSender, SharedCore};
-use crate::models::LogLevel;
+use crate::graph::{GraphNodeData, RoutingGraph};
+use crate::models::{AppSettings, GroupPick, LogLevel, ProxyGroup};
 
 const PROBE_INBOUND: &str = "lumina-health";
 const TIMEOUT: Duration = Duration::from_millis(1400);
@@ -21,6 +24,106 @@ const BACKUPS: usize = 2;
 const PER_CORE_CONCURRENCY: usize = 6;
 static ACTIVE_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(12));
 static DISCOVERY_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(8));
+static BENCHMARK_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(1));
+
+#[derive(Clone)]
+pub(crate) struct HealthContext {
+    pub groups: Arc<Mutex<Vec<ProxyGroup>>>,
+    pub graph: Arc<Mutex<RoutingGraph>>,
+    pub settings: Arc<Mutex<AppSettings>>,
+    pub manual_benchmark_running: Arc<AtomicBool>,
+}
+
+#[derive(Clone, PartialEq)]
+struct BenchmarkPolicy {
+    pick: GroupPick,
+    interval: Duration,
+    size: usize,
+    limit: usize,
+    timeout: Duration,
+    url: String,
+}
+
+async fn benchmark_policies(context: &HealthContext) -> HashMap<String, BenchmarkPolicy> {
+    let groups = context.groups.lock().await.clone();
+    let settings = context.settings.lock().await.clone();
+    let mut policies = HashMap::new();
+    for group in groups {
+        let upload = group.auto.pick == GroupPick::UploadSpeed;
+        let policy = BenchmarkPolicy {
+            pick: group.auto.pick,
+            interval: Duration::from_secs(
+                u64::from(group.auto.speed_test_interval_hours.clamp(1, 168)) * 3600,
+            ),
+            size: settings.speed_test_size_mb.clamp(1, 50) as usize * 1_000_000,
+            limit: settings.speed_test_limit as usize,
+            timeout: Duration::from_secs(u64::from(settings.speed_test_timeout_secs.clamp(5, 300))),
+            url: if upload {
+                settings.speed_test_upload_url.clone()
+            } else {
+                settings.speed_test_download_url.clone()
+            },
+        };
+        policies.insert(format!("group-{}", group.id), policy.clone());
+    }
+    let graph = context.graph.lock().await;
+    for node in &graph.nodes {
+        if let GraphNodeData::Group {
+            group_id: Some(id), ..
+        } = &node.data
+        {
+            if let Some(policy) = policies.get(&format!("group-{id}")).cloned() {
+                policies.insert(format!("group-node-{}", node.id), policy);
+            }
+        }
+    }
+    policies
+}
+
+async fn benchmark(
+    port: u16,
+    password: &str,
+    member: usize,
+    policy: &BenchmarkPolicy,
+) -> Option<f64> {
+    let _permit = BENCHMARK_SLOTS.acquire().await.ok()?;
+    let proxy = Proxy::all(format!("http://127.0.0.1:{port}"))
+        .ok()?
+        .basic_auth(&member.to_string(), password);
+    let client = Client::builder()
+        .proxy(proxy)
+        .timeout(policy.timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let upload = policy.pick == GroupPick::UploadSpeed;
+    let target = policy.url.replace("{bytes}", &policy.size.to_string());
+    let started = Instant::now();
+    let mut response = if upload {
+        client
+            .post(target)
+            .body(vec![0; policy.size])
+            .send()
+            .await
+            .ok()?
+    } else {
+        client.get(target).send().await.ok()?
+    };
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut total = if upload { policy.size } else { 0 };
+    while !upload && total < policy.size {
+        let Some(chunk) = response.chunk().await.ok()? else {
+            break;
+        };
+        total += chunk.len().min(policy.size - total);
+    }
+    if total < policy.size {
+        return None;
+    }
+    Some(total as f64 * 8.0 / started.elapsed().as_secs_f64().max(0.001) / 1_000_000.0)
+}
 
 struct Group {
     tag: String,
@@ -30,6 +133,8 @@ struct Group {
     cursor: usize,
     active: Option<usize>,
     last_switch: Option<Instant>,
+    full_path_known: bool,
+    path_selections: Vec<(String, String)>,
 }
 
 pub(crate) struct HealthPlan {
@@ -42,22 +147,35 @@ pub(crate) struct HealthPlan {
 // Walk from a route's exit back through its dialers. A fixed suffix
 // can be cloned with only its first detour changed, so selecting a probe
 // never requires temporarily changing the production selector.
+struct PathSuffix<'a> {
+    hops: Vec<&'a Value>,
+    selections: Vec<(String, String)>,
+}
+
 fn fixed_suffix<'a>(
     root: &'a str,
     group: &str,
     index: &HashMap<&'a str, &'a Value>,
-) -> Option<Vec<&'a Value>> {
+) -> Option<PathSuffix<'a>> {
     let mut current = root;
     let mut suffix = Vec::new();
+    let mut selections = Vec::new();
     let mut visited = HashSet::new();
     while visited.insert(current) {
         if current == group {
             suffix.reverse();
-            return Some(suffix);
+            return Some(PathSuffix {
+                hops: suffix,
+                selections,
+            });
         }
         let outbound = index.get(current)?;
         match outbound["type"].as_str()? {
-            "selector" => current = outbound["default"].as_str()?,
+            "selector" => {
+                let selected = outbound["default"].as_str()?;
+                selections.push((current.to_string(), selected.to_string()));
+                current = selected;
+            }
             "urltest" | "wireguard" => return None,
             _ => {
                 suffix.push(*outbound);
@@ -164,8 +282,15 @@ impl HealthPlan {
                 .copied()
                 .filter_map(|root| fixed_suffix(root, tag, &index))
                 .collect();
-            suffixes.sort_by_key(Vec::len);
-            let suffix = suffixes.pop().unwrap_or_default();
+            suffixes.sort_by_key(|suffix| suffix.hops.len());
+            let full_path_known = !suffixes.is_empty();
+            let PathSuffix {
+                hops: suffix,
+                selections: path_selections,
+            } = suffixes.pop().unwrap_or_else(|| PathSuffix {
+                hops: Vec::new(),
+                selections: Vec::new(),
+            });
             let mut chain_dependencies = HashSet::new();
             let members = members
                 .into_iter()
@@ -198,6 +323,8 @@ impl HealthPlan {
                 cursor: 0,
                 active: None,
                 last_switch: None,
+                full_path_known,
+                path_selections,
             });
         }
         if groups.is_empty() {
@@ -260,6 +387,7 @@ struct Evidence {
     loss: f64,
     latency: f64,
     jitter: f64,
+    speed: Option<(Instant, GroupPick, f64)>,
 }
 
 impl Evidence {
@@ -293,6 +421,25 @@ impl Evidence {
     fn score(&self) -> f64 {
         self.latency + 2.0 * self.jitter + 3000.0 * self.loss
     }
+}
+
+fn compare_candidates(
+    a: &Evidence,
+    b: &Evidence,
+    policy: Option<&BenchmarkPolicy>,
+) -> std::cmp::Ordering {
+    let score = |e: &Evidence| {
+        let Some(policy) = policy.filter(|policy| policy.pick != GroupPick::Latency) else {
+            return e.score();
+        };
+        let penalty = e
+            .speed
+            .as_ref()
+            .filter(|(at, pick, _)| *pick == policy.pick && at.elapsed() <= policy.interval * 2)
+            .map_or(250.0, |(_, _, mbps)| 250.0 / mbps.max(0.1).sqrt());
+        e.score() + penalty
+    };
+    score(a).total_cmp(&score(b))
 }
 
 async fn probe(
@@ -400,39 +547,120 @@ pub(crate) async fn supervise(
     core: SharedCore,
     events: EventSender,
 ) {
-    let lifecycle = core.lock().await.lifecycle_lock.clone();
+    let (lifecycle, context) = {
+        let state = core.lock().await;
+        (state.lifecycle_lock.clone(), state.health_context.clone())
+    };
+    let mut benchmarks: JoinSet<(usize, usize, GroupPick, Option<f64>)> = JoinSet::new();
+    let mut next_benchmark: HashMap<String, Instant> = HashMap::new();
+    let mut benchmark_cursor: HashMap<String, usize> = HashMap::new();
+    let mut benchmark_counts: HashMap<String, usize> = HashMap::new();
+    let mut active_benchmark: Option<usize> = None;
+    let mut previous_policies: HashMap<String, BenchmarkPolicy> = HashMap::new();
     // A tag can be shared by groups using different probe destinations.
     let mut history: Vec<HashMap<usize, Evidence>> =
         (0..plan.groups.len()).map(|_| HashMap::new()).collect();
     loop {
+        while let Some(result) = benchmarks.try_join_next() {
+            let active = active_benchmark.take();
+            match result {
+                Ok((group_id, member, pick, Some(speed))) => {
+                    history[group_id].entry(member).or_default().speed =
+                        Some((Instant::now(), pick, speed));
+                }
+                Ok((group_id, _, _, None)) => {
+                    next_benchmark.insert(
+                        plan.groups[group_id].tag.clone(),
+                        Instant::now() + Duration::from_secs(30),
+                    );
+                }
+                Err(_) => {
+                    if let Some(id) = active {
+                        next_benchmark.remove(&plan.groups[id].tag);
+                        benchmark_counts.remove(&plan.groups[id].tag);
+                    }
+                }
+            }
+        }
+        let policies = match &context {
+            Some(context) => benchmark_policies(context).await,
+            None => HashMap::new(),
+        };
+        for (id, group) in plan.groups.iter().enumerate() {
+            if previous_policies.get(&group.tag) != policies.get(&group.tag) {
+                next_benchmark.remove(&group.tag);
+                benchmark_counts.remove(&group.tag);
+                for evidence in history[id].values_mut() {
+                    evidence.speed = None;
+                }
+                if active_benchmark == Some(id) {
+                    benchmarks.abort_all();
+                }
+            }
+        }
+        previous_policies = policies.clone();
         let mut active_tests = Vec::new();
         let mut backups = Vec::new();
-        let groups: Vec<_> = plan.groups.iter().map(|group| group.tag.clone()).collect();
-        let selections: HashMap<_, _> = stream::iter(groups.into_iter().enumerate())
-            .map(|(id, group)| {
+        let selectors: HashSet<_> = plan
+            .groups
+            .iter()
+            .flat_map(|group| {
+                std::iter::once(group.tag.clone())
+                    .chain(group.path_selections.iter().map(|(tag, _)| tag.clone()))
+            })
+            .collect();
+        let selections: HashMap<_, _> = stream::iter(selectors)
+            .map(|tag| {
                 let control = &control;
-                async move { (id, control.current(&group).await) }
+                async move {
+                    let selected = control.current(&tag).await;
+                    (tag, selected)
+                }
             })
             .buffer_unordered(PER_CORE_CONCURRENCY)
             .collect()
             .await;
         let mut changed = HashSet::new();
-        for (id, group) in plan.groups.iter_mut().enumerate() {
-            let active = selections[&id].as_ref().and_then(|selected| {
-                group
-                    .members
-                    .iter()
-                    .copied()
-                    .find(|&member| plan.tags[member] == *selected)
-            });
+        for group in &mut plan.groups {
+            let active = selections
+                .get(&group.tag)
+                .and_then(Option::as_ref)
+                .and_then(|selected| {
+                    group
+                        .members
+                        .iter()
+                        .copied()
+                        .find(|&member| plan.tags[member] == *selected)
+                });
             if group.active != active {
                 changed.insert(group.tag.clone());
             }
             group.active = active;
         }
+        let mut path_validity = Vec::with_capacity(plan.groups.len());
+        for (id, group) in plan.groups.iter().enumerate() {
+            let valid = group.full_path_known
+                && group.path_selections.iter().all(|(tag, expected)| {
+                    selections.get(tag).and_then(Option::as_ref) == Some(expected)
+                });
+            if !valid {
+                for evidence in history[id].values_mut() {
+                    evidence.speed = None;
+                }
+                if active_benchmark == Some(id) {
+                    benchmarks.abort_all();
+                }
+                next_benchmark.remove(&group.tag);
+                benchmark_counts.remove(&group.tag);
+            }
+            path_validity.push(valid);
+        }
         for (group, evidence) in plan.groups.iter().zip(&mut history) {
             if !group.dependencies.is_disjoint(&changed) {
                 evidence.clear();
+                benchmarks.abort_all();
+                next_benchmark.remove(&group.tag);
+                benchmark_counts.remove(&group.tag);
             }
         }
         for (id, (group, evidence)) in plan.groups.iter_mut().zip(&history).enumerate() {
@@ -447,7 +675,8 @@ pub(crate) async fn supervise(
                     *member != active && evidence.get(member).is_some_and(Evidence::fresh)
                 })
                 .collect();
-            fresh.sort_by(|a, b| evidence[a].score().total_cmp(&evidence[b].score()));
+            let policy = policies.get(&group.tag);
+            fresh.sort_by(|a, b| compare_candidates(&evidence[a], &evidence[b], policy));
             let suspect = evidence
                 .get(&active)
                 .is_some_and(|sample| sample.failures > 0);
@@ -526,7 +755,9 @@ pub(crate) async fn supervise(
                             && verified.contains(&(id, *member))
                             && evidence.get(member).is_some_and(Evidence::fresh)
                     })
-                    .min_by(|a, b| evidence[a].score().total_cmp(&evidence[b].score()));
+                    .min_by(|a, b| {
+                        compare_candidates(&evidence[a], &evidence[b], policies.get(&group.tag))
+                    });
                 let Some(best) = best else { continue };
                 // A stop or config replacement aborts this task. Avoid sitting
                 // behind a lifecycle operation holding the old credentials.
@@ -556,6 +787,9 @@ pub(crate) async fn supervise(
                 for (group, evidence) in plan.groups.iter().zip(&mut history) {
                     if !group.dependencies.is_disjoint(&switched) {
                         evidence.clear();
+                        benchmarks.abort_all();
+                        next_benchmark.remove(&group.tag);
+                        benchmark_counts.remove(&group.tag);
                     }
                 }
                 if active {
@@ -570,6 +804,64 @@ pub(crate) async fn supervise(
                     .is_some_and(|sample| sample.failures == 1)
             })
         });
+        let manual_benchmark = context
+            .as_ref()
+            .is_some_and(|context| context.manual_benchmark_running.load(Ordering::Relaxed));
+        if suspect || manual_benchmark {
+            benchmarks.abort_all();
+        }
+        if !suspect && !manual_benchmark && benchmarks.is_empty() {
+            for (id, group) in plan.groups.iter().enumerate() {
+                let Some(policy) = policies.get(&group.tag) else {
+                    continue;
+                };
+                if !path_validity[id]
+                    || policy.pick == GroupPick::Latency
+                    || next_benchmark
+                        .get(&group.tag)
+                        .is_some_and(|due| *due > Instant::now())
+                {
+                    continue;
+                }
+                let candidates: Vec<_> = group
+                    .members
+                    .iter()
+                    .copied()
+                    .filter(|member| {
+                        *member != group.active.unwrap_or(usize::MAX)
+                            && history[id].get(member).is_some_and(Evidence::fresh)
+                    })
+                    .collect();
+                if candidates.is_empty() {
+                    continue;
+                }
+                let cursor = benchmark_cursor.entry(group.tag.clone()).or_default();
+                let member = candidates[*cursor % candidates.len()];
+                *cursor = cursor.wrapping_add(1);
+                let per_round = if policy.limit == 0 {
+                    group.members.len()
+                } else {
+                    policy.limit.min(group.members.len())
+                }
+                .max(1);
+                let count = benchmark_counts.entry(group.tag.clone()).or_default();
+                *count += 1;
+                let spacing = if *count >= per_round {
+                    *count = 0;
+                    policy.interval
+                } else {
+                    Duration::from_secs(30)
+                };
+                next_benchmark.insert(group.tag.clone(), Instant::now() + spacing);
+                let (port, password, policy) = (plan.port, plan.password.clone(), policy.clone());
+                active_benchmark = Some(id);
+                benchmarks.spawn(async move {
+                    let result = benchmark(port, &password, member, &policy).await;
+                    (id, member, policy.pick, result)
+                });
+                break;
+            }
+        }
         if !suspect {
             tokio::select! {
                 _ = tokio::time::sleep(HEALTHY_INTERVAL) => {}
@@ -684,6 +976,107 @@ mod tests {
         (port, task)
     }
 
+    fn speed_policy(pick: GroupPick) -> BenchmarkPolicy {
+        BenchmarkPolicy {
+            pick,
+            interval: Duration::from_secs(3600),
+            size: 1024,
+            limit: 10,
+            timeout: Duration::from_secs(2),
+            url: "http://example.invalid/test?bytes={bytes}".into(),
+        }
+    }
+
+    #[test]
+    fn recovery_preference_uses_fresh_path_speed_and_health() {
+        let mut low_latency = Evidence::default();
+        low_latency.record(Some(Duration::from_millis(40)));
+        low_latency.speed = Some((Instant::now(), GroupPick::Speed, 1.0));
+        let mut high_speed = Evidence::default();
+        high_speed.record(Some(Duration::from_millis(100)));
+        high_speed.speed = Some((Instant::now(), GroupPick::Speed, 100.0));
+        assert!(compare_candidates(
+            &low_latency,
+            &high_speed,
+            Some(&speed_policy(GroupPick::Latency))
+        )
+        .is_lt());
+        assert!(compare_candidates(
+            &high_speed,
+            &low_latency,
+            Some(&speed_policy(GroupPick::Speed))
+        )
+        .is_lt());
+        high_speed.loss = 0.5;
+        assert!(compare_candidates(
+            &low_latency,
+            &high_speed,
+            Some(&speed_policy(GroupPick::Speed))
+        )
+        .is_lt());
+        high_speed.loss = 0.0;
+        high_speed.speed = Some((
+            Instant::now() - Duration::from_secs(7201),
+            GroupPick::Speed,
+            100.0,
+        ));
+        low_latency.speed = None;
+        assert!(compare_candidates(
+            &low_latency,
+            &high_speed,
+            Some(&speed_policy(GroupPick::Speed))
+        )
+        .is_lt());
+    }
+
+    #[tokio::test]
+    async fn path_benchmark_uses_member_auth_size_and_timeout() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut header = Vec::new();
+            while let Ok(byte) = socket.read_u8().await {
+                header.push(byte);
+                if header.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8(header).unwrap();
+            assert!(request.contains("bytes=1024"));
+            assert!(request
+                .to_lowercase()
+                .contains("proxy-authorization: basic"));
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n")
+                .await
+                .unwrap();
+            socket.write_all(&vec![1; 1024]).await.unwrap();
+        });
+        assert!(
+            benchmark(port, "secret", 7, &speed_policy(GroupPick::Speed))
+                .await
+                .is_some()
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn path_benchmark_respects_the_request_timeout() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+        let mut policy = speed_policy(GroupPick::Speed);
+        policy.timeout = Duration::from_millis(100);
+        let started = Instant::now();
+        assert!(benchmark(port, "secret", 7, &policy).await.is_none());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        server.abort();
+    }
+
     #[test]
     fn expired_and_flapping_observations_do_not_become_standby() {
         let mut evidence = Evidence::default();
@@ -718,6 +1111,252 @@ mod tests {
             config["route"]["rules"].as_array().unwrap().len(),
             count + 1
         );
+    }
+
+    #[tokio::test]
+    async fn sing_box_prefers_a_measured_fast_healthy_standby() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        let Some(bin) = std::env::var_os("LUMINA_TEST_SING_BOX") else {
+            return;
+        };
+        async fn speed_proxy(
+            delay: Duration,
+            count: Arc<AtomicUsize>,
+        ) -> (u16, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let task = tokio::spawn(async move {
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    let count = count.clone();
+                    tokio::spawn(async move {
+                        let mut request = Vec::new();
+                        for _ in 0..2 {
+                            request.clear();
+                            while let Ok(byte) = socket.read_u8().await {
+                                request.push(byte);
+                                if request.ends_with(b"\r\n\r\n") || request.len() > 8192 {
+                                    break;
+                                }
+                            }
+                            if !request.starts_with(b"CONNECT ") {
+                                break;
+                            }
+                            if socket
+                                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        if String::from_utf8_lossy(&request).contains("/__down") {
+                            tokio::time::sleep(delay).await;
+                            if socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\n").await.is_ok()
+                                && socket.write_all(&vec![0; 1_000_000]).await.is_ok() {
+                                count.fetch_add(1, Ordering::Relaxed);
+                            }
+                        } else {
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                    });
+                }
+            });
+            (port, task)
+        }
+        let primary = Arc::new(AtomicU8::new(0));
+        let (primary_port, primary_task) = fixture_proxy(primary.clone()).await;
+        let slow_count = Arc::new(AtomicUsize::new(0));
+        let fast_count = Arc::new(AtomicUsize::new(0));
+        let (slow, slow_task) = speed_proxy(Duration::from_millis(500), slow_count.clone()).await;
+        let (fast, fast_task) = speed_proxy(Duration::from_millis(5), fast_count.clone()).await;
+        let public = free_port();
+        let mut api = free_port();
+        while api == public {
+            api = free_port();
+        }
+        let data =
+            std::env::temp_dir().join(format!("lumina-speed-recovery-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&data).unwrap();
+        let config = json!({
+            "log": { "level": "error" },
+            "inbounds": [{ "type": "mixed", "listen": "127.0.0.1", "listen_port": public, "tag": "mixed-in" }],
+            "outbounds": [
+                { "type": "http", "server": "127.0.0.1", "server_port": primary_port, "tag": "primary" },
+                { "type": "http", "server": "127.0.0.1", "server_port": slow, "tag": "slow" },
+                { "type": "http", "server": "127.0.0.1", "server_port": fast, "tag": "fast" },
+                { "type": "urltest", "outbounds": ["primary", "slow", "fast"], "tag": "group-test",
+                  "url": "http://fixture.invalid/generate_204", "interval": "60s" }
+            ],
+            "route": { "rules": [], "final": "group-test" },
+            "experimental": { "clash_api": { "external_controller": format!("127.0.0.1:{api}") } }
+        });
+        let settings = AppSettings {
+            clash_api_port: api,
+            custom_core_path: Some(bin.to_string_lossy().into()),
+            speed_test_size_mb: 1,
+            speed_test_limit: 2,
+            speed_test_download_url: "http://fixture.invalid/__down?bytes={bytes}".into(),
+            ..Default::default()
+        };
+        let group = ProxyGroup {
+            id: "test".into(),
+            auto: crate::models::GroupAutoPolicy {
+                pick: GroupPick::Speed,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let core: SharedCore = Arc::new(Mutex::new(CoreState::default()));
+        core.lock().await.health_context = Some(HealthContext {
+            groups: Arc::new(Mutex::new(vec![group])),
+            graph: Arc::new(Mutex::new(RoutingGraph::default())),
+            settings: Arc::new(Mutex::new(settings.clone())),
+            manual_benchmark_running: Arc::new(AtomicBool::new(false)),
+        });
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        start_core(
+            &core,
+            &events,
+            &data,
+            &settings,
+            config,
+            "fixture".into(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let controller = Control::new(api, core.lock().await.clash_secret.clone().unwrap());
+        tokio::time::timeout(Duration::from_secs(45), async {
+            while slow_count.load(Ordering::Relaxed) == 0 || fast_count.load(Ordering::Relaxed) == 0
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "both standby paths should be benchmarked: slow={}, fast={}",
+                slow_count.load(Ordering::Relaxed),
+                fast_count.load(Ordering::Relaxed)
+            )
+        });
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        primary.store(1, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                if controller.current("group-test").await.as_deref() == Some("fast") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("expected the measured fast standby");
+        stop_core(&core, &events, None).await.unwrap();
+        for task in [primary_task, slow_task, fast_task] {
+            task.abort();
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[tokio::test]
+    async fn sing_box_speed_probe_traverses_the_fixed_exit() {
+        use std::sync::atomic::AtomicBool;
+        let Some(bin) = std::env::var_os("LUMINA_TEST_SING_BOX") else {
+            return;
+        };
+        let exit_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let exit_port = exit_listener.local_addr().unwrap().port();
+        let exit_task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = exit_listener.accept().await {
+                tokio::spawn(async move {
+                    for _ in 0..2 {
+                        let mut header = Vec::new();
+                        while let Ok(byte) = socket.read_u8().await {
+                            header.push(byte);
+                            if header.ends_with(b"\r\n\r\n") || header.len() > 8192 {
+                                break;
+                            }
+                        }
+                        if !header.starts_with(b"CONNECT ") {
+                            break;
+                        }
+                        if socket
+                            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = socket.write_all(&vec![1; 1024]).await;
+                });
+            }
+        });
+        let stalled = Arc::new(AtomicBool::new(false));
+        let (entry_port, entry_task) = fixture_forwarder(exit_port, stalled.clone()).await;
+        let mut config = json!({
+            "log": { "level": "error" }, "inbounds": [],
+            "outbounds": [
+                { "type": "http", "server": "127.0.0.1", "server_port": entry_port, "tag": "entry-server" },
+                { "type": "urltest", "outbounds": ["entry-server"], "tag": "entry", "url": "http://fixture.invalid/generate_204" },
+                { "type": "http", "server": "127.0.0.1", "server_port": exit_port, "tag": "exit", "detour": "entry" }
+            ],
+            "route": { "rules": [], "final": "exit" }
+        });
+        let plan = HealthPlan::attach(&mut config).unwrap().unwrap();
+        let group = plan
+            .groups
+            .iter()
+            .find(|group| group.tag == "entry")
+            .unwrap();
+        assert!(group.full_path_known);
+        let member = group.members[0];
+        let folder =
+            std::env::temp_dir().join(format!("lumina-path-speed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("config.json");
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let mut child = tokio::process::Command::new(bin)
+            .arg("run")
+            .arg("-c")
+            .arg(&path)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                if TcpStream::connect(("127.0.0.1", plan.port)).await.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut policy = speed_policy(GroupPick::Speed);
+        policy.timeout = Duration::from_millis(700);
+        assert!(benchmark(plan.port, &plan.password, member, &policy)
+            .await
+            .is_some());
+        stalled.store(true, Ordering::Relaxed);
+        assert!(benchmark(plan.port, &plan.password, member, &policy)
+            .await
+            .is_none());
+        child.kill().await.unwrap();
+        child.wait().await.unwrap();
+        exit_task.abort();
+        entry_task.abort();
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[tokio::test]
