@@ -650,10 +650,10 @@ impl PreparedCore {
             format!("{label} core is not installed. Download it from Home or Settings.")
         })?;
         let mut config = apply.config.clone();
-        let health = if *core_type == CoreType::SingBox {
-            HealthPlan::attach(&mut config)?
-        } else {
-            None
+        let health = match core_type {
+            CoreType::SingBox => HealthPlan::attach(&mut config)?,
+            CoreType::Xray => HealthPlan::attach_xray(&mut config)?,
+            CoreType::PattCore => None,
         };
         for outbound in config["outbounds"].as_array_mut().into_iter().flatten() {
             if outbound["type"] == "selector" {
@@ -1360,10 +1360,15 @@ async fn launch_core(
         guard.stats_task = Some(stats_task);
         guard.applied = Some(apply);
         guard.live_choices = std::mem::take(&mut prepared.live_choices);
-        if let (Some(plan), Some(secret)) = (prepared.health.take(), clash_secret) {
+        let control = match (&core_type, clash_secret) {
+            (CoreType::SingBox, Some(secret)) => Some(Control::new(api_port, secret)),
+            (CoreType::Xray, _) => Some(Control::new_xray(api_port)),
+            _ => None,
+        };
+        if let (Some(plan), Some(control)) = (prepared.health.take(), control) {
             guard.health_task = Some(tokio::spawn(health::supervise(
                 plan,
-                Control::new(api_port, secret),
+                control,
                 activity,
                 Arc::clone(core),
                 events.clone(),

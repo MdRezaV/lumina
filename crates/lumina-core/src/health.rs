@@ -65,6 +65,7 @@ async fn benchmark_policies(context: &HealthContext) -> HashMap<String, Benchmar
             },
         };
         policies.insert(format!("group-{}", group.id), policy.clone());
+        policies.insert(format!("bal-{}", group.id), policy.clone());
     }
     let graph = context.graph.lock().await;
     for node in &graph.nodes {
@@ -73,7 +74,8 @@ async fn benchmark_policies(context: &HealthContext) -> HashMap<String, Benchmar
         } = &node.data
         {
             if let Some(policy) = policies.get(&format!("group-{id}")).cloned() {
-                policies.insert(format!("group-node-{}", node.id), policy);
+                policies.insert(format!("group-node-{}", node.id), policy.clone());
+                policies.insert(format!("xgroup-{}", node.id), policy);
             }
         }
     }
@@ -210,6 +212,131 @@ fn dependencies(root: &str, index: &HashMap<&str, &Value>, found: &mut HashSet<S
 }
 
 impl HealthPlan {
+    /// Adds authenticated, fail-closed probe routes to Xray automatic Groups.
+    pub(crate) fn attach_xray(config: &mut Value) -> Result<Option<Self>, String> {
+        let Some(balancers) = config["routing"]["balancers"].as_array() else {
+            return Ok(None);
+        };
+        let Some(outbounds) = config["outbounds"].as_array() else {
+            return Ok(None);
+        };
+        let test_url = config["observatory"]["probeURL"]
+            .as_str()
+            .unwrap_or("https://www.gstatic.com/generate_204");
+        let url = Url::parse(test_url)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
+            .ok_or("The connectivity check URL must be an HTTP or HTTPS URL.")?;
+        let routed_balancers: HashSet<_> = config["routing"]["rules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|rule| rule["balancerTag"].as_str())
+            .collect();
+        let mut groups = Vec::new();
+        let mut tags = Vec::new();
+        for balancer in balancers {
+            let Some(tag) = balancer["tag"].as_str() else {
+                continue;
+            };
+            if !routed_balancers.contains(tag)
+                || !(tag.starts_with("xgroup-") || tag.starts_with("bal-"))
+                || balancer["strategy"]["type"] != "leastPing"
+                || balancer["fallbackTag"] != "block"
+            {
+                continue;
+            }
+            let selectors: Vec<_> = balancer["selector"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|prefix| !prefix.is_empty())
+                .collect();
+            if selectors.is_empty() {
+                continue;
+            }
+            let members: Vec<_> = outbounds
+                .iter()
+                .filter_map(|outbound| {
+                    let tag = outbound["tag"].as_str()?;
+                    if !selectors.iter().any(|prefix| tag.starts_with(prefix)) {
+                        return None;
+                    }
+                    Some((tag, outbound["protocol"].as_str()))
+                })
+                .collect();
+            if members.len() < 2
+                || members.iter().any(|(_, protocol)| {
+                    protocol
+                        .is_none_or(|protocol| matches!(protocol, "freedom" | "blackhole" | "dns"))
+                })
+            {
+                continue;
+            }
+            let members = members
+                .into_iter()
+                .map(|(member, _)| {
+                    let id = tags.len();
+                    tags.push(member.to_string());
+                    id
+                })
+                .collect();
+            groups.push(Group {
+                tag: tag.to_string(),
+                url: url.clone(),
+                members,
+                dependencies: HashSet::new(),
+                cursor: 0,
+                active: None,
+                last_switch: None,
+                full_path_known: true,
+                path_selections: Vec::new(),
+            });
+        }
+        if groups.is_empty() {
+            return Ok(None);
+        }
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .and_then(|socket| socket.local_addr())
+            .map_err(|error| format!("Could not allocate the private health listener: {error}"))?
+            .port();
+        let password = uuid::Uuid::new_v4().to_string();
+        let mut accounts = Vec::with_capacity(tags.len());
+        let mut rules = Vec::with_capacity(tags.len() + 1);
+        for (id, tag) in tags.iter().enumerate() {
+            let user = id.to_string();
+            accounts.push(json!({ "user": user, "pass": password }));
+            rules.push(json!({ "type": "field", "inboundTag": [PROBE_INBOUND], "user": [user], "outboundTag": tag }));
+        }
+        rules.push(
+            json!({ "type": "field", "inboundTag": [PROBE_INBOUND], "outboundTag": "block" }),
+        );
+        config["routing"]["rules"]
+            .as_array_mut()
+            .ok_or("Missing Xray routing rules")?
+            .splice(..0, rules);
+        config["inbounds"]
+            .as_array_mut()
+            .ok_or("Missing Xray inbounds")?
+            .push(json!({
+                "tag": PROBE_INBOUND, "listen": "127.0.0.1", "port": port,
+                "protocol": "http", "settings": { "accounts": accounts }
+            }));
+        let services = config["api"]["services"]
+            .as_array_mut()
+            .ok_or("Missing Xray API services")?;
+        if !services.iter().any(|service| service == "RoutingService") {
+            services.push(json!("RoutingService"));
+        }
+        Ok(Some(Self {
+            groups,
+            tags,
+            port,
+            password,
+        }))
+    }
+
     pub(crate) fn attach(config: &mut Value) -> Result<Option<Self>, String> {
         let Some(outbounds) = config["outbounds"].as_array() else {
             return Ok(None);
@@ -483,10 +610,17 @@ struct Selection {
     now: String,
 }
 
+enum ControlBackend {
+    SingBox {
+        client: Client,
+        port: u16,
+        secret: String,
+    },
+    Xray(crate::xray_control::XrayControl),
+}
+
 pub(crate) struct Control {
-    client: Client,
-    port: u16,
-    secret: String,
+    backend: ControlBackend,
 }
 
 impl Control {
@@ -497,15 +631,23 @@ impl Control {
             .build()
             .expect("static local controller client options");
         Self {
-            client,
-            port,
-            secret,
+            backend: ControlBackend::SingBox {
+                client,
+                port,
+                secret,
+            },
         }
     }
 
-    fn url(&self, group: &str) -> Url {
+    pub(crate) fn new_xray(port: u16) -> Self {
+        Self {
+            backend: ControlBackend::Xray(crate::xray_control::XrayControl::new(port)),
+        }
+    }
+
+    fn sing_box_url(port: u16, group: &str) -> Url {
         let mut url =
-            Url::parse(&format!("http://127.0.0.1:{}/proxies/", self.port)).expect("loopback URL");
+            Url::parse(&format!("http://127.0.0.1:{port}/proxies/")).expect("loopback URL");
         url.path_segments_mut()
             .expect("HTTP URL")
             .pop_if_empty()
@@ -514,29 +656,57 @@ impl Control {
     }
 
     pub(crate) async fn current(&self, group: &str) -> Option<String> {
-        let selected = self
-            .client
-            .get(self.url(group))
-            .bearer_auth(&self.secret)
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?
-            .json::<Selection>()
-            .await
-            .ok()?;
-        Some(selected.now)
+        match &self.backend {
+            ControlBackend::Xray(control) => control.current(group).await,
+            ControlBackend::SingBox {
+                client,
+                port,
+                secret,
+            } => {
+                let selected = client
+                    .get(Self::sing_box_url(*port, group))
+                    .bearer_auth(secret)
+                    .send()
+                    .await
+                    .ok()?
+                    .error_for_status()
+                    .ok()?
+                    .json::<Selection>()
+                    .await
+                    .ok()?;
+                Some(selected.now)
+            }
+        }
+    }
+
+    fn supports_unselected(&self) -> bool {
+        matches!(self.backend, ControlBackend::Xray(_))
+    }
+
+    async fn known_unselected(&self, group: &str) -> bool {
+        match &self.backend {
+            ControlBackend::Xray(control) => {
+                matches!(control.current_state(group).await, Some(None))
+            }
+            ControlBackend::SingBox { .. } => false,
+        }
     }
 
     pub(crate) async fn change(&self, group: &str, member: &str) -> bool {
-        self.client
-            .put(self.url(group))
-            .bearer_auth(&self.secret)
-            .json(&json!({ "name": member }))
-            .send()
-            .await
-            .is_ok_and(|response| response.status().is_success())
+        match &self.backend {
+            ControlBackend::Xray(control) => control.change(group, member).await,
+            ControlBackend::SingBox {
+                client,
+                port,
+                secret,
+            } => client
+                .put(Self::sing_box_url(*port, group))
+                .bearer_auth(secret)
+                .json(&json!({ "name": member }))
+                .send()
+                .await
+                .is_ok_and(|response| response.status().is_success()),
+        }
     }
 }
 
@@ -554,7 +724,7 @@ pub(crate) async fn supervise(
     let mut benchmarks: JoinSet<(usize, usize, GroupPick, Option<f64>)> = JoinSet::new();
     let mut next_benchmark: HashMap<String, Instant> = HashMap::new();
     let mut benchmark_cursor: HashMap<String, usize> = HashMap::new();
-    let mut benchmark_counts: HashMap<String, usize> = HashMap::new();
+    let mut benchmark_cycles: HashMap<String, (Instant, HashSet<usize>)> = HashMap::new();
     let mut active_benchmark: Option<usize> = None;
     let mut previous_policies: HashMap<String, BenchmarkPolicy> = HashMap::new();
     // A tag can be shared by groups using different probe destinations.
@@ -577,7 +747,7 @@ pub(crate) async fn supervise(
                 Err(_) => {
                     if let Some(id) = active {
                         next_benchmark.remove(&plan.groups[id].tag);
-                        benchmark_counts.remove(&plan.groups[id].tag);
+                        benchmark_cycles.remove(&plan.groups[id].tag);
                     }
                 }
             }
@@ -589,7 +759,7 @@ pub(crate) async fn supervise(
         for (id, group) in plan.groups.iter().enumerate() {
             if previous_policies.get(&group.tag) != policies.get(&group.tag) {
                 next_benchmark.remove(&group.tag);
-                benchmark_counts.remove(&group.tag);
+                benchmark_cycles.remove(&group.tag);
                 for evidence in history[id].values_mut() {
                     evidence.speed = None;
                 }
@@ -651,7 +821,7 @@ pub(crate) async fn supervise(
                     benchmarks.abort_all();
                 }
                 next_benchmark.remove(&group.tag);
-                benchmark_counts.remove(&group.tag);
+                benchmark_cycles.remove(&group.tag);
             }
             path_validity.push(valid);
         }
@@ -660,12 +830,27 @@ pub(crate) async fn supervise(
                 evidence.clear();
                 benchmarks.abort_all();
                 next_benchmark.remove(&group.tag);
-                benchmark_counts.remove(&group.tag);
+                benchmark_cycles.remove(&group.tag);
             }
         }
         for (id, (group, evidence)) in plan.groups.iter_mut().zip(&history).enumerate() {
             let active = group.active;
-            let Some(active) = active else { continue };
+            let Some(active) = active else {
+                if !control.supports_unselected() {
+                    continue;
+                }
+                for _ in 0..group.members.len().min(4) {
+                    let member = group.members[group.cursor];
+                    group.cursor = (group.cursor + 1) % group.members.len();
+                    if evidence
+                        .get(&member)
+                        .is_none_or(|sample| sample.due(Duration::from_secs(2)))
+                    {
+                        backups.push((id, member));
+                    }
+                }
+                continue;
+            };
             active_tests.push((id, active));
             let mut fresh: Vec<_> = group
                 .members
@@ -735,10 +920,43 @@ pub(crate) async fn supervise(
                 if !group.dependencies.is_disjoint(&switched) {
                     continue;
                 }
+                let evidence = &history[id];
                 let Some(current) = group.active else {
+                    let best = group
+                        .members
+                        .iter()
+                        .copied()
+                        .filter(|member| {
+                            verified.contains(&(id, *member))
+                                && evidence.get(member).is_some_and(Evidence::fresh)
+                        })
+                        .min_by(|a, b| {
+                            compare_candidates(&evidence[a], &evidence[b], policies.get(&group.tag))
+                        });
+                    let Some(best) = best else { continue };
+                    let Ok(_operation) = lifecycle.try_lock() else {
+                        continue;
+                    };
+                    if control.known_unselected(&group.tag).await
+                        && control.change(&group.tag, &plan.tags[best]).await
+                    {
+                        group.active = Some(best);
+                        group.last_switch = Some(Instant::now());
+                        switched.insert(group.tag.clone());
+                        let mut state = core.lock().await;
+                        state
+                            .live_choices
+                            .insert(group.tag.clone(), plan.tags[best].clone());
+                        push_log(
+                            &mut state,
+                            Some(&events),
+                            LogLevel::Info,
+                            "health",
+                            format!("{} selected verified member {}", group.tag, plan.tags[best]),
+                        );
+                    }
                     continue;
                 };
-                let evidence = &history[id];
                 let Some(failures) = evidence.get(&current).map(|sample| sample.failures) else {
                     continue;
                 };
@@ -789,7 +1007,7 @@ pub(crate) async fn supervise(
                         evidence.clear();
                         benchmarks.abort_all();
                         next_benchmark.remove(&group.tag);
-                        benchmark_counts.remove(&group.tag);
+                        benchmark_cycles.remove(&group.tag);
                     }
                 }
                 if active {
@@ -823,12 +1041,25 @@ pub(crate) async fn supervise(
                 {
                     continue;
                 }
+                let per_round = if policy.limit == 0 {
+                    group.members.len().saturating_sub(1)
+                } else {
+                    policy.limit.min(group.members.len().saturating_sub(1))
+                }
+                .max(1);
+                let cycle = benchmark_cycles
+                    .entry(group.tag.clone())
+                    .or_insert_with(|| (Instant::now(), HashSet::new()));
+                if cycle.0.elapsed() >= policy.interval {
+                    *cycle = (Instant::now(), HashSet::new());
+                }
                 let candidates: Vec<_> = group
                     .members
                     .iter()
                     .copied()
                     .filter(|member| {
                         *member != group.active.unwrap_or(usize::MAX)
+                            && !cycle.1.contains(member)
                             && history[id].get(member).is_some_and(Evidence::fresh)
                     })
                     .collect();
@@ -838,16 +1069,9 @@ pub(crate) async fn supervise(
                 let cursor = benchmark_cursor.entry(group.tag.clone()).or_default();
                 let member = candidates[*cursor % candidates.len()];
                 *cursor = cursor.wrapping_add(1);
-                let per_round = if policy.limit == 0 {
-                    group.members.len()
-                } else {
-                    policy.limit.min(group.members.len())
-                }
-                .max(1);
-                let count = benchmark_counts.entry(group.tag.clone()).or_default();
-                *count += 1;
-                let spacing = if *count >= per_round {
-                    *count = 0;
+                cycle.1.insert(member);
+                let spacing = if cycle.1.len() >= per_round {
+                    benchmark_cycles.remove(&group.tag);
                     policy.interval
                 } else {
                     Duration::from_secs(30)
@@ -1077,6 +1301,53 @@ mod tests {
         server.abort();
     }
 
+    async fn speed_proxy(
+        delay: Duration,
+        count: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let count = count.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    for _ in 0..2 {
+                        request.clear();
+                        while let Ok(byte) = socket.read_u8().await {
+                            request.push(byte);
+                            if request.ends_with(b"\r\n\r\n") || request.len() > 8192 {
+                                break;
+                            }
+                        }
+                        if !request.starts_with(b"CONNECT ") {
+                            break;
+                        }
+                        if socket
+                            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    if String::from_utf8_lossy(&request).contains("/__down") {
+                        tokio::time::sleep(delay).await;
+                        if socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\n").await.is_ok()
+                            && socket.write_all(&vec![0; 1_000_000]).await.is_ok() {
+                            count.fetch_add(1, Ordering::Relaxed);
+                        }
+                    } else {
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                });
+            }
+        });
+        (port, task)
+    }
+
     #[test]
     fn expired_and_flapping_observations_do_not_become_standby() {
         let mut evidence = Evidence::default();
@@ -1119,52 +1390,6 @@ mod tests {
         let Some(bin) = std::env::var_os("LUMINA_TEST_SING_BOX") else {
             return;
         };
-        async fn speed_proxy(
-            delay: Duration,
-            count: Arc<AtomicUsize>,
-        ) -> (u16, tokio::task::JoinHandle<()>) {
-            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let task = tokio::spawn(async move {
-                while let Ok((mut socket, _)) = listener.accept().await {
-                    let count = count.clone();
-                    tokio::spawn(async move {
-                        let mut request = Vec::new();
-                        for _ in 0..2 {
-                            request.clear();
-                            while let Ok(byte) = socket.read_u8().await {
-                                request.push(byte);
-                                if request.ends_with(b"\r\n\r\n") || request.len() > 8192 {
-                                    break;
-                                }
-                            }
-                            if !request.starts_with(b"CONNECT ") {
-                                break;
-                            }
-                            if socket
-                                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                                .await
-                                .is_err()
-                            {
-                                return;
-                            }
-                        }
-                        if String::from_utf8_lossy(&request).contains("/__down") {
-                            tokio::time::sleep(delay).await;
-                            if socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\n").await.is_ok()
-                                && socket.write_all(&vec![0; 1_000_000]).await.is_ok() {
-                                count.fetch_add(1, Ordering::Relaxed);
-                            }
-                        } else {
-                            let _ = socket
-                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                                .await;
-                        }
-                    });
-                }
-            });
-            (port, task)
-        }
         let primary = Arc::new(AtomicU8::new(0));
         let (primary_port, primary_task) = fixture_proxy(primary.clone()).await;
         let slow_count = Arc::new(AtomicUsize::new(0));
@@ -1261,6 +1486,284 @@ mod tests {
             task.abort();
         }
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[tokio::test]
+    async fn xray_prefers_a_measured_fast_healthy_standby() {
+        use std::sync::atomic::AtomicUsize;
+        let Some(bin) = std::env::var_os("LUMINA_TEST_XRAY") else {
+            return;
+        };
+        let failure = Arc::new(AtomicU8::new(0));
+        let (primary, primary_task) = fixture_proxy(failure.clone()).await;
+        let slow_count = Arc::new(AtomicUsize::new(0));
+        let fast_count = Arc::new(AtomicUsize::new(0));
+        let (slow, slow_task) = speed_proxy(Duration::from_millis(500), slow_count.clone()).await;
+        let (fast, fast_task) = speed_proxy(Duration::from_millis(5), fast_count.clone()).await;
+        let public = free_port();
+        let mut api = free_port();
+        while api == public {
+            api = free_port();
+        }
+        let folder =
+            std::env::temp_dir().join(format!("lumina-xray-speed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let proxy = |tag, port| json!({ "tag": tag, "protocol": "http", "settings": { "servers": [{ "address": "127.0.0.1", "port": port }] } });
+        let config = json!({
+            "log": { "loglevel": "error" }, "api": { "tag": "api", "services": ["StatsService"] }, "stats": {},
+            "inbounds": [
+                { "tag": "api", "listen": "127.0.0.1", "port": api, "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1" } },
+                { "tag": "http-in", "listen": "127.0.0.1", "port": public, "protocol": "http", "settings": {} }
+            ],
+            "outbounds": [proxy("g-id-primary", primary), proxy("g-id-slow", slow), proxy("g-id-fast", fast),
+                { "tag": "api", "protocol": "freedom", "settings": {} }, { "tag": "block", "protocol": "blackhole", "settings": {} }],
+            "observatory": { "subjectSelector": ["g-id-"], "probeURL": "http://fixture.invalid/generate_204", "probeInterval": "60s", "enableConcurrency": true },
+            "routing": { "rules": [ { "type": "field", "inboundTag": ["api"], "outboundTag": "api" },
+                { "type": "field", "network": "tcp,udp", "balancerTag": "bal-id" } ],
+                "balancers": [{ "tag": "bal-id", "selector": ["g-id-"], "fallbackTag": "block", "strategy": { "type": "leastPing" } }] }
+        });
+        let settings = AppSettings {
+            core_type: crate::models::CoreType::Xray,
+            clash_api_port: api,
+            custom_xray_path: Some(bin.to_string_lossy().into()),
+            speed_test_size_mb: 1,
+            speed_test_limit: 2,
+            speed_test_download_url: "http://fixture.invalid/__down?bytes={bytes}".into(),
+            ..Default::default()
+        };
+        let group = ProxyGroup {
+            id: "id".into(),
+            auto: crate::models::GroupAutoPolicy {
+                pick: GroupPick::Speed,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let core: SharedCore = Arc::new(Mutex::new(CoreState::default()));
+        core.lock().await.health_context = Some(HealthContext {
+            groups: Arc::new(Mutex::new(vec![group])),
+            graph: Arc::new(Mutex::new(RoutingGraph::default())),
+            settings: Arc::new(Mutex::new(settings.clone())),
+            manual_benchmark_running: Arc::new(AtomicBool::new(false)),
+        });
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        start_core(
+            &core,
+            &events,
+            &folder,
+            &settings,
+            config,
+            "fixture".into(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let controller = Control::new_xray(api);
+        assert!(controller.change("bal-id", "g-id-primary").await);
+        tokio::time::timeout(Duration::from_secs(45), async {
+            while slow_count.load(Ordering::Relaxed) == 0 || fast_count.load(Ordering::Relaxed) == 0
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("both standby paths should be benchmarked");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        failure.store(1, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(9), async {
+            loop {
+                if controller.current("bal-id").await.as_deref() == Some("g-id-fast") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("expected the measured fast standby");
+        stop_core(&core, &events, None).await.unwrap();
+        for task in [primary_task, slow_task, fast_task] {
+            task.abort();
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn xray_private_probes_and_live_balancer_control_are_isolated() {
+        let Some(bin) = std::env::var_os("LUMINA_TEST_XRAY") else {
+            return;
+        };
+        let (good, good_task) = fixture_proxy(Arc::new(AtomicU8::new(0))).await;
+        let (bad, bad_task) = fixture_proxy(Arc::new(AtomicU8::new(2))).await;
+        let api = free_port();
+        let folder =
+            std::env::temp_dir().join(format!("lumina-xray-probes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let mut config = json!({
+            "log": { "loglevel": "error" },
+            "api": { "tag": "api", "services": ["StatsService"] }, "stats": {},
+            "inbounds": [{ "tag": "api", "listen": "127.0.0.1", "port": api,
+                "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1" } }],
+            "outbounds": [
+                { "tag": "g-id-good", "protocol": "http", "settings": { "servers": [{ "address": "127.0.0.1", "port": good }] } },
+                { "tag": "g-id-bad", "protocol": "http", "settings": { "servers": [{ "address": "127.0.0.1", "port": bad }] } },
+                { "tag": "api", "protocol": "freedom", "settings": {} },
+                { "tag": "block", "protocol": "blackhole", "settings": {} }
+            ],
+            "observatory": { "subjectSelector": ["g-id-"], "probeURL": "http://fixture.invalid/generate_204", "probeInterval": "60s", "enableConcurrency": true },
+            "routing": { "rules": [
+                { "type": "field", "inboundTag": ["api"], "outboundTag": "api" },
+                { "type": "field", "network": "tcp,udp", "balancerTag": "bal-id" }
+            ], "balancers": [{ "tag": "bal-id", "selector": ["g-id-"], "fallbackTag": "block", "strategy": { "type": "leastPing" } }] }
+        });
+        let plan = HealthPlan::attach_xray(&mut config).unwrap().unwrap();
+        assert_eq!(plan.groups.len(), 1);
+        assert_eq!(plan.tags.len(), 2);
+        let path = folder.join("config.json");
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let mut child = tokio::process::Command::new(bin)
+            .arg("run")
+            .arg("-c")
+            .arg(&path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                if TcpStream::connect(("127.0.0.1", plan.port)).await.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let url = Url::parse("http://fixture.invalid/generate_204").unwrap();
+        let good_member = plan.tags.iter().position(|tag| tag == "g-id-good").unwrap();
+        let bad_member = plan.tags.iter().position(|tag| tag == "g-id-bad").unwrap();
+        assert!(probe(plan.port, &plan.password, good_member, &url, false)
+            .await
+            .is_some());
+        assert!(probe(plan.port, &plan.password, bad_member, &url, false)
+            .await
+            .is_none());
+        assert!(probe(plan.port, "wrong-password", good_member, &url, false)
+            .await
+            .is_none());
+        let control = Control::new_xray(api);
+        let pid = child.id();
+        assert!(control.change("bal-id", "g-id-good").await);
+        assert_eq!(
+            control.current("bal-id").await.as_deref(),
+            Some("g-id-good")
+        );
+        assert_eq!(child.id(), pid);
+        child.kill().await.unwrap();
+        child.wait().await.unwrap();
+        good_task.abort();
+        bad_task.abort();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn xray_recovers_a_silent_failure_without_restarting() {
+        let Some(bin) = std::env::var_os("LUMINA_TEST_XRAY") else {
+            return;
+        };
+        let failure = Arc::new(AtomicU8::new(0));
+        let (primary, primary_task) = fixture_proxy(failure.clone()).await;
+        let (backup, backup_task) = fixture_proxy(Arc::new(AtomicU8::new(0))).await;
+        let public = free_port();
+        let mut api = free_port();
+        while public == api {
+            api = free_port()
+        }
+        let folder =
+            std::env::temp_dir().join(format!("lumina-xray-recovery-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let config = json!({
+            "log": { "loglevel": "error" }, "api": { "tag": "api", "services": ["StatsService"] }, "stats": {},
+            "inbounds": [
+                { "tag": "api", "listen": "127.0.0.1", "port": api, "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1" } },
+                { "tag": "http-in", "listen": "127.0.0.1", "port": public, "protocol": "http", "settings": {} }
+            ],
+            "outbounds": [
+                { "tag": "g-id-primary", "protocol": "http", "settings": { "servers": [{ "address": "127.0.0.1", "port": primary }] } },
+                { "tag": "g-id-backup", "protocol": "http", "settings": { "servers": [{ "address": "127.0.0.1", "port": backup }] } },
+                { "tag": "api", "protocol": "freedom", "settings": {} },
+                { "tag": "block", "protocol": "blackhole", "settings": {} }
+            ],
+            "observatory": { "subjectSelector": ["g-id-"], "probeURL": "http://fixture.invalid/generate_204", "probeInterval": "60s", "enableConcurrency": true },
+            "routing": { "rules": [
+                { "type": "field", "inboundTag": ["api"], "outboundTag": "api" },
+                { "type": "field", "network": "tcp,udp", "balancerTag": "bal-id" }
+            ], "balancers": [{ "tag": "bal-id", "selector": ["g-id-"], "fallbackTag": "block", "strategy": { "type": "leastPing" } }] }
+        });
+        let settings = AppSettings {
+            core_type: crate::models::CoreType::Xray,
+            clash_api_port: api,
+            custom_xray_path: Some(bin.to_string_lossy().into()),
+            ..Default::default()
+        };
+        let core: SharedCore = Arc::new(Mutex::new(CoreState::default()));
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        start_core(
+            &core,
+            &events,
+            &folder,
+            &settings,
+            config,
+            "fixture".into(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let controller = Control::new_xray(api);
+        assert!(controller.change("bal-id", "g-id-primary").await);
+        let client = Client::builder()
+            .proxy(Proxy::all(format!("http://127.0.0.1:{public}")).unwrap())
+            .timeout(Duration::from_millis(350))
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap();
+        let request = || client.get("http://fixture.invalid/generate_204").send();
+        assert_eq!(request().await.unwrap().status().as_u16(), 204);
+        let pid = core.lock().await.child.as_ref().unwrap().id();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        failure.store(1, Ordering::Relaxed);
+        let failed_at = Instant::now();
+        assert!(request().await.is_err());
+        tokio::time::timeout(Duration::from_secs(9), async {
+            loop {
+                if request()
+                    .await
+                    .is_ok_and(|response| response.status().as_u16() == 204)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(75)).await;
+            }
+        })
+        .await
+        .expect("Xray should switch to the healthy standby");
+        assert_eq!(
+            controller.current("bal-id").await.as_deref(),
+            Some("g-id-backup")
+        );
+        assert_eq!(core.lock().await.child.as_ref().unwrap().id(), pid);
+        eprintln!(
+            "Xray silent failure recovered in {} ms",
+            failed_at.elapsed().as_millis()
+        );
+        stop_core(&core, &events, None).await.unwrap();
+        primary_task.abort();
+        backup_task.abort();
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[tokio::test]

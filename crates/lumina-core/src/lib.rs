@@ -18,6 +18,7 @@ pub mod system_proxy;
 pub mod telemetry;
 pub mod warp;
 pub mod xray_config;
+mod xray_control;
 
 pub use runtime::LuminaRuntime;
 

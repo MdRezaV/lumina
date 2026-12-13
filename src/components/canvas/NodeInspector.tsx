@@ -1120,11 +1120,11 @@ function GroupInspector({
                 <SelectTrigger id="group-recovery-priority" className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="latency">Low latency</SelectItem>
-                  <SelectItem value="speed" disabled={settings.coreType !== "singBox"}>Download speed</SelectItem>
-                  <SelectItem value="uploadSpeed" disabled={settings.coreType !== "singBox"}>Upload speed</SelectItem>
+                  <SelectItem value="speed" disabled={settings.coreType === "pattCore"}>Download speed</SelectItem>
+                  <SelectItem value="uploadSpeed" disabled={settings.coreType === "pattCore"}>Upload speed</SelectItem>
                 </SelectContent>
               </Select>
-              {gv.group.auto.pick !== "latency" && settings.coreType === "singBox" && (
+              {gv.group.auto.pick !== "latency" && settings.coreType !== "pattCore" && (
                 <div className="space-y-1.5 pt-1">
                   <Label htmlFor="group-benchmark-interval">Speed test interval</Label>
                   <Select value={String(gv.group.auto.speedTestIntervalHours)} onValueChange={(value) => {
@@ -1141,9 +1141,9 @@ function GroupInspector({
                 </div>
               )}
               <p className="text-xs text-muted-foreground">
-                {settings.coreType === "singBox"
+                {settings.coreType !== "pattCore"
                   ? "Recovery verifies connectivity first. Speed preferences use periodic Setup path tests where the complete path can be tested, and use latency when speed results are unavailable."
-                  : "Speed-based recovery is available with sing-box. This core uses its own recovery selection."}
+                  : "Speed-based recovery is available with sing-box and Xray. This core uses its own recovery selection."}
               </p>
             </div>
           )}
