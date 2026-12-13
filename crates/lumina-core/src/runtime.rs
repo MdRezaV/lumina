@@ -223,7 +223,7 @@ fn effective_settings(
 /// Whether an address belongs to the machine itself or to the local
 /// network. A subscription URL is a place the user types, so it must not be
 /// able to make the service read the local network for it.
-fn is_private_ip(ip: std::net::IpAddr) -> bool {
+pub(crate) fn is_private_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
             v4.is_loopback()
@@ -1263,6 +1263,45 @@ impl LuminaRuntime {
             }
         }
         Ok(())
+    }
+
+    pub(crate) async fn probe_website(
+        &self,
+        website: &str,
+        setup_ids: Vec<String>,
+    ) -> Result<Vec<crate::website_monitor::WebsiteProbe>, String> {
+        use crate::website_monitor::{public_website, WebsiteProbe};
+
+        if setup_ids.is_empty() || setup_ids.len() > 64 {
+            return Err("Choose between 1 and 64 Setups to monitor.".into());
+        }
+        let target = public_website(website).await?;
+        let mut seen = HashSet::new();
+        let listeners = {
+            let cores = self.cores.lock().await;
+            setup_ids
+                .into_iter()
+                .filter(|id| seen.insert(id.clone()))
+                .map(|id| {
+                    let core = cores.get(&id).cloned();
+                    (id, core)
+                })
+                .collect::<Vec<_>>()
+        };
+        Ok(futures::stream::iter(listeners)
+            .map(|(id, core)| {
+                let target = target.clone();
+                async move {
+                    let listener = match core {
+                        Some(core) => core.lock().await.active_http_listener(),
+                        None => None,
+                    };
+                    WebsiteProbe::through_setup(id, listener, target).await
+                }
+            })
+            .buffer_unordered(4)
+            .collect()
+            .await)
     }
 
     /// Tests whether a setup endpoint is healthy and measures its latency.

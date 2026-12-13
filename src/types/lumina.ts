@@ -163,6 +163,14 @@ export interface SpeedTestProgress {
   lastError?: string | null;
 }
 
+export interface WebsiteProbe {
+  setupId: string;
+  status: "responding" | "httpError" | "unreachable" | "disconnected" | "busy";
+  latencyMs: number | null;
+  statusCode: number | null;
+  error: string | null;
+}
+
 export interface LatencyTestResult {
   latencyMs?: number | null;
   error?: string | null;
@@ -379,6 +387,7 @@ export type NavTab =
   | "home"
   | "proxies"
   | "setups"
+  | "monitoring"
   | "profiles"
   | "connections"
   | "routing"

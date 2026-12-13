@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react"
 import {
   Activity,
+  ChartNoAxesCombined,
   ChevronsUpDown,
   Gauge,
   Plus,
@@ -71,6 +72,7 @@ const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
     label: "System",
     items: [
       { id: "connections", label: "Connections", icon: Activity },
+      { id: "monitoring", label: "Monitoring", icon: ChartNoAxesCombined },
       { id: "routing", label: "Routing", icon: Route },
       { id: "logs", label: "Logs", icon: ScrollText },
       { id: "settings", label: "Settings", icon: Settings2 },

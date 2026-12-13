@@ -73,6 +73,29 @@ pub struct CoreState {
     pub setup_id: Option<String>,
 }
 
+impl CoreState {
+    pub(crate) fn active_http_listener(&self) -> Option<std::net::SocketAddr> {
+        if self.connection.status != ConnectionStatus::Connected {
+            return None;
+        }
+        let inbound = self.applied.as_ref()?.config["inbounds"]
+            .as_array()?
+            .iter()
+            .find(|inbound| inbound["tag"] == "http-in")?;
+        let port = inbound["listen_port"]
+            .as_u64()
+            .or_else(|| inbound["port"].as_u64())
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| *port > 0)?;
+        let host: std::net::IpAddr = match inbound["listen"].as_str().unwrap_or_default() {
+            "" | "0.0.0.0" => std::net::Ipv4Addr::LOCALHOST.into(),
+            "::" => std::net::Ipv6Addr::LOCALHOST.into(),
+            host => host.parse().ok()?,
+        };
+        Some(std::net::SocketAddr::new(host, port))
+    }
+}
+
 impl Default for CoreState {
     fn default() -> Self {
         Self {

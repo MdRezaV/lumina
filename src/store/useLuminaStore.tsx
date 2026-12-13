@@ -180,6 +180,7 @@ const VALID_TABS: NavTab[] = [
   "home",
   "proxies",
   "setups",
+  "monitoring",
   "profiles",
   "connections",
   "routing",

@@ -420,6 +420,17 @@ async fn handle_command(
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
             (Err(e), _) | (_, Err(e)) => Err(e),
         },
+        "test_setup_latency" if args.get("websiteUrl").is_some() => {
+            match str_arg(args, "websiteUrl") {
+                Ok(website) => rt
+                    .probe_website(&website, string_list(args, "setupIds"))
+                    .await
+                    .and_then(|value| {
+                        serde_json::to_value(value).map_err(|error| error.to_string())
+                    }),
+                Err(error) => Err(error),
+            }
+        }
         "test_setup_latency" => match str_arg(args, "setupId") {
             Ok(id) => rt
                 .test_setup_latency(&id)

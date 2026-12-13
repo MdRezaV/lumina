@@ -10,6 +10,7 @@ import { Card, CardContent } from "./components/ui/card"
 import { Input } from "./components/ui/input"
 import { Label } from "./components/ui/label"
 import { Toaster } from "./components/ui/sonner"
+import { useWebsiteMonitor } from "./hooks/useWebsiteMonitor"
 import { localService } from "./lib/tauri"
 import { HomePage } from "./pages/HomePage"
 import { LoginPage } from "./pages/LoginPage"
@@ -23,6 +24,9 @@ const ConnectionsPage = lazy(() =>
 )
 const LogsPage = lazy(() =>
   import("./pages/LogsPage").then((m) => ({ default: m.LogsPage }))
+)
+const MonitoringPage = lazy(() =>
+  import("./pages/MonitoringPage").then((m) => ({ default: m.MonitoringPage }))
 )
 const ProfilesPage = lazy(() =>
   import("./pages/ProfilesPage").then((m) => ({ default: m.ProfilesPage }))
@@ -153,7 +157,10 @@ function ToastBridge() {
 }
 
 function LuminaShell() {
-  const { loading, serviceReachable, authStatus, activeTab } = useLumina();
+  const { loading, serviceReachable, authStatus, activeTab, setups, serverUrl, settings } = useLumina();
+  const monitor = useWebsiteMonitor(
+    setups, serverUrl, !loading && serviceReachable && (!authStatus?.authRequired || authStatus.authenticated),
+  );
 
   if (loading) {
     return (
@@ -195,6 +202,7 @@ function LuminaShell() {
         {activeTab === "setups" && <CanvasPage />}
         {activeTab === "profiles" && <ProfilesPage />}
         {activeTab === "connections" && <ConnectionsPage />}
+        {activeTab === "monitoring" && <MonitoringPage monitor={monitor} setups={setups} theme={settings.theme} />}
         {activeTab === "routing" && <RoutingPage />}
         {activeTab === "logs" && <LogsPage />}
         {activeTab === "settings" && <SettingsPage />}

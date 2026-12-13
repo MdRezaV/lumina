@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import {
   Activity,
+  ChartNoAxesCombined,
   FolderSync,
   Gauge,
   Layers,
@@ -34,6 +35,7 @@ const NAV_COMMANDS: { id: NavTab; label: string; icon: typeof Gauge }[] = [
   { id: "setups", label: "Setups & Canvas", icon: Workflow },
   { id: "profiles", label: "Profiles", icon: FolderSync },
   { id: "connections", label: "Connections", icon: Activity },
+  { id: "monitoring", label: "Monitoring", icon: ChartNoAxesCombined },
   { id: "routing", label: "Routing", icon: Route },
   { id: "logs", label: "Logs", icon: ScrollText },
   { id: "settings", label: "Settings", icon: Settings2 },

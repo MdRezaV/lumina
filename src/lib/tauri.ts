@@ -18,6 +18,7 @@ import type {
   KillSwitchStatus,
   LanShareInfo,
   LatencyTestResult,
+  WebsiteProbe,
   LeakTestResult,
   LogEntry,
   NetworkInfo,
@@ -365,6 +366,12 @@ export const api = {
     callCommand<LatencyTestResult>("test_node_latency", { profileId, nodeId }),
   testSetupLatency: (setupId: string) =>
     callCommand<LatencyTestResult>("test_setup_latency", { setupId }),
+  probeWebsite: (websiteUrl: string, setupIds: string[], signal: AbortSignal) =>
+    requestJson<WebsiteProbe[]>("/api/command", {
+      method: "POST",
+      body: JSON.stringify({ cmd: "test_setup_latency", args: { websiteUrl, setupIds } }),
+      signal,
+    }),
   testAllLatencies: (profileId: string) =>
     callCommand<Record<string, LatencyTestResult>>("test_all_latencies", {
       profileId,
