@@ -791,7 +791,7 @@ pub(crate) async fn supervise(
             .collect()
             .await;
         let mut changed = HashSet::new();
-        for group in &mut plan.groups {
+        for (id, group) in plan.groups.iter_mut().enumerate() {
             let active = selections
                 .get(&group.tag)
                 .and_then(Option::as_ref)
@@ -804,6 +804,15 @@ pub(crate) async fn supervise(
                 });
             if group.active != active {
                 changed.insert(group.tag.clone());
+                // Candidate membership excludes the active member. A cycle
+                // started under the previous selection cannot count toward
+                // the new selection's limit or defer untested standbys until
+                // the next (possibly hours-long) interval.
+                benchmark_cycles.remove(&group.tag);
+                next_benchmark.remove(&group.tag);
+                if active_benchmark == Some(id) {
+                    benchmarks.abort_all();
+                }
             }
             group.active = active;
         }

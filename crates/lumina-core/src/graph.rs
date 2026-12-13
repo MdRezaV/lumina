@@ -2271,6 +2271,32 @@ impl<'a> XrayCompiler<'a> {
         }
     }
 
+    // A Group can select complete paths through a suffix made solely of
+    // fixed hops. Stop at another selector or branching node: duplicating
+    // those would multiply candidates and break independent recovery.
+    fn fixed_suffix(&self, start: &str) -> bool {
+        let mut current = start;
+        let mut seen = HashSet::new();
+        loop {
+            if !seen.insert(current) {
+                return false;
+            }
+            let Some(node) = self.node_map.get(current) else {
+                return false;
+            };
+            if !matches!(
+                node.data,
+                GraphNodeData::Server { .. } | GraphNodeData::Warp { .. }
+            ) {
+                return false;
+            }
+            match outgoing_traffic_edge(self.graph, current, "next") {
+                Some(edge) => current = &edge.target,
+                None => return true,
+            }
+        }
+    }
+
     fn xray_group_candidates(
         &self,
         group_node: &GraphNode,
@@ -2378,10 +2404,11 @@ impl<'a> XrayCompiler<'a> {
         node_id: &str,
         dialer_proxy: Option<&str>,
     ) -> Result<String, String> {
-        let node = self
+        let node = (*self
             .node_map
             .get(node_id)
-            .ok_or_else(|| format!("Missing graph node '{node_id}'."))?;
+            .ok_or_else(|| format!("Missing graph node '{node_id}'."))?)
+        .clone();
         let mut is_balancer = false;
         let tag = match &node.data {
             GraphNodeData::Server {
@@ -2420,7 +2447,7 @@ impl<'a> XrayCompiler<'a> {
                 group_kind,
                 ..
             } => {
-                let candidates = self.xray_group_candidates(node, &mut HashSet::new())?;
+                let candidates = self.xray_group_candidates(&node, &mut HashSet::new())?;
                 let kind = group_id
                     .as_ref()
                     .and_then(|id| self.groups.iter().find(|group| group.id == *id))
@@ -2436,16 +2463,20 @@ impl<'a> XrayCompiler<'a> {
                                 matches!(source.data, GraphNodeData::Balancer { .. })
                             })
                 });
+                let next = outgoing_traffic_edge(self.graph, node_id, "next")
+                    .map(|edge| edge.target.clone());
                 let selectable = !as_balancer_member
                     && candidates.len() > 1
-                    && outgoing_traffic_edge(self.graph, node_id, "next").is_none();
+                    && next
+                        .as_deref()
+                        .is_none_or(|target| self.fixed_suffix(target));
                 if selectable {
                     let balancer = self.unique_tag(&format!("xgroup-{}", node.id));
                     let prefix = format!("{balancer}-member-");
                     let fixed = *kind == GroupKind::Select;
                     let selected_id = candidates[0].id.clone();
                     let mut ordered = candidates.clone();
-                    if fixed {
+                    if fixed || next.is_some() {
                         ordered.sort_by(|a, b| a.id.cmp(&b.id));
                     }
                     let mut selected_tag = None;
@@ -2461,13 +2492,37 @@ impl<'a> XrayCompiler<'a> {
                         if candidate.id == selected_id {
                             selected_tag = Some(tag.clone());
                         }
-                        self.outbounds.push(build_xray_node_outbound(
-                            &tag,
-                            candidate,
-                            self.settings,
-                            dialer_proxy,
-                            &mut self.dns_hosts,
-                        )?);
+                        if let Some(next) = &next {
+                            // Each published member is the exit of a complete
+                            // chain. Its probe traverses every fixed downstream
+                            // hop and the candidate entry, never a direct path.
+                            let entry =
+                                self.unique_tag(&format!("xhop-{}-{}", node.id, candidate.id));
+                            self.outbounds.push(build_xray_node_outbound(
+                                &entry,
+                                candidate,
+                                self.settings,
+                                dialer_proxy,
+                                &mut self.dns_hosts,
+                            )?);
+                            let exit = self.compile_hop(next, Some(&entry))?;
+                            let mut path = self
+                                .outbounds
+                                .iter()
+                                .find(|outbound| outbound["tag"] == exit)
+                                .cloned()
+                                .ok_or("Could not compile the complete Group path.")?;
+                            path["tag"] = json!(tag);
+                            self.outbounds.push(path);
+                        } else {
+                            self.outbounds.push(build_xray_node_outbound(
+                                &tag,
+                                candidate,
+                                self.settings,
+                                dialer_proxy,
+                                &mut self.dns_hosts,
+                            )?);
+                        }
                         self.configured_nodes.insert(candidate.id.clone());
                     }
                     if fixed {
@@ -2499,6 +2554,9 @@ impl<'a> XrayCompiler<'a> {
                         }));
                     }
                     self.balancer_tags.insert(balancer.clone());
+                    if next.is_some() {
+                        return Ok(balancer);
+                    }
                     is_balancer = true;
                     balancer
                 } else {
