@@ -10,7 +10,7 @@ import type { MonitorBucket, MonitorSnapshot, SetupView } from "@/types/lumina";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-const RETENTION = 90 * DAY;
+const RETENTION = 167 * DAY;
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const localTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -320,7 +320,7 @@ export function MonitoringActivity({
       )}
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <Legend />
-        <span className="text-xs text-muted-foreground">90 days retained · Local time</span>
+        <span className="text-xs text-muted-foreground">167 days retained · Local time</span>
       </div>
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       {website && ids.length > 0 ? (

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{Local, Offset, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
@@ -101,6 +101,16 @@ pub(crate) struct WebsiteMonitor {
 
 fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
+}
+
+fn next_scheduled_check(now: i64, interval: u32) -> i64 {
+    let period = i64::from(interval) * 1000;
+    let offset = Local.timestamp_millis_opt(now).single().map_or(0, |time| {
+        i64::from(time.offset().fix().local_minus_utc()) * 1000
+    });
+    let phase = if interval == 60 { 30_000 } else { 0 };
+    let local = now + offset;
+    local - (local - phase).rem_euclid(period) + period - offset
 }
 
 fn load_state(database: &Connection) -> Result<StoredMonitor, String> {
@@ -213,7 +223,11 @@ impl WebsiteMonitor {
             }
             state.config = config;
             state.mode = mode;
-            state.next_at = (mode != MonitorMode::Idle).then(now_ms);
+            state.next_at = match mode {
+                MonitorMode::Repeat => Some(next_scheduled_check(now_ms(), state.config.interval)),
+                MonitorMode::Once => Some(now_ms()),
+                MonitorMode::Idle => None,
+            };
             state.revision += 1;
             write_state(database, &state)
         })
@@ -247,9 +261,11 @@ impl WebsiteMonitor {
             let gap_from = state.next_at.filter(|due| {
                 state.mode == MonitorMode::Repeat && round.time.saturating_sub(*due) >= period
             });
-            let elapsed = now_ms().saturating_sub(round.time).max(0);
             state.next_at = if state.mode == MonitorMode::Repeat {
-                Some(round.time + period * (1 + elapsed / period))
+                Some(next_scheduled_check(
+                    now_ms().max(round.time),
+                    state.config.interval,
+                ))
             } else {
                 state.mode = MonitorMode::Idle;
                 None
@@ -358,6 +374,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn recurring_checks_align_to_clock_boundaries() {
+        let sample = 1_734_567_890_123_i64;
+        let offset = i64::from(
+            Local
+                .timestamp_millis_opt(sample)
+                .single()
+                .unwrap()
+                .offset()
+                .fix()
+                .local_minus_utc(),
+        ) * 1000;
+        for (interval, phase) in [(15, 0), (30, 0), (60, 30_000), (120, 0), (300, 0)] {
+            let next = next_scheduled_check(sample, interval);
+            assert!(next > sample && next <= sample + i64::from(interval) * 1000);
+            assert_eq!(
+                (next + offset - phase).rem_euclid(i64::from(interval) * 1000),
+                0
+            );
+            assert_eq!(
+                next_scheduled_check(next, interval),
+                next + i64::from(interval) * 1000
+            );
+        }
+    }
+
     #[tokio::test]
     async fn the_daemon_resumes_a_saved_monitor_and_appends_to_history() {
         let folder = std::env::temp_dir().join(format!("lumina-monitor-{}", uuid::Uuid::new_v4()));
@@ -372,6 +414,15 @@ mod tests {
         first
             .website_monitor
             .configure(settings.clone(), MonitorMode::Repeat)
+            .await
+            .unwrap();
+        first
+            .website_monitor
+            .with_db(|database| {
+                let mut state = load_state(database)?;
+                state.next_at = Some(now_ms());
+                write_state(database, &state)
+            })
             .await
             .unwrap();
         let first_worker = tokio::spawn(Arc::clone(&first).website_monitor_worker());

@@ -12,7 +12,7 @@ import { SETUP_LIMIT, useWebsiteMonitor } from "@/hooks/useWebsiteMonitor";
 import { useLumina } from "@/store/useLuminaStore";
 
 const CHECK_INTERVALS = [15, 30, 60, 120, 300];
-const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
 
 function intervalLabel(seconds: number) {
   return seconds < 60 ? `${seconds} seconds` : `${seconds / 60} min`;
