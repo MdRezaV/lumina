@@ -15,7 +15,8 @@ use crate::core_manager::{
     close_all_clash_connections, close_clash_connection, download_core_binary, emit_status,
     fetch_clash_connections, find_core_binary, get_core_info as query_core_info, push_log,
     recover_exited_core, start_core, stop_core, switch_active_proxy,
-    switch_active_proxy_with_secret, switch_configured_group, CoreState, EventSender, SharedCore,
+    switch_active_proxy_with_secret, switch_configured_group, switch_xray_configured_group,
+    CoreState, EventSender, SharedCore,
 };
 use crate::graph::{
     active_group_ids_for_connected_setups, compile_graph_to_singbox, compile_graph_to_xray,
@@ -3867,31 +3868,54 @@ impl LuminaRuntime {
         fingerprint: String,
     ) -> Result<GroupView, String> {
         let profiles = self.profiles.lock().await.clone();
-        {
-            let mut groups = self.groups.lock().await.clone();
+        let previous = {
+            let mut groups = self.groups.lock().await;
             let group = groups
                 .iter()
                 .find(|g| g.id == group_id)
                 .ok_or_else(|| "Group not found.".to_string())?;
             let servers = group_servers(group, &profiles);
-            let known = servers
+            if !servers
                 .kept
                 .iter()
                 .chain(servers.all.iter())
-                .any(|(r, _)| r.fingerprint == fingerprint);
-            if !known {
+                .any(|(server, _)| server.fingerprint == fingerprint)
+            {
                 return Err("This server is not in the group.".to_string());
             }
-            let group = groups
+            let previous = (group.active_fingerprint.clone(), group.manual_override);
+            let mut updated = groups.clone();
+            let group = updated
                 .iter_mut()
                 .find(|g| g.id == group_id)
                 .ok_or_else(|| "Group not found.".to_string())?;
             group.active_fingerprint = Some(fingerprint.clone());
             group.manual_override = true;
-            self.store_groups(groups).await?;
-        }
+            self.storage.save_groups(&updated)?;
+            *groups = updated;
+            previous
+        };
 
-        self.switch_group_server(&group_id, &fingerprint).await?;
+        if let Err(error) = self.switch_group_server(&group_id, &fingerprint).await {
+            let mut groups = self.groups.lock().await;
+            let mut restored = groups.clone();
+            if let Some(group) = restored.iter_mut().find(|group| group.id == group_id) {
+                // Preserve a newer selection made while the switch was running.
+                if group.active_fingerprint.as_deref() == Some(fingerprint.as_str())
+                    && group.manual_override
+                {
+                    group.active_fingerprint = previous.0;
+                    group.manual_override = previous.1;
+                    self.storage.save_groups(&restored).map_err(|rollback| {
+                        format!(
+                            "{error} Could not restore the previous saved selection: {rollback}"
+                        )
+                    })?;
+                    *groups = restored;
+                }
+            }
+            return Err(error);
+        }
 
         self.group_view(&group_id)
             .await
@@ -4188,10 +4212,12 @@ impl LuminaRuntime {
 
         let graph = self.graph.lock().await.clone();
         let mut aliases = vec![group_tag(group_id)];
+        let mut xray_aliases = vec![format!("bal-{group_id}")];
         for graph_node in &graph.nodes {
             if matches!(&graph_node.data, GraphNodeData::Group { group_id: Some(id), .. } if id == group_id)
             {
                 aliases.push(format!("group-node-{}", graph_node.id));
+                xray_aliases.push(format!("xgroup-{}", graph_node.id));
             }
         }
         let mut last_error = None;
@@ -4222,6 +4248,9 @@ impl LuminaRuntime {
                         setup_aliases.extend(["unblocker-out".into(), "extra-security-out".into()]);
                     }
                     switch_configured_group(&core, &setup_aliases, &node.id).await
+                }
+                CoreType::Xray | CoreType::PattCore if group.kind != GroupKind::Select => {
+                    switch_xray_configured_group(&core, &xray_aliases, &node.id).await
                 }
                 CoreType::Xray | CoreType::PattCore if group.kind == GroupKind::Select => {
                     self.connect_setup(&id).await
@@ -5486,6 +5515,41 @@ mod tests {
             .await
             .unwrap();
         (rt, group.group.id)
+    }
+
+    #[tokio::test]
+    async fn failed_group_switch_restores_the_saved_selection() {
+        let dir = temp_dir("failed-group-switch");
+        let (rt, group_id) = runtime_with_group(dir.clone()).await;
+        rt.set_active_group(Some(group_id.clone())).await.unwrap();
+        let setup = rt.default_setup().await.unwrap();
+        let core = rt.core_for(&setup.id).await;
+        core.lock().await.connection.status = ConnectionStatus::Connected;
+        let fingerprint = node_fingerprint(&rt.profiles.lock().await[0].nodes[0]);
+        assert!(rt
+            .select_group_member(group_id.clone(), fingerprint)
+            .await
+            .is_err());
+        let group = rt
+            .groups
+            .lock()
+            .await
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .clone();
+        assert!(group.active_fingerprint.is_none());
+        assert!(!group.manual_override);
+        let persisted = rt.storage.load_groups();
+        assert!(persisted
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .active_fingerprint
+            .is_none());
+        drop(core);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

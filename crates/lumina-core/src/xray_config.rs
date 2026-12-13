@@ -201,6 +201,11 @@ pub(crate) fn build_xray_node_outbound(
                 "tag": tag,
                 "protocol": "vless",
                 "settings": {
+                    "address": address,
+                    "port": node.port,
+                    "id": node.uuid_or_password,
+                    "encryption": encryption,
+                    "flow": node.flow.clone().unwrap_or_default(),
                     "vnext": [{
                         "address": address,
                         "port": node.port,
@@ -215,6 +220,10 @@ pub(crate) fn build_xray_node_outbound(
                 "tag": tag,
                 "protocol": "vmess",
                 "settings": {
+                    "address": node.server,
+                    "port": node.port,
+                    "id": node.uuid_or_password,
+                    "security": node.method.clone().unwrap_or_else(|| "auto".to_string()),
                     "vnext": [{
                         "address": node.server,
                         "port": node.port,
@@ -232,6 +241,9 @@ pub(crate) fn build_xray_node_outbound(
                 "tag": tag,
                 "protocol": "trojan",
                 "settings": {
+                    "address": node.server,
+                    "port": node.port,
+                    "password": node.uuid_or_password,
                     "servers": [{
                         "address": node.server,
                         "port": node.port,
@@ -246,6 +258,10 @@ pub(crate) fn build_xray_node_outbound(
                 "tag": tag,
                 "protocol": "shadowsocks",
                 "settings": {
+                    "address": node.server,
+                    "port": node.port,
+                    "method": node.method.clone().unwrap_or_else(|| "aes-256-gcm".to_string()),
+                    "password": node.uuid_or_password,
                     "servers": [{
                         "address": node.server,
                         "port": node.port,
@@ -925,6 +941,64 @@ mod tests {
             subscription_info: None,
             last_updated: "2026-12-03T00:00:00Z".into(),
             auto_update_hours: 0,
+        }
+    }
+
+    #[test]
+    fn outbound_formats_are_accepted_by_xray_and_pattcore() {
+        for binary in ["LUMINA_TEST_XRAY", "LUMINA_TEST_PATTCORE"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+        {
+            for protocol in [
+                ProxyProtocol::Vless,
+                ProxyProtocol::Vmess,
+                ProxyProtocol::Trojan,
+                ProxyProtocol::Shadowsocks,
+            ] {
+                let mut node = sample_profile().nodes.remove(0);
+                node.protocol = protocol.clone();
+                node.server = "127.0.0.1".into();
+                node.port = 8443;
+                node.tls = TlsSettings::default();
+                node.flow = None;
+                node.method = match protocol {
+                    ProxyProtocol::Shadowsocks => Some("aes-256-gcm".into()),
+                    _ => None,
+                };
+                node.uuid_or_password = match protocol {
+                    ProxyProtocol::Vless | ProxyProtocol::Vmess => {
+                        "37ec4a68-c6fa-4a16-8dad-6e1033d2bb80".into()
+                    }
+                    _ => "fixture-password".into(),
+                };
+                let outbound = build_xray_node_outbound(
+                    "fixture",
+                    &node,
+                    &AppSettings::default(),
+                    None,
+                    &mut BTreeMap::new(),
+                )
+                .unwrap();
+                let config = json!({ "log": { "loglevel": "error" }, "inbounds": [], "outbounds": [outbound] });
+                let path = std::env::temp_dir()
+                    .join(format!("lumina-format-{}.json", uuid::Uuid::new_v4()));
+                std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+                let result = std::process::Command::new(&binary)
+                    .args(["run", "-test", "-c"])
+                    .arg(&path)
+                    .output()
+                    .unwrap();
+                std::fs::remove_file(path).unwrap();
+                assert!(
+                    result.status.success(),
+                    "{} {:?}: {}{}",
+                    std::path::Path::new(&binary).display(),
+                    protocol,
+                    String::from_utf8_lossy(&result.stdout),
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
         }
     }
 

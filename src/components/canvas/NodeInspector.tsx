@@ -1104,7 +1104,7 @@ function GroupInspector({
         <p className="text-xs text-muted-foreground">
           {data.groupKind === "select"
             ? "Use the selected member until you choose another."
-            : "Keep the current path while it carries traffic. On failure, sing-box switches to a recently verified member of this Group."}
+            : "Keep the current path while it carries traffic. On failure, Lumina switches to a recently verified member of this Group."}
         </p>
       </div>
 
@@ -1120,11 +1120,11 @@ function GroupInspector({
                 <SelectTrigger id="group-recovery-priority" className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="latency">Low latency</SelectItem>
-                  <SelectItem value="speed" disabled={settings.coreType === "pattCore"}>Download speed</SelectItem>
-                  <SelectItem value="uploadSpeed" disabled={settings.coreType === "pattCore"}>Upload speed</SelectItem>
+                  <SelectItem value="speed">Download speed</SelectItem>
+                  <SelectItem value="uploadSpeed">Upload speed</SelectItem>
                 </SelectContent>
               </Select>
-              {gv.group.auto.pick !== "latency" && settings.coreType !== "pattCore" && (
+              {gv.group.auto.pick !== "latency" && (
                 <div className="space-y-1.5 pt-1">
                   <Label htmlFor="group-benchmark-interval">Speed test interval</Label>
                   <Select value={String(gv.group.auto.speedTestIntervalHours)} onValueChange={(value) => {
@@ -1141,9 +1141,7 @@ function GroupInspector({
                 </div>
               )}
               <p className="text-xs text-muted-foreground">
-                {settings.coreType !== "pattCore"
-                  ? "Recovery verifies connectivity first. Speed preferences use periodic Setup path tests where the complete path can be tested, and use latency when speed results are unavailable."
-                  : "Speed-based recovery is available with sing-box and Xray. This core uses its own recovery selection."}
+                Recovery verifies connectivity first. Speed preferences use periodic Setup path tests where the complete path can be tested, and use latency when speed results are unavailable.
               </p>
             </div>
           )}

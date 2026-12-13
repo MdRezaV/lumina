@@ -1158,6 +1158,71 @@ mod tests {
         (port, task)
     }
 
+    async fn fixture_vless(
+        mode: Arc<AtomicU8>,
+        speed: Option<(Duration, Arc<std::sync::atomic::AtomicUsize>)>,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mode = Arc::clone(&mode);
+                let speed = speed.clone();
+                tokio::spawn(async move {
+                    let read = async {
+                        let mut header = [0u8; 18];
+                        socket.read_exact(&mut header).await.ok()?;
+                        let mut addons = vec![0; header[17] as usize];
+                        socket.read_exact(&mut addons).await.ok()?;
+                        let mut target = [0u8; 4];
+                        socket.read_exact(&mut target).await.ok()?;
+                        let address_len = match target[3] {
+                            1 => 4,
+                            2 => usize::from(socket.read_u8().await.ok()?),
+                            3 => 16,
+                            _ => return None,
+                        };
+                        let mut address = vec![0; address_len];
+                        socket.read_exact(&mut address).await.ok()?;
+                        let mut request = Vec::new();
+                        while let Ok(byte) = socket.read_u8().await {
+                            request.push(byte);
+                            if request.ends_with(b"\r\n\r\n") || request.len() > 8192 {
+                                break;
+                            }
+                        }
+                        Some(String::from_utf8_lossy(&request).contains("/__down"))
+                    };
+                    let Some(is_speed) = tokio::time::timeout(Duration::from_secs(2), read)
+                        .await
+                        .ok()
+                        .flatten()
+                    else {
+                        return;
+                    };
+                    if mode.load(Ordering::Relaxed) == 1 {
+                        tokio::time::sleep(Duration::from_secs(12)).await;
+                        return;
+                    }
+                    if let Some((delay, count)) = speed.filter(|_| is_speed) {
+                        tokio::time::sleep(delay).await;
+                        if socket.write_all(b"\x00\x00HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\n").await.is_ok()
+                            && socket.write_all(&vec![0; 1_000_000]).await.is_ok() {
+                            count.fetch_add(1, Ordering::Relaxed);
+                        }
+                    } else {
+                        let _ = socket
+                            .write_all(
+                                b"\x00\x00HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    }
+                });
+            }
+        });
+        (port, task)
+    }
+
     async fn fixture_forwarder(
         exit: u16,
         stalled: Arc<std::sync::atomic::AtomicBool>,
@@ -1590,6 +1655,122 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pattcore_prefers_a_measured_fast_healthy_standby() {
+        use std::sync::atomic::AtomicUsize;
+        let Some(bin) = std::env::var_os("LUMINA_TEST_PATTCORE") else {
+            return;
+        };
+        let failure = Arc::new(AtomicU8::new(0));
+        let (primary, primary_task) = fixture_vless(failure.clone(), None).await;
+        let slow_count = Arc::new(AtomicUsize::new(0));
+        let fast_count = Arc::new(AtomicUsize::new(0));
+        let (slow, slow_task) = fixture_vless(
+            Arc::new(AtomicU8::new(0)),
+            Some((Duration::from_millis(500), slow_count.clone())),
+        )
+        .await;
+        let (fast, fast_task) = fixture_vless(
+            Arc::new(AtomicU8::new(0)),
+            Some((Duration::from_millis(5), fast_count.clone())),
+        )
+        .await;
+        let public = free_port();
+        let mut api = free_port();
+        while api == public {
+            api = free_port();
+        }
+        let folder =
+            std::env::temp_dir().join(format!("lumina-patt-speed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let proxy = |tag, port| {
+            json!({
+                "tag": tag, "protocol": "vless",
+                "settings": { "address": "127.0.0.1", "port": port, "id": "37ec4a68-c6fa-4a16-8dad-6e1033d2bb80", "encryption": "none",
+                    "vnext": [{ "address": "127.0.0.1", "port": port, "users": [{ "id": "37ec4a68-c6fa-4a16-8dad-6e1033d2bb80", "encryption": "none" }] }] },
+                "streamSettings": { "network": "tcp", "security": "none" }
+            })
+        };
+        let config = json!({
+            "log": { "loglevel": "error" }, "api": { "tag": "api", "services": ["StatsService"] }, "stats": {},
+            "inbounds": [
+                { "tag": "api", "listen": "127.0.0.1", "port": api, "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1" } },
+                { "tag": "http-in", "listen": "127.0.0.1", "port": public, "protocol": "http", "settings": {} }
+            ],
+            "outbounds": [proxy("g-id-primary", primary), proxy("g-id-slow", slow), proxy("g-id-fast", fast),
+                { "tag": "api", "protocol": "freedom", "settings": {} }, { "tag": "block", "protocol": "blackhole", "settings": {} }],
+            "observatory": { "subjectSelector": ["g-id-"], "probeURL": "http://fixture.invalid/generate_204", "probeInterval": "60s", "enableConcurrency": true },
+            "routing": { "rules": [ { "type": "field", "inboundTag": ["api"], "outboundTag": "api" },
+                { "type": "field", "network": "tcp,udp", "balancerTag": "bal-id" } ],
+                "balancers": [{ "tag": "bal-id", "selector": ["g-id-"], "fallbackTag": "block", "strategy": { "type": "leastPing" } }] }
+        });
+        let settings = AppSettings {
+            core_type: crate::models::CoreType::PattCore,
+            clash_api_port: api,
+            custom_pattcore_path: Some(bin.to_string_lossy().into()),
+            speed_test_size_mb: 1,
+            speed_test_limit: 2,
+            speed_test_download_url: "http://fixture.invalid/__down?bytes={bytes}".into(),
+            ..Default::default()
+        };
+        let group = ProxyGroup {
+            id: "id".into(),
+            auto: crate::models::GroupAutoPolicy {
+                pick: GroupPick::Speed,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let core: SharedCore = Arc::new(Mutex::new(CoreState::default()));
+        core.lock().await.health_context = Some(HealthContext {
+            groups: Arc::new(Mutex::new(vec![group])),
+            graph: Arc::new(Mutex::new(RoutingGraph::default())),
+            settings: Arc::new(Mutex::new(settings.clone())),
+            manual_benchmark_running: Arc::new(AtomicBool::new(false)),
+        });
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        start_core(
+            &core,
+            &events,
+            &folder,
+            &settings,
+            config,
+            "fixture".into(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let controller = Control::new_xray(api);
+        assert!(controller.change("bal-id", "g-id-primary").await);
+        tokio::time::timeout(Duration::from_secs(45), async {
+            while slow_count.load(Ordering::Relaxed) == 0 || fast_count.load(Ordering::Relaxed) == 0
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("both standby paths should be benchmarked");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        failure.store(1, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(9), async {
+            loop {
+                if controller.current("bal-id").await.as_deref() == Some("g-id-fast") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("expected the measured fast standby");
+        stop_core(&core, &events, None).await.unwrap();
+        for task in [primary_task, slow_task, fast_task] {
+            task.abort();
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
     async fn xray_private_probes_and_live_balancer_control_are_isolated() {
         let Some(bin) = std::env::var_os("LUMINA_TEST_XRAY") else {
             return;
@@ -1669,6 +1850,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pattcore_recovers_a_vless_failure_without_restarting() {
+        let Some(bin) = std::env::var_os("LUMINA_TEST_PATTCORE") else {
+            return;
+        };
+        let failure = Arc::new(AtomicU8::new(0));
+        let (primary, primary_task) = fixture_vless(failure.clone(), None).await;
+        let (backup, backup_task) = fixture_vless(Arc::new(AtomicU8::new(0)), None).await;
+        let public = free_port();
+        let mut api = free_port();
+        while api == public {
+            api = free_port()
+        }
+        let folder =
+            std::env::temp_dir().join(format!("lumina-patt-recovery-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let proxy = |tag, port| {
+            json!({
+                "tag": tag, "protocol": "vless",
+                "settings": { "address": "127.0.0.1", "port": port, "id": "37ec4a68-c6fa-4a16-8dad-6e1033d2bb80", "encryption": "none",
+                    "vnext": [{ "address": "127.0.0.1", "port": port, "users": [{ "id": "37ec4a68-c6fa-4a16-8dad-6e1033d2bb80", "encryption": "none" }] }] },
+                "streamSettings": { "network": "tcp", "security": "none" }
+            })
+        };
+        let config = json!({
+            "log": { "loglevel": "error" }, "api": { "tag": "api", "services": ["StatsService"] }, "stats": {},
+            "inbounds": [
+                { "tag": "api", "listen": "127.0.0.1", "port": api, "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1" } },
+                { "tag": "http-in", "listen": "127.0.0.1", "port": public, "protocol": "http", "settings": {} }
+            ],
+            "outbounds": [proxy("g-id-primary", primary), proxy("g-id-backup", backup),
+                { "tag": "api", "protocol": "freedom", "settings": {} }, { "tag": "block", "protocol": "blackhole", "settings": {} }],
+            "observatory": { "subjectSelector": ["g-id-"], "probeURL": "http://fixture.invalid/generate_204", "probeInterval": "60s", "enableConcurrency": true },
+            "routing": { "rules": [ { "type": "field", "inboundTag": ["api"], "outboundTag": "api" },
+                { "type": "field", "network": "tcp,udp", "balancerTag": "bal-id" } ],
+                "balancers": [{ "tag": "bal-id", "selector": ["g-id-"], "fallbackTag": "block", "strategy": { "type": "leastPing" } }] }
+        });
+        let settings = AppSettings {
+            core_type: crate::models::CoreType::PattCore,
+            clash_api_port: api,
+            custom_pattcore_path: Some(bin.to_string_lossy().into()),
+            ..Default::default()
+        };
+        let core: SharedCore = Arc::new(Mutex::new(CoreState::default()));
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        start_core(
+            &core,
+            &events,
+            &folder,
+            &settings,
+            config,
+            "fixture".into(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let controller = Control::new_xray(api);
+        assert!(controller.change("bal-id", "g-id-primary").await);
+        let client = Client::builder()
+            .proxy(Proxy::all(format!("http://127.0.0.1:{public}")).unwrap())
+            .timeout(Duration::from_millis(350))
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap();
+        let request = || client.get("http://fixture.invalid/generate_204").send();
+        assert_eq!(request().await.unwrap().status().as_u16(), 204);
+        let pid = core.lock().await.child.as_ref().unwrap().id();
+        crate::core_manager::switch_xray_configured_group(&core, &["bal-id".into()], "backup")
+            .await
+            .unwrap();
+        assert_eq!(
+            controller.current("bal-id").await.as_deref(),
+            Some("g-id-backup")
+        );
+        crate::core_manager::switch_xray_configured_group(&core, &["bal-id".into()], "primary")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        failure.store(1, Ordering::Relaxed);
+        let failed_at = Instant::now();
+        assert!(request().await.is_err());
+        tokio::time::timeout(Duration::from_secs(9), async {
+            loop {
+                if request()
+                    .await
+                    .is_ok_and(|response| response.status().as_u16() == 204)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(75)).await;
+            }
+        })
+        .await
+        .expect("PattCore should switch to the healthy standby");
+        assert_eq!(
+            controller.current("bal-id").await.as_deref(),
+            Some("g-id-backup")
+        );
+        assert_eq!(core.lock().await.child.as_ref().unwrap().id(), pid);
+        eprintln!(
+            "PattCore VLESS silent failure recovered in {} ms",
+            failed_at.elapsed().as_millis()
+        );
+        stop_core(&core, &events, None).await.unwrap();
+        primary_task.abort();
+        backup_task.abort();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
     async fn xray_recovers_a_silent_failure_without_restarting() {
         let Some(bin) = std::env::var_os("LUMINA_TEST_XRAY") else {
             return;
@@ -1725,6 +2017,18 @@ mod tests {
         .unwrap();
         let controller = Control::new_xray(api);
         assert!(controller.change("bal-id", "g-id-primary").await);
+        let pid = core.lock().await.child.as_ref().unwrap().id();
+        crate::core_manager::switch_xray_configured_group(&core, &["bal-id".into()], "backup")
+            .await
+            .unwrap();
+        assert_eq!(
+            controller.current("bal-id").await.as_deref(),
+            Some("g-id-backup")
+        );
+        assert_eq!(core.lock().await.child.as_ref().unwrap().id(), pid);
+        crate::core_manager::switch_xray_configured_group(&core, &["bal-id".into()], "primary")
+            .await
+            .unwrap();
         let client = Client::builder()
             .proxy(Proxy::all(format!("http://127.0.0.1:{public}")).unwrap())
             .timeout(Duration::from_millis(350))

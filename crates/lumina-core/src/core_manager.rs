@@ -652,8 +652,7 @@ impl PreparedCore {
         let mut config = apply.config.clone();
         let health = match core_type {
             CoreType::SingBox => HealthPlan::attach(&mut config)?,
-            CoreType::Xray => HealthPlan::attach_xray(&mut config)?,
-            CoreType::PattCore => None,
+            CoreType::Xray | CoreType::PattCore => HealthPlan::attach_xray(&mut config)?,
         };
         for outbound in config["outbounds"].as_array_mut().into_iter().flatten() {
             if outbound["type"] == "selector" {
@@ -988,6 +987,83 @@ pub(crate) async fn switch_configured_group(
         if !control.change(&group, &member).await {
             return Err(format!(
                 "The controller rejected the member switch for '{group}'."
+            ));
+        }
+        core.lock().await.live_choices.insert(group, member);
+    }
+    Ok(())
+}
+
+/// Changes an Xray automatic Group through its local routing service.
+pub(crate) async fn switch_xray_configured_group(
+    core: &SharedCore,
+    aliases: &[String],
+    node_id: &str,
+) -> Result<(), String> {
+    let lifecycle = core.lock().await.lifecycle_lock.clone();
+    let _operation = lifecycle.lock().await;
+    let (port, targets) = {
+        let state = core.lock().await;
+        if state.connection.status != ConnectionStatus::Connected {
+            return Ok(());
+        }
+        let applied = state
+            .applied
+            .as_ref()
+            .ok_or("There is no running configuration.")?;
+        let outbounds = applied.config["outbounds"]
+            .as_array()
+            .ok_or("Missing Xray outbounds.")?;
+        let mut targets = Vec::new();
+        for balancer in applied.config["routing"]["balancers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(group) = balancer["tag"].as_str() else {
+                continue;
+            };
+            if !aliases.iter().any(|alias| {
+                group == alias
+                    || group
+                        .strip_prefix(alias)
+                        .and_then(|suffix| suffix.strip_prefix('-'))
+                        .is_some_and(|suffix| suffix.parse::<usize>().is_ok())
+            }) {
+                continue;
+            }
+            let selectors: Vec<_> = balancer["selector"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|prefix| !prefix.is_empty())
+                .collect();
+            if let Some(member) = outbounds
+                .iter()
+                .filter_map(|outbound| outbound["tag"].as_str())
+                .find(|tag| {
+                    selectors.iter().any(|prefix| tag.starts_with(prefix))
+                        && (tag.ends_with(&format!("-{node_id}"))
+                            || tag.rsplit_once('-').is_some_and(|(prefix, suffix)| {
+                                suffix.parse::<usize>().is_ok()
+                                    && prefix.ends_with(&format!("-{node_id}"))
+                            }))
+                })
+            {
+                targets.push((group.to_string(), member.to_string()));
+            }
+        }
+        (state.clash_api_port, targets)
+    };
+    if targets.is_empty() {
+        return Err("This member is absent from the running Xray Group.".into());
+    }
+    let control = Control::new_xray(port);
+    for (group, member) in targets {
+        if !control.change(&group, &member).await {
+            return Err(format!(
+                "The Xray controller rejected the member switch for '{group}'."
             ));
         }
         core.lock().await.live_choices.insert(group, member);
@@ -1362,7 +1438,7 @@ async fn launch_core(
         guard.live_choices = std::mem::take(&mut prepared.live_choices);
         let control = match (&core_type, clash_secret) {
             (CoreType::SingBox, Some(secret)) => Some(Control::new(api_port, secret)),
-            (CoreType::Xray, _) => Some(Control::new_xray(api_port)),
+            (CoreType::Xray | CoreType::PattCore, _) => Some(Control::new_xray(api_port)),
             _ => None,
         };
         if let (Some(plan), Some(control)) = (prepared.health.take(), control) {
