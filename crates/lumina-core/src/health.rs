@@ -620,7 +620,13 @@ mod tests {
                             return;
                         }
                     }
-                    let reply: &[u8] = match mode.load(Ordering::Relaxed) {
+                    let mode = mode.load(Ordering::Relaxed);
+                    if matches!(mode, 2 | 3) {
+                        // Give native latency selection a distinct winner
+                        // during warm-up, even when it counts a 503 as a reply.
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                    }
+                    let reply: &[u8] = match mode {
                         1 => {
                             // Remain TCP-reachable and accept the request.
                             tokio::time::sleep(Duration::from_secs(12)).await;
@@ -940,7 +946,7 @@ mod tests {
         };
         let primary = Arc::new(AtomicU8::new(0));
         let (primary_port, primary_task) = fixture_proxy(primary.clone()).await;
-        let (backup_port, backup_task) = fixture_proxy(Arc::new(AtomicU8::new(0))).await;
+        let (backup_port, backup_task) = fixture_proxy(Arc::new(AtomicU8::new(3))).await;
         let (bad_port, bad_task) = fixture_proxy(Arc::new(AtomicU8::new(2))).await;
         let mut ports = HashSet::new();
         while ports.len() < 4 {
@@ -961,7 +967,7 @@ mod tests {
                 { "type": "http", "server": "127.0.0.1", "server_port": backup_port, "tag": "backup" },
                 { "type": "http", "server": "127.0.0.1", "server_port": bad_port, "tag": "partial" },
                 { "type": "urltest", "outbounds": ["primary", "partial", "backup"], "tag": "recovery",
-                  "url": "http://fixture.invalid/generate_204", "interval": "60s", "tolerance": 500 }
+                  "url": "http://fixture.invalid/generate_204", "interval": "60s", "tolerance": 1 }
             ],
             "route": { "rules": [], "final": "recovery" },
             "experimental": { "clash_api": { "external_controller": format!("127.0.0.1:{api}") } }
@@ -1008,16 +1014,21 @@ mod tests {
             .build()
             .unwrap();
         let request = || client.get("http://fixture.invalid/generate_204").send();
-        tokio::time::timeout(Duration::from_secs(4), async {
-            while !request()
-                .await
-                .is_ok_and(|response| response.status().as_u16() == 204)
-            {
+        let baseline_control = Control::new(baseline_api, String::new());
+        tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                let ready = request()
+                    .await
+                    .is_ok_and(|response| response.status().as_u16() == 204);
+                if ready && baseline_control.current("recovery").await.as_deref() == Some("primary")
+                {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         })
         .await
-        .unwrap();
+        .expect("native URLTest should warm up on the deliberately faster primary");
         primary.store(1, Ordering::Relaxed);
         let baseline_start = Instant::now();
         let mut baseline_failures = 0;
