@@ -73,6 +73,7 @@ pub struct LuminaRuntime {
     pub graph: Arc<Mutex<RoutingGraph>>,
     graph_save_lock: Mutex<()>,
     group_select_lock: Mutex<()>,
+    subscription_update_lock: Mutex<()>,
     pub telemetry: Arc<Mutex<HashMap<String, NodeReliability>>>,
     pub http_client: reqwest::Client,
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
@@ -424,6 +425,7 @@ impl LuminaRuntime {
             graph: Arc::new(Mutex::new(graph)),
             graph_save_lock: Mutex::new(()),
             group_select_lock: Mutex::new(()),
+            subscription_update_lock: Mutex::new(()),
             telemetry: Arc::new(Mutex::new(telemetry)),
             http_client,
             shutdown_tx,
@@ -970,7 +972,11 @@ impl LuminaRuntime {
     }
 
     pub async fn update_profile_subscription(&self, profile_id: String) -> Result<Profile, String> {
-        let (updated, membership_changed) = self
+        // Subscription refreshes share mutable membership state and may
+        // reconnect live Setups. Serialize them so a failed refresh cannot
+        // roll back over a newer refresh.
+        let _update_guard = self.subscription_update_lock.lock().await;
+        let (updated, previous, membership_changed) = self
             .update_profile_subscription_inner(profile_id.clone())
             .await?;
         if !membership_changed {
@@ -991,15 +997,55 @@ impl LuminaRuntime {
             affected.extend(self.setups_using_group(&group.id).await);
             affected.extend(self.setups_using_group_as_hop(&group.id).await);
         }
-        self.reconnect_connected_setups(affected.into_iter().collect())
-            .await;
+        let affected: Vec<_> = affected.into_iter().collect();
+        let failures = self.reconnect_connected_setups(affected.clone()).await;
+        if !failures.is_empty() {
+            // A profile refresh is committed only when every running Setup
+            // can consume it. Restore just subscription-owned fields, keeping
+            // concurrent edits to profile name and URL intact.
+            {
+                let mut profiles = self.profiles.lock().await;
+                let profile = profiles
+                    .iter_mut()
+                    .find(|profile| profile.id == profile_id)
+                    .ok_or_else(|| {
+                        "Profile disappeared while rolling back its subscription update."
+                            .to_string()
+                    })?;
+                profile.nodes = previous.nodes;
+                profile.subscription_info = previous.subscription_info;
+                profile.auto_update_hours = previous.auto_update_hours;
+                profile.last_updated = previous.last_updated;
+                let active_selection_unchanged = profile.active_node_id == updated.active_node_id;
+                let active_selection_missing = !profile
+                    .nodes
+                    .iter()
+                    .any(|node| Some(&node.id) == profile.active_node_id.as_ref());
+                if active_selection_unchanged || active_selection_missing {
+                    profile.active_node_id = previous.active_node_id;
+                }
+                self.storage.save_profiles(&profiles)?;
+            }
+            let rollback_failures = self.reconnect_connected_setups(affected).await;
+            let mut message = format!(
+                "Subscription update was rolled back because a running Setup could not apply it: {}",
+                failures.join("; ")
+            );
+            if !rollback_failures.is_empty() {
+                message.push_str(&format!(
+                    " The previous configuration also failed to reapply to: {}.",
+                    rollback_failures.join("; ")
+                ));
+            }
+            return Err(message);
+        }
         Ok(updated)
     }
 
     async fn update_profile_subscription_inner(
         &self,
         profile_id: String,
-    ) -> Result<(Profile, bool), String> {
+    ) -> Result<(Profile, Profile, bool), String> {
         let sub_url = {
             let profiles = self.profiles.lock().await;
             profiles
@@ -1017,6 +1063,7 @@ impl LuminaRuntime {
             .iter_mut()
             .find(|p| p.id == profile_id)
             .ok_or_else(|| "Profile not found".to_string())?;
+        let previous = profile.clone();
 
         if profile.url.as_deref() != Some(&sub_url) {
             return Err("The subscription URL changed while the refresh was running.".into());
@@ -1090,7 +1137,7 @@ impl LuminaRuntime {
         profile.last_updated = Utc::now().to_rfc3339();
         let updated = profile.clone();
         self.storage.save_profiles(&profiles)?;
-        Ok((updated, membership_changed))
+        Ok((updated, previous, membership_changed))
     }
 
     pub async fn update_profile_meta(
@@ -3557,7 +3604,8 @@ impl LuminaRuntime {
             .collect()
     }
 
-    async fn reconnect_connected_setups(&self, setup_ids: Vec<String>) {
+    async fn reconnect_connected_setups(&self, setup_ids: Vec<String>) -> Vec<String> {
+        let mut failures = Vec::new();
         for setup_id in setup_ids {
             let core = self.core_for(&setup_id).await;
             let connected = {
@@ -3565,9 +3613,12 @@ impl LuminaRuntime {
                 guard.connection.status == ConnectionStatus::Connected
             };
             if connected {
-                let _ = self.connect_setup(&setup_id).await;
+                if let Err(error) = self.connect_setup(&setup_id).await {
+                    failures.push(format!("Setup {setup_id}: {error}"));
+                }
             }
         }
+        failures
     }
 
     /// The group the default setup runs through.
