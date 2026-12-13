@@ -982,6 +982,8 @@ function GroupInspector({
 }) {
   const {
     groups,
+    profiles,
+    updateProfileMeta,
     settings,
     createGroup,
     runGroupPolicy,
@@ -1226,6 +1228,38 @@ function GroupInspector({
               </div>
             </details>
           </div>
+
+          {profiles.some((profile) => gv.group.profileIds.includes(profile.id) && profile.url) && (
+            <div className="space-y-2 border-t border-hairline pt-3">
+              <div>
+                <Label>Subscription updates</Label>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Each subscription has its own schedule, shared by every Group that uses it.
+                </p>
+              </div>
+              {profiles.filter((profile) => gv.group.profileIds.includes(profile.id) && profile.url).map((profile) => {
+                const intervals = [...new Set([0, 1, 6, 12, 24, 168, profile.autoUpdateHours])].sort((a, b) => a - b);
+                return (
+                  <div key={profile.id} className="space-y-1">
+                    <Label htmlFor={`group-update-${profile.id}`} className="text-xs">{profile.name}</Label>
+                    <Select value={String(profile.autoUpdateHours)} onValueChange={(value) => {
+                      void updateProfileMeta(profile.id, profile.name, profile.url ?? null, Number(value))
+                        .catch((error) => showToast(String(error), "error"));
+                    }}>
+                      <SelectTrigger id={`group-update-${profile.id}`} className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {intervals.map((hours) => (
+                          <SelectItem key={hours} value={String(hours)}>
+                            {hours === 0 ? "Off" : hours === 1 ? "Every hour" : `Every ${hours} hours`}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           <div className="space-y-2 border-t border-hairline pt-3">
             <div className="flex items-center justify-between">
