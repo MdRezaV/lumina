@@ -420,6 +420,36 @@ async fn handle_command(
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
             (Err(e), _) | (_, Err(e)) => Err(e),
         },
+        "website_monitor" => {
+            use crate::monitor_state::{MonitorConfig, MonitorMode};
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("get");
+            let operation = match action {
+                "get" => Ok(()),
+                "stop" => rt.website_monitor.stop().await,
+                "configure" | "start" | "check" => {
+                    let mode = match action {
+                        "start" => MonitorMode::Repeat,
+                        "check" => MonitorMode::Once,
+                        _ => MonitorMode::Idle,
+                    };
+                    match serde_json::from_value::<MonitorConfig>(args["config"].clone()) {
+                        Ok(config) => rt.website_monitor.configure(config, mode).await,
+                        Err(error) => Err(format!("Invalid monitor settings: {error}")),
+                    }
+                }
+                _ => Err("Unknown monitoring action.".into()),
+            };
+            match operation {
+                Ok(()) => rt
+                    .website_monitor
+                    .snapshot(args["knownHistory"].as_i64())
+                    .await
+                    .and_then(|snapshot| {
+                        serde_json::to_value(snapshot).map_err(|error| error.to_string())
+                    }),
+                Err(error) => Err(error),
+            }
+        }
         "test_setup_latency" if args.get("websiteUrl").is_some() => {
             match str_arg(args, "websiteUrl") {
                 Ok(website) => rt

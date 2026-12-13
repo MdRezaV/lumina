@@ -53,6 +53,7 @@ use crate::xray_config::generate_xray_config;
 
 pub struct LuminaRuntime {
     pub storage: Arc<Storage>,
+    pub(crate) website_monitor: crate::monitor_state::WebsiteMonitor,
     pub profiles: Arc<Mutex<Vec<Profile>>>,
     pub settings: Arc<Mutex<AppSettings>>,
     /// Every proxy endpoint of the machine. Each one runs its own core.
@@ -294,6 +295,8 @@ async fn is_private_host(host: &str) -> bool {
 impl LuminaRuntime {
     pub fn init(data_dir: PathBuf) -> Result<Self, String> {
         let storage = Arc::new(Storage::new(data_dir.clone())?);
+        let website_monitor =
+            crate::monitor_state::WebsiteMonitor::new(data_dir.join("monitoring.sqlite3"));
         let auth = Arc::new(AuthManager::new(data_dir)?);
 
         let mut profiles = storage.load_profiles();
@@ -388,6 +391,7 @@ impl LuminaRuntime {
             .unwrap_or_else(|_| reqwest::Client::new());
 
         Ok(Self {
+            website_monitor,
             storage,
             profiles: Arc::new(Mutex::new(profiles)),
             settings: Arc::new(Mutex::new(settings)),
@@ -1263,6 +1267,10 @@ impl LuminaRuntime {
             }
         }
         Ok(())
+    }
+
+    pub async fn website_monitor_worker(self: Arc<Self>) {
+        self.website_monitor.run(&self).await;
     }
 
     pub(crate) async fn probe_website(

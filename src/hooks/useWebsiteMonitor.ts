@@ -1,30 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { useAutosave } from "@/hooks/useAutosave";
 import { api } from "@/lib/tauri";
-import type { SetupView, WebsiteProbe } from "@/types/lumina";
+import type { MonitorConfig, MonitorSnapshot, SetupView } from "@/types/lumina";
 
 export const HISTORY_LIMIT = 120;
 export const SETUP_LIMIT = 64;
 
-export interface ProbeRound {
-  time: number;
-  results: Record<string, WebsiteProbe>;
-}
-
-interface MonitorTarget {
-  url: string;
-  interval: number;
-  endpoints: { id: string; name: string }[];
-}
-
-interface MonitorSession {
-  target: MonitorTarget;
-  rounds: ProbeRound[];
-}
-
-interface ActiveRun {
-  target: MonitorTarget;
-  repeat: boolean;
-}
+const DEFAULT_CONFIG: MonitorConfig = { url: "", interval: 30, setupIds: [] };
 
 export function normalizeWebsite(input: string): string | null {
   let value = input.trim();
@@ -40,115 +22,116 @@ export function normalizeWebsite(input: string): string | null {
   }
 }
 
-function sameTarget(a: MonitorTarget, b: MonitorTarget) {
-  return a.url === b.url && a.interval === b.interval
-    && a.endpoints.length === b.endpoints.length
-    && a.endpoints.every((endpoint, index) => endpoint.id === b.endpoints[index].id);
-}
-
-export function useWebsiteMonitor(setups: SetupView[], serviceKey: string, available: boolean) {
-  const [website, setWebsite] = useState("");
-  const [interval, setIntervalSeconds] = useState(30);
-  const [selection, setSelection] = useState<string[] | null>(null);
-  const [run, setRun] = useState<ActiveRun | null>(null);
-  const [session, setSession] = useState<MonitorSession | null>(null);
-  const [checking, setChecking] = useState(false);
-  const [nextCheck, setNextCheck] = useState<number | null>(null);
+export function useWebsiteMonitor(setups: SetupView[], serverUrl: string) {
+  const [snapshot, setSnapshot] = useState<MonitorSnapshot | null>(null);
+  const [draft, setDraft] = useState<MonitorConfig>(DEFAULT_CONFIG);
   const [error, setError] = useState<string | null>(null);
-  const previousService = useRef(serviceKey);
-  const selectedIds = (selection ?? setups.filter((setup) => setup.status === "connected").map((setup) => setup.id))
-    .filter((id) => setups.some((setup) => setup.id === id))
-    .slice(0, SETUP_LIMIT);
-  const normalizedUrl = normalizeWebsite(website);
+  const [busy, setBusy] = useState(false);
+  const initialized = useRef(false);
+  const historyId = useRef<number | undefined>(undefined);
+  const requestVersion = useRef(0);
+  const currentServer = useRef(serverUrl);
+  currentServer.current = serverUrl;
+
+  const { schedule, flush, cancelPending, status: saveStatus } = useAutosave(
+    async (config: MonitorConfig) => {
+      if (currentServer.current !== serverUrl) return;
+      const expected = ++requestVersion.current;
+      const next = await api.websiteMonitor("configure", config);
+      if (currentServer.current === serverUrl && expected === requestVersion.current) {
+        historyId.current = next.historyId;
+        setSnapshot(next);
+        setError(null);
+      }
+    },
+    (failure) => setError(failure instanceof Error ? failure.message : String(failure)),
+  );
 
   useEffect(() => {
-    if (!available || previousService.current !== serviceKey) {
-      setRun(null);
-      setChecking(false);
-      setNextCheck(null);
-    }
-    if (previousService.current !== serviceKey) {
-      previousService.current = serviceKey;
-      setSelection(null);
-      setSession(null);
-      setError(null);
-    }
-  }, [available, serviceKey]);
-
-  useEffect(() => {
-    if (!run || !available) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const seconds = run.target.interval;
-    const ids = run.target.endpoints.map((endpoint) => endpoint.id);
-
-    const check = async () => {
-      setChecking(true);
-      setNextCheck(null);
-      const time = Date.now();
+    initialized.current = false;
+    historyId.current = undefined;
+    setSnapshot(null);
+    setError(null);
+    const refresh = async () => {
+      const version = requestVersion.current;
       try {
-        const results = await api.probeWebsite(run.target.url, ids, controller.signal);
-        if (controller.signal.aborted) return;
-        const round = { time, results: Object.fromEntries(results.map((result) => [result.setupId, result])) };
-        setSession((current) => {
-          if (!current || !sameTarget(current.target, run.target)) return current;
-          return { ...current, rounds: [...current.rounds, round].slice(-HISTORY_LIMIT) };
-        });
-        setError(null);
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        setError(error instanceof Error ? error.message : String(error));
+        const next = await api.websiteMonitor("get", undefined, controller.signal, historyId.current);
+        if (controller.signal.aborted || version !== requestVersion.current) return;
+        historyId.current = next.historyId;
+        setSnapshot((current) => next.rounds === null && current?.historyId === next.historyId
+          ? { ...next, rounds: current.rounds }
+          : next);
+        if (next.mode !== "idle") setDraft(next.config);
+        if (!initialized.current) {
+          setDraft(next.config);
+          initialized.current = true;
+          setError(null);
+        }
+      } catch (failure) {
+        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
       } finally {
-        if (!controller.signal.aborted) setChecking(false);
+        if (!controller.signal.aborted) timer = setTimeout(() => void refresh(), 2000);
       }
-      if (controller.signal.aborted) return;
-      if (!run.repeat) {
-        setRun(null);
-        return;
-      }
-      const period = seconds * 1000;
-      const delay = period - ((Date.now() - time) % period);
-      setNextCheck(Date.now() + delay);
-      timer = setTimeout(() => void check(), delay);
     };
-
-    void check();
+    void refresh();
     return () => {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [run, available]);
+  }, [serverUrl]);
 
-  const start = (repeat: boolean) => {
-    if (!normalizedUrl || !selectedIds.length || run || !available) return;
-    const target = {
-      url: normalizedUrl,
-      interval,
-      endpoints: setups.filter((setup) => selectedIds.includes(setup.id)).map(({ id, name }) => ({ id, name })),
-    };
-    setSession((current) => current && sameTarget(current.target, target)
-      ? { ...current, target }
-      : { target, rounds: [] });
-    setError(null);
-    setRun({ target, repeat });
+  const mode = snapshot?.mode ?? "idle";
+  const config = mode === "idle" ? draft : snapshot!.config;
+  const normalizedUrl = normalizeWebsite(config.url);
+
+  const update = (patch: Partial<MonitorConfig>) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    if (!next.url.trim() || normalizeWebsite(next.url)) {
+      schedule({ ...next, url: normalizeWebsite(next.url) ?? "" });
+    }
   };
 
-  const stop = () => {
-    setRun(null);
-    setChecking(false);
-    setNextCheck(null);
+  const runAction = async (action: "start" | "check" | "stop") => {
+    setBusy(true);
+    setError(null);
+    try {
+      // The action contains the latest edit. Drop any redundant queued save
+      // and wait for a write already on the wire before changing the mode.
+      cancelPending();
+      await flush();
+      if (currentServer.current !== serverUrl) return;
+      const expected = ++requestVersion.current;
+      const next = await api.websiteMonitor(
+        action,
+        action === "stop" ? undefined : { ...draft, url: normalizedUrl ?? "" },
+      );
+      if (currentServer.current === serverUrl && expected === requestVersion.current) {
+        historyId.current = next.historyId;
+        setSnapshot(next);
+        setDraft(next.config);
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const toggleSetup = (id: string, selected: boolean) => {
-    setSelection(selected
-      ? [...selectedIds, id].slice(0, SETUP_LIMIT)
-      : selectedIds.filter((selectedId) => selectedId !== id));
+    update({
+      setupIds: selected ? [...new Set([...draft.setupIds, id])].slice(0, SETUP_LIMIT)
+        : draft.setupIds.filter((setupId) => setupId !== id),
+    });
   };
+
+  const selectRunning = () => update({
+    setupIds: setups.filter((setup) => setup.status === "connected").map((setup) => setup.id).slice(0, SETUP_LIMIT),
+  });
 
   return {
-    website, setWebsite, interval, setIntervalSeconds, selectedIds, toggleSetup,
-    normalizedUrl, start, stop, run, checking, nextCheck, session, error,
+    config, normalizedUrl, snapshot, mode, saveStatus, busy, error, update, runAction, toggleSetup, selectRunning,
   };
 }
-
-export type WebsiteMonitor = ReturnType<typeof useWebsiteMonitor>;

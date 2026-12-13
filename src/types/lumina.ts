@@ -171,6 +171,29 @@ export interface WebsiteProbe {
   error: string | null;
 }
 
+export interface MonitorConfig {
+  url: string;
+  interval: number;
+  setupIds: string[];
+}
+
+export interface MonitorRound {
+  id: number;
+  time: number;
+  results: WebsiteProbe[];
+  error: string | null;
+}
+
+export interface MonitorSnapshot {
+  config: MonitorConfig;
+  mode: "idle" | "once" | "repeat";
+  checking: boolean;
+  nextAt: number | null;
+  error: string | null;
+  historyId: number;
+  rounds: MonitorRound[] | null;
+}
+
 export interface LatencyTestResult {
   latencyMs?: number | null;
   error?: string | null;

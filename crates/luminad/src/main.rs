@@ -144,6 +144,7 @@ async fn serve(args: &[String]) -> Result<(), String> {
     });
     tokio::spawn(Arc::clone(&rt).group_auto_worker());
     tokio::spawn(Arc::clone(&rt).core_recovery_worker());
+    tokio::spawn(Arc::clone(&rt).website_monitor_worker());
     let rt_shutdown = Arc::clone(&rt);
 
     #[cfg(unix)]

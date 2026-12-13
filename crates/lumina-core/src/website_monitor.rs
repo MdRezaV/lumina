@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use reqwest::{Client, Url};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
 use crate::runtime::is_private_ip;
@@ -11,7 +11,7 @@ use crate::runtime::is_private_ip;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 static WEBSITE_PROBE_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(8));
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WebsiteProbeStatus {
     Responding,
@@ -21,21 +21,21 @@ pub enum WebsiteProbeStatus {
     Busy,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebsiteProbe {
     pub setup_id: String,
     pub status: WebsiteProbeStatus,
     pub latency_ms: Option<u32>,
     pub status_code: Option<u16>,
-    pub error: Option<&'static str>,
+    pub error: Option<String>,
 }
 
 fn public_ip(ip: IpAddr) -> bool {
     !is_private_ip(ip) && !ip.is_multicast()
 }
 
-pub(crate) async fn public_website(raw: &str) -> Result<Url, String> {
+pub(crate) fn parse_website(raw: &str) -> Result<Url, String> {
     if raw.len() > 2048 {
         return Err("Use a website address with 2,048 characters or fewer.".into());
     }
@@ -47,6 +47,11 @@ pub(crate) async fn public_website(raw: &str) -> Result<Url, String> {
         return Err("Use an HTTP or HTTPS address without embedded credentials.".into());
     }
     url.set_fragment(None);
+    Ok(url)
+}
+
+pub(crate) async fn public_website(raw: &str) -> Result<Url, String> {
+    let url = parse_website(raw)?;
     let public = match url.host() {
         Some(url::Host::Ipv4(ip)) => public_ip(ip.into()),
         Some(url::Host::Ipv6(ip)) => public_ip(ip.into()),
@@ -87,7 +92,7 @@ impl WebsiteProbe {
             status,
             latency_ms: None,
             status_code: None,
-            error: Some(error),
+            error: Some(error.into()),
         }
     }
 

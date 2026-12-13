@@ -10,7 +10,6 @@ import { Card, CardContent } from "./components/ui/card"
 import { Input } from "./components/ui/input"
 import { Label } from "./components/ui/label"
 import { Toaster } from "./components/ui/sonner"
-import { useWebsiteMonitor } from "./hooks/useWebsiteMonitor"
 import { localService } from "./lib/tauri"
 import { HomePage } from "./pages/HomePage"
 import { LoginPage } from "./pages/LoginPage"
@@ -157,10 +156,7 @@ function ToastBridge() {
 }
 
 function LuminaShell() {
-  const { loading, serviceReachable, authStatus, activeTab, setups, serverUrl, settings } = useLumina();
-  const monitor = useWebsiteMonitor(
-    setups, serverUrl, !loading && serviceReachable && (!authStatus?.authRequired || authStatus.authenticated),
-  );
+  const { loading, serviceReachable, authStatus, activeTab } = useLumina();
 
   if (loading) {
     return (
@@ -202,7 +198,7 @@ function LuminaShell() {
         {activeTab === "setups" && <CanvasPage />}
         {activeTab === "profiles" && <ProfilesPage />}
         {activeTab === "connections" && <ConnectionsPage />}
-        {activeTab === "monitoring" && <MonitoringPage monitor={monitor} setups={setups} theme={settings.theme} />}
+        {activeTab === "monitoring" && <MonitoringPage />}
         {activeTab === "routing" && <RoutingPage />}
         {activeTab === "logs" && <LogsPage />}
         {activeTab === "settings" && <SettingsPage />}
