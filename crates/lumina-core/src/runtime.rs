@@ -2526,8 +2526,11 @@ impl LuminaRuntime {
         let _save = self.graph_save_lock.lock().await;
         let previous_graph = self.get_graph().await;
         let setups = self.setups.lock().await.clone();
+        let original_setups = setups.clone();
+        let previously_connected = self.connected_setups.lock().await.clone();
         let profiles = self.profiles.lock().await.clone();
         let mut groups = self.groups.lock().await.clone();
+        let original_groups = groups.clone();
         let settings = self.settings.lock().await.clone();
 
         // Default setup lives exclusively on the Home page, never on the Setups canvas.
@@ -2553,6 +2556,7 @@ impl LuminaRuntime {
         }
 
         let mut group_changed = false;
+        let mut graph_changed_group_ids = HashSet::new();
         for node in &graph.nodes {
             let GraphNodeData::Group {
                 group_id: Some(group_id),
@@ -2573,6 +2577,7 @@ impl LuminaRuntime {
                 if let Some(group) = groups.iter_mut().find(|group| group.id == *group_id) {
                     group.profile_ids.clear();
                     group_changed = true;
+                    graph_changed_group_ids.insert(group_id.clone());
                 }
             }
         }
@@ -2656,14 +2661,17 @@ impl LuminaRuntime {
                     if !wired_profiles.is_empty() && bg.profile_ids != wired_profiles {
                         bg.profile_ids = wired_profiles;
                         group_changed = true;
+                        graph_changed_group_ids.insert(gid.clone());
                     }
                     if &bg.name != name && !name.trim().is_empty() {
                         bg.name = name.clone();
                         group_changed = true;
+                        graph_changed_group_ids.insert(gid.clone());
                     }
                     if &bg.kind != group_kind {
                         bg.kind = group_kind.clone();
                         group_changed = true;
+                        graph_changed_group_ids.insert(gid.clone());
                     }
                 }
             }
@@ -2789,6 +2797,7 @@ impl LuminaRuntime {
         }
 
         let has_errors = diagnostics.iter().any(|d| d.severity == "error");
+        let mut graph_changed_setup_ids = HashSet::new();
         if !has_errors {
             let mut setup_changed = false;
             for node in &graph.nodes {
@@ -2806,6 +2815,7 @@ impl LuminaRuntime {
                             if !trimmed.is_empty() && s.name != trimmed {
                                 s.name = trimmed.to_string();
                                 setup_changed = true;
+                                graph_changed_setup_ids.insert(setup_id.clone());
                             }
                         }
                         if let Some(host) = listen_host {
@@ -2813,18 +2823,21 @@ impl LuminaRuntime {
                             if !trimmed.is_empty() && s.listen_host != trimmed {
                                 s.listen_host = trimmed.to_string();
                                 setup_changed = true;
+                                graph_changed_setup_ids.insert(setup_id.clone());
                             }
                         }
                         if let Some(mp) = mixed_port {
                             if *mp > 0 && s.mixed_port != *mp {
                                 s.mixed_port = *mp;
                                 setup_changed = true;
+                                graph_changed_setup_ids.insert(setup_id.clone());
                             }
                         }
                         if let Some(hp) = http_port {
                             if *hp > 0 && s.http_port != *hp {
                                 s.http_port = *hp;
                                 setup_changed = true;
+                                graph_changed_setup_ids.insert(setup_id.clone());
                             }
                         }
                     }
@@ -2847,12 +2860,14 @@ impl LuminaRuntime {
         }
 
         if apply {
+            let mut disconnected_by_apply = HashSet::new();
             for node in &previous_graph.nodes {
                 if let GraphNodeData::Setup { setup_id, .. } = &node.data {
                     if !referenced_setup_ids.contains(setup_id)
                         && self.is_setup_connected(setup_id).await
                     {
                         self.disconnect_setup(setup_id).await?;
+                        disconnected_by_apply.insert(setup_id.clone());
                     }
                 }
             }
@@ -2885,6 +2900,89 @@ impl LuminaRuntime {
                             node_id,
                             edge_id: None,
                             message: format!("Setup could not apply the saved graph. {error}"),
+                        });
+                        let mut rollback_errors = Vec::new();
+                        if let Err(error) = self.storage.save_graph(&previous_graph) {
+                            rollback_errors
+                                .push(format!("could not save the previous graph: {error}"));
+                        }
+                        if let Err(error) = self.storage.clear_graph_draft() {
+                            rollback_errors
+                                .push(format!("could not clear the rejected graph draft: {error}"));
+                        }
+                        *self.graph.lock().await = previous_graph.clone();
+
+                        if !graph_changed_group_ids.is_empty() {
+                            let mut current = self.groups.lock().await;
+                            for id in &graph_changed_group_ids {
+                                let (Some(group), Some(original)) = (
+                                    current.iter_mut().find(|group| &group.id == id),
+                                    original_groups.iter().find(|group| &group.id == id),
+                                ) else {
+                                    continue;
+                                };
+                                group.profile_ids.clone_from(&original.profile_ids);
+                                group.name.clone_from(&original.name);
+                                group.kind.clone_from(&original.kind);
+                            }
+                            if let Err(error) = self.storage.save_groups(&current) {
+                                rollback_errors
+                                    .push(format!("could not save the previous Groups: {error}"));
+                            }
+                        }
+
+                        if !graph_changed_setup_ids.is_empty() {
+                            let mut current = self.setups.lock().await;
+                            for id in &graph_changed_setup_ids {
+                                let (Some(setup), Some(original)) = (
+                                    current.iter_mut().find(|setup| &setup.id == id),
+                                    original_setups.iter().find(|setup| &setup.id == id),
+                                ) else {
+                                    continue;
+                                };
+                                setup.name.clone_from(&original.name);
+                                setup.listen_host.clone_from(&original.listen_host);
+                                setup.mixed_port = original.mixed_port;
+                                setup.http_port = original.http_port;
+                            }
+                            if let Err(error) = self.storage.save_setups(&current) {
+                                rollback_errors.push(format!(
+                                    "could not save the previous Setup endpoints: {error}"
+                                ));
+                            }
+                        }
+
+                        if let Err(error) = self.persist_state().await {
+                            rollback_errors.push(format!(
+                                "could not save the previous runtime state: {error}"
+                            ));
+                        }
+                        let still_connected = self.connected_setups.lock().await.clone();
+                        for previous_id in &previously_connected {
+                            let should_restore = still_connected.contains(previous_id)
+                                || disconnected_by_apply.contains(previous_id);
+                            if should_restore && self.setup_by_id(previous_id).await.is_some() {
+                                if let Err(rollback_error) = self.connect_setup(previous_id).await {
+                                    rollback_errors.push(format!(
+                                        "Setup '{previous_id}' could not restore its previous traffic path: {rollback_error}"
+                                    ));
+                                }
+                            }
+                        }
+                        if !rollback_errors.is_empty() {
+                            diagnostics.push(crate::graph::GraphDiagnostic {
+                                severity: "error".into(),
+                                node_id: None,
+                                edge_id: None,
+                                message: format!(
+                                    "Graph rollback was incomplete: {}",
+                                    rollback_errors.join("; ")
+                                ),
+                            });
+                        }
+                        return Ok(GraphSaveResult {
+                            graph: previous_graph,
+                            diagnostics,
                         });
                     }
                 }
@@ -5406,6 +5504,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    use crate::graph::GraphNode;
     use crate::models::{
         ChainMode, ProxyNode, ProxyProtocol, RegionPreset, RuleAction, RuleMatchType, TlsSettings,
         TransportSettings,
@@ -6704,6 +6803,118 @@ mod tests {
             .iter()
             .any(|s| s.id == default_setup.id));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn failed_live_graph_apply_restores_the_previous_graph_and_listener() {
+        let Some(binary) = std::env::var_os("LUMINA_TEST_SING_BOX") else {
+            return;
+        };
+        let dir = temp_dir("failed-graph-apply-rolls-back");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        let setup = rt
+            .create_setup("Live setup".into(), None, None)
+            .await
+            .unwrap();
+        let proxy = node("proxy-1", "Proxy");
+        rt.profiles.lock().await.push(profile(vec![proxy.clone()]));
+        {
+            let mut settings = rt.settings.lock().await;
+            settings.core_type = CoreType::SingBox;
+            settings.custom_core_path = Some(binary.to_string_lossy().into_owned());
+            settings.proxy_mode = ProxyMode::ProxyOnly;
+        }
+
+        let input = GraphNode {
+            id: "input-live".into(),
+            x: 0.0,
+            y: 0.0,
+            width: None,
+            height: None,
+            parent_id: None,
+            data: GraphNodeData::Setup {
+                setup_id: setup.setup.id.clone(),
+                label: None,
+                listen_host: Some("127.0.0.1".into()),
+                mixed_port: Some(setup.setup.mixed_port),
+                http_port: Some(setup.setup.http_port),
+            },
+        };
+        let server = GraphNode {
+            id: "server-live".into(),
+            x: 200.0,
+            y: 0.0,
+            width: None,
+            height: None,
+            parent_id: None,
+            data: GraphNodeData::Server {
+                profile_id: "p1".into(),
+                fingerprint: node_fingerprint(&proxy),
+                label: None,
+            },
+        };
+        let mut graph = RoutingGraph {
+            version: 1,
+            nodes: vec![input, server],
+            edges: vec![crate::graph::GraphEdge {
+                id: "traffic-live".into(),
+                source: "input-live".into(),
+                target: "server-live".into(),
+                source_handle: "out".into(),
+                target_handle: "in".into(),
+                kind: GraphEdgeKind::Traffic,
+            }],
+        };
+        rt.save_graph(graph.clone(), false).await.unwrap();
+        rt.connect_setup(&setup.setup.id).await.unwrap();
+        let previous = rt.get_graph().await;
+        let core = rt.core_for(&setup.setup.id).await;
+        let blocked_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let blocked_port = blocked_listener.local_addr().unwrap().port();
+        let Some(input) = graph.nodes.iter_mut().find(|node| node.id == "input-live") else {
+            unreachable!();
+        };
+        if let GraphNodeData::Setup { mixed_port, .. } = &mut input.data {
+            *mixed_port = Some(blocked_port);
+        }
+
+        let result = rt.save_graph(graph, true).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&result.graph).unwrap(),
+            serde_json::to_value(&previous).unwrap(),
+            "a failed apply must return the graph that is still serving traffic"
+        );
+        assert!(result.diagnostics.iter().any(|diagnostic| {
+            diagnostic.severity == "error"
+                && diagnostic
+                    .message
+                    .contains("could not apply the saved graph")
+        }));
+        assert_eq!(
+            serde_json::to_value(rt.storage.load_graph().unwrap()).unwrap(),
+            serde_json::to_value(&previous).unwrap(),
+            "the rejected graph must not become the graph loaded after restart"
+        );
+        assert_eq!(
+            rt.setup_by_id(&setup.setup.id).await.unwrap().mixed_port,
+            setup.setup.mixed_port
+        );
+        let mut state = core.lock().await;
+        assert_eq!(state.connection.status, ConnectionStatus::Connected);
+        assert!(state
+            .child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None))));
+        drop(state);
+        assert!(
+            tokio::net::TcpStream::connect(("127.0.0.1", setup.setup.mixed_port))
+                .await
+                .is_ok()
+        );
+        drop(blocked_listener);
+        rt.disconnect_setup(&setup.setup.id).await.unwrap();
+        drop(rt);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
