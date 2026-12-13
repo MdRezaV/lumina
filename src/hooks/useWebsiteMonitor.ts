@@ -3,7 +3,6 @@ import { useAutosave } from "@/hooks/useAutosave";
 import { api } from "@/lib/tauri";
 import type { MonitorConfig, MonitorSnapshot, SetupView } from "@/types/lumina";
 
-export const HISTORY_LIMIT = 120;
 export const SETUP_LIMIT = 64;
 
 const DEFAULT_CONFIG: MonitorConfig = { url: "", interval: 30, setupIds: [] };
@@ -28,7 +27,6 @@ export function useWebsiteMonitor(setups: SetupView[], serverUrl: string) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const initialized = useRef(false);
-  const historyId = useRef<number | undefined>(undefined);
   const requestVersion = useRef(0);
   const currentServer = useRef(serverUrl);
   currentServer.current = serverUrl;
@@ -39,7 +37,6 @@ export function useWebsiteMonitor(setups: SetupView[], serverUrl: string) {
       const expected = ++requestVersion.current;
       const next = await api.websiteMonitor("configure", config);
       if (currentServer.current === serverUrl && expected === requestVersion.current) {
-        historyId.current = next.historyId;
         setSnapshot(next);
         setError(null);
       }
@@ -51,18 +48,14 @@ export function useWebsiteMonitor(setups: SetupView[], serverUrl: string) {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     initialized.current = false;
-    historyId.current = undefined;
     setSnapshot(null);
     setError(null);
     const refresh = async () => {
       const version = requestVersion.current;
       try {
-        const next = await api.websiteMonitor("get", undefined, controller.signal, historyId.current);
+        const next = await api.websiteMonitor("get", undefined, controller.signal);
         if (controller.signal.aborted || version !== requestVersion.current) return;
-        historyId.current = next.historyId;
-        setSnapshot((current) => next.rounds === null && current?.historyId === next.historyId
-          ? { ...next, rounds: current.rounds }
-          : next);
+        setSnapshot(next);
         if (next.mode !== "idle") setDraft(next.config);
         if (!initialized.current) {
           setDraft(next.config);
@@ -109,7 +102,6 @@ export function useWebsiteMonitor(setups: SetupView[], serverUrl: string) {
         action === "stop" ? undefined : { ...draft, url: normalizedUrl ?? "" },
       );
       if (currentServer.current === serverUrl && expected === requestVersion.current) {
-        historyId.current = next.historyId;
         setSnapshot(next);
         setDraft(next.config);
       }

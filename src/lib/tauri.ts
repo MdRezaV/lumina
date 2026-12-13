@@ -19,6 +19,7 @@ import type {
   LanShareInfo,
   LatencyTestResult,
   MonitorConfig,
+  MonitorHistory,
   MonitorSnapshot,
   LeakTestResult,
   LogEntry,
@@ -371,12 +372,17 @@ export const api = {
     action: "get" | "configure" | "start" | "check" | "stop",
     config?: MonitorConfig,
     signal?: AbortSignal,
-    knownHistory?: number,
   ) => requestJson<MonitorSnapshot>("/api/command", {
     method: "POST",
-    body: JSON.stringify({ cmd: "website_monitor", args: { action, config, knownHistory } }),
+    body: JSON.stringify({ cmd: "website_monitor", args: { action, config } }),
     signal,
   }),
+  websiteMonitorHistory: (website: string, edges: number[], afterId: number | undefined, signal: AbortSignal) =>
+    requestJson<MonitorHistory>("/api/command", {
+      method: "POST",
+      body: JSON.stringify({ cmd: "website_monitor", args: { action: "history", history: { website, edges, afterId } } }),
+      signal,
+    }),
   testAllLatencies: (profileId: string) =>
     callCommand<Record<string, LatencyTestResult>>("test_all_latencies", {
       profileId,

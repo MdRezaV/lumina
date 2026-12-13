@@ -9,11 +9,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
+use crate::monitor_history::{self, HistoryRequest, MonitorHistory, RETENTION_MS};
 use crate::runtime::LuminaRuntime;
 use crate::website_monitor::{parse_website, WebsiteProbe};
 
-const HISTORY_LIMIT: i64 = 120;
-const RETAINED_ROUNDS: i64 = 2000;
 const SETUP_LIMIT: usize = 64;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -73,12 +72,12 @@ struct StoredMonitor {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct MonitorRound {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    id: Option<i64>,
-    time: i64,
-    results: Vec<WebsiteProbe>,
-    error: Option<String>,
+pub(crate) struct MonitorRound {
+    pub time: i64,
+    pub results: Vec<WebsiteProbe>,
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup_ids: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -90,7 +89,7 @@ pub(crate) struct MonitorSnapshot {
     next_at: Option<i64>,
     error: Option<String>,
     history_id: i64,
-    rounds: Option<Vec<MonitorRound>>,
+    last_at: Option<i64>,
 }
 
 pub(crate) struct WebsiteMonitor {
@@ -157,22 +156,9 @@ impl WebsiteMonitor {
                     options.mode(0o600);
                 }
                 options.open(&path).map_err(|error| error.to_string())?;
-                let conn = Connection::open(path).map_err(|error| error.to_string())?;
-                conn.execute_batch(
-                    "
-                    CREATE TABLE IF NOT EXISTS monitor (
-                        id INTEGER PRIMARY KEY CHECK (id = 1),
-                        payload TEXT NOT NULL
-                    );
-                    CREATE TABLE IF NOT EXISTS rounds (
-                        id INTEGER PRIMARY KEY,
-                        website TEXT NOT NULL,
-                        payload TEXT NOT NULL
-                    );
-                    CREATE INDEX IF NOT EXISTS rounds_website ON rounds(website, id);
-                ",
-                )
-                .map_err(|error| error.to_string())?;
+                let mut conn = Connection::open(path).map_err(|error| error.to_string())?;
+                monitor_history::initialize(&mut conn, now_ms())
+                    .map_err(|error| error.to_string())?;
                 *guard = Some(conn);
             }
             action(guard.as_mut().expect("database initialized"))
@@ -181,42 +167,16 @@ impl WebsiteMonitor {
         .map_err(|error| format!("Monitoring database unavailable: {error}"))?
     }
 
-    pub(crate) async fn snapshot(
-        &self,
-        known_history: Option<i64>,
-    ) -> Result<MonitorSnapshot, String> {
+    pub(crate) async fn snapshot(&self) -> Result<MonitorSnapshot, String> {
         let checking = self.checking.load(Ordering::Relaxed);
         self.with_db(move |database| {
             let state = load_state(database)?;
-            let history_id: i64 = database
-                .query_row(
-                    "SELECT COALESCE(MAX(id), 0) FROM rounds WHERE website = ?1",
-                    [&state.config.url],
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?;
-            let rounds = if known_history == Some(history_id) {
-                None
-            } else {
-                let mut query = database.prepare(
-                    "SELECT id, payload FROM rounds WHERE website = ?1 ORDER BY id DESC LIMIT ?2"
-                ).map_err(|error| error.to_string())?;
-                let rows = query
-                    .query_map(params![state.config.url, HISTORY_LIMIT], |row| {
-                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                    })
-                    .map_err(|error| error.to_string())?;
-                let mut rounds = Vec::with_capacity(HISTORY_LIMIT as usize);
-                for row in rows {
-                    let (id, payload) = row.map_err(|error| error.to_string())?;
-                    let mut round: MonitorRound =
-                        serde_json::from_str(&payload).map_err(|error| error.to_string())?;
-                    round.id = Some(id);
-                    rounds.push(round);
-                }
-                rounds.reverse();
-                Some(rounds)
-            };
+            let latest = database.query_row(
+                "SELECT id, time FROM rounds WHERE website = ?1 AND time >= ?2 ORDER BY id DESC LIMIT 1",
+                params![state.config.url, now_ms() - RETENTION_MS],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional().map_err(|error| error.to_string())?;
+            let (history_id, last_at) = latest.map_or((0, None), |(id, time)| (id, Some(time)));
             Ok(MonitorSnapshot {
                 config: state.config,
                 mode: state.mode,
@@ -224,8 +184,15 @@ impl WebsiteMonitor {
                 next_at: state.next_at,
                 error: state.error,
                 history_id,
-                rounds,
+                last_at,
             })
+        }).await
+    }
+
+    pub(crate) async fn history(&self, request: HistoryRequest) -> Result<MonitorHistory, String> {
+        self.with_db(move |database| {
+            let state = load_state(database)?;
+            monitor_history::load(database, &state.config, request, now_ms())
         })
         .await
     }
@@ -277,6 +244,9 @@ impl WebsiteMonitor {
             }
             state.error.clone_from(&round.error);
             let period = i64::from(state.config.interval) * 1000;
+            let gap_from = state.next_at.filter(|due| {
+                state.mode == MonitorMode::Repeat && round.time.saturating_sub(*due) >= period
+            });
             let elapsed = now_ms().saturating_sub(round.time).max(0);
             state.next_at = if state.mode == MonitorMode::Repeat {
                 Some(round.time + period * (1 + elapsed / period))
@@ -286,22 +256,31 @@ impl WebsiteMonitor {
             };
             let payload = serde_json::to_string(&round).map_err(|error| error.to_string())?;
             tx.execute(
-                "INSERT INTO rounds (website, payload) VALUES (?1, ?2)",
-                params![state.config.url, payload],
-            ).map_err(|error| error.to_string())?;
-            tx.execute(
-                "DELETE FROM rounds WHERE id < (SELECT id FROM rounds ORDER BY id DESC LIMIT 1 OFFSET ?1)",
-                [RETAINED_ROUNDS - 1],
-            ).map_err(|error| error.to_string())?;
+                "INSERT INTO rounds (website, time, gap_from, payload) VALUES (?1, ?2, ?3, ?4)",
+                params![state.config.url, round.time, gap_from, payload],
+            )
+            .map_err(|error| error.to_string())?;
             write_state(&tx, &state)?;
             tx.commit().map_err(|error| error.to_string())
-        }).await
+        })
+        .await
     }
 
     pub(crate) async fn run(&self, runtime: &LuminaRuntime) {
         let mut shutdown = runtime.shutdown_tx.subscribe();
+        let mut maintenance_at = 0;
         while !*shutdown.borrow() {
-            let state = match self.with_db(|database| load_state(database)).await {
+            let maintain = now_ms() >= maintenance_at;
+            let state = match self
+                .with_db(move |database| {
+                    if maintain {
+                        monitor_history::prune(database, now_ms())
+                            .map_err(|error| error.to_string())?;
+                    }
+                    load_state(database)
+                })
+                .await
+            {
                 Ok(state) => state,
                 Err(error) => {
                     eprintln!("Website monitor database: {error}");
@@ -311,10 +290,14 @@ impl WebsiteMonitor {
                     }
                 }
             };
+            if maintain {
+                maintenance_at = now_ms() + 60 * 60 * 1000;
+            }
             let Some(due) = state.next_at else {
                 tokio::select! {
                     _ = shutdown.changed() => break,
                     _ = self.changed.notified() => continue,
+                    _ = tokio::time::sleep(Duration::from_secs(3600)) => continue,
                 }
             };
             let remaining = due.saturating_sub(now_ms());
@@ -322,7 +305,7 @@ impl WebsiteMonitor {
                 tokio::select! {
                     _ = shutdown.changed() => break,
                     _ = self.changed.notified() => continue,
-                    _ = tokio::time::sleep(Duration::from_millis(remaining as u64)) => continue,
+                    _ = tokio::time::sleep(Duration::from_millis(remaining.min(5_000) as u64)) => continue,
                 }
             }
 
@@ -332,7 +315,7 @@ impl WebsiteMonitor {
                 biased;
                 _ = shutdown.changed() => None,
                 _ = self.changed.notified() => None,
-                result = runtime.probe_website(&state.config.url, state.config.setup_ids) => Some(result),
+                result = runtime.probe_website(&state.config.url, state.config.setup_ids.clone()) => Some(result),
             };
             self.checking.store(false, Ordering::Relaxed);
             if let Some(result) = result {
@@ -344,10 +327,10 @@ impl WebsiteMonitor {
                     .save_round(
                         state.revision,
                         MonitorRound {
-                            id: None,
                             time,
                             results,
                             error,
+                            setup_ids: state.config.setup_ids,
                         },
                     )
                     .await
@@ -395,8 +378,8 @@ mod tests {
         async fn await_rounds(runtime: &LuminaRuntime, amount: usize) -> MonitorSnapshot {
             tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
-                    let snapshot = runtime.website_monitor.snapshot(None).await.unwrap();
-                    if snapshot.rounds.as_ref().unwrap().len() >= amount {
+                    let snapshot = runtime.website_monitor.snapshot().await.unwrap();
+                    if snapshot.history_id >= amount as i64 {
                         break snapshot;
                     }
                     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -407,23 +390,16 @@ mod tests {
         }
         let first_snapshot = await_rounds(&first, 1).await;
         assert_eq!(first_snapshot.mode, MonitorMode::Repeat);
-        assert!(first
-            .website_monitor
-            .snapshot(Some(first_snapshot.history_id))
-            .await
-            .unwrap()
-            .rounds
-            .is_none());
         first.shutdown_tx.send(true).unwrap();
         first_worker.await.unwrap();
         drop(first);
 
         let restarted = Arc::new(LuminaRuntime::init(folder.clone()).unwrap());
-        let restored = restarted.website_monitor.snapshot(None).await.unwrap();
+        let restored = restarted.website_monitor.snapshot().await.unwrap();
         assert_eq!(restored.config.setup_ids, [setup_id]);
         assert_eq!(restored.config.interval, 30);
         assert_eq!(restored.mode, MonitorMode::Repeat);
-        assert_eq!(restored.rounds.unwrap().len(), 1);
+        assert_eq!(restored.history_id, 1);
         restarted
             .website_monitor
             .with_db(|database| {
@@ -442,9 +418,9 @@ mod tests {
         drop(restarted);
 
         let reopened = WebsiteMonitor::new(folder.join("monitoring.sqlite3"));
-        let snapshot = reopened.snapshot(None).await.unwrap();
+        let snapshot = reopened.snapshot().await.unwrap();
         assert_eq!(snapshot.mode, MonitorMode::Idle);
-        assert_eq!(snapshot.rounds.unwrap().len(), 2);
+        assert_eq!(snapshot.history_id, 2);
         drop(reopened);
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -467,17 +443,17 @@ mod tests {
             .save_round(
                 revision,
                 MonitorRound {
-                    id: None,
                     time: now_ms(),
                     results: Vec::new(),
                     error: None,
+                    setup_ids: Vec::new(),
                 },
             )
             .await
             .unwrap();
-        let snapshot = monitor.snapshot(None).await.unwrap();
+        let snapshot = monitor.snapshot().await.unwrap();
         assert_eq!(snapshot.mode, MonitorMode::Idle);
-        assert!(snapshot.rounds.unwrap().is_empty());
+        assert_eq!(snapshot.history_id, 0);
         drop(monitor);
         std::fs::remove_dir_all(folder).unwrap();
     }

@@ -21,5 +21,6 @@ pub mod xray_config;
 
 pub use runtime::LuminaRuntime;
 
+mod monitor_history;
 mod monitor_state;
 mod website_monitor;

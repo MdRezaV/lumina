@@ -163,25 +163,30 @@ export interface SpeedTestProgress {
   lastError?: string | null;
 }
 
-export interface WebsiteProbe {
-  setupId: string;
-  status: "responding" | "httpError" | "unreachable" | "disconnected" | "busy";
-  latencyMs: number | null;
-  statusCode: number | null;
-  error: string | null;
-}
-
 export interface MonitorConfig {
   url: string;
   interval: number;
   setupIds: string[];
 }
 
-export interface MonitorRound {
-  id: number;
-  time: number;
-  results: WebsiteProbe[];
-  error: string | null;
+export interface MonitorBucket {
+  success: number;
+  httpErrors: number;
+  unreachable: number;
+  offline: number;
+  skipped: number;
+  checkErrors: number;
+  latencyCount: number;
+  latencyTotalMs: number;
+  minLatencyMs: number | null;
+  maxLatencyMs: number | null;
+  unobservedMs: number;
+  lastError: string | null;
+}
+
+export interface MonitorHistory {
+  historyId: number;
+  series: Record<string, Record<number, MonitorBucket>>;
 }
 
 export interface MonitorSnapshot {
@@ -191,7 +196,7 @@ export interface MonitorSnapshot {
   nextAt: number | null;
   error: string | null;
   historyId: number;
-  rounds: MonitorRound[] | null;
+  lastAt: number | null;
 }
 
 export interface LatencyTestResult {

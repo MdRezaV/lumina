@@ -420,6 +420,18 @@ async fn handle_command(
                 .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
             (Err(e), _) | (_, Err(e)) => Err(e),
         },
+        "website_monitor" if args["action"] == "history" => {
+            match serde_json::from_value(args["history"].clone()) {
+                Ok(request) => rt
+                    .website_monitor
+                    .history(request)
+                    .await
+                    .and_then(|history| {
+                        serde_json::to_value(history).map_err(|error| error.to_string())
+                    }),
+                Err(error) => Err(format!("Invalid monitor history request: {error}")),
+            }
+        }
         "website_monitor" => {
             use crate::monitor_state::{MonitorConfig, MonitorMode};
             let action = args.get("action").and_then(Value::as_str).unwrap_or("get");
@@ -440,13 +452,9 @@ async fn handle_command(
                 _ => Err("Unknown monitoring action.".into()),
             };
             match operation {
-                Ok(()) => rt
-                    .website_monitor
-                    .snapshot(args["knownHistory"].as_i64())
-                    .await
-                    .and_then(|snapshot| {
-                        serde_json::to_value(snapshot).map_err(|error| error.to_string())
-                    }),
+                Ok(()) => rt.website_monitor.snapshot().await.and_then(|snapshot| {
+                    serde_json::to_value(snapshot).map_err(|error| error.to_string())
+                }),
                 Err(error) => Err(error),
             }
         }
