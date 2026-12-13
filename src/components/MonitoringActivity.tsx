@@ -289,6 +289,25 @@ export function MonitoringActivity({
           <h2 className="font-heading text-lg font-semibold">Check activity</h2>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {canNavigate && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant="outline" size="icon-xs" aria-label="Previous period"
+                disabled={effectiveAnchor <= cutoff} onClick={() => navigate(-1)}><ChevronLeft /></Button>
+              <Input type={resolution === "minutely" ? "datetime-local" : "date"} aria-label="Jump to date"
+                className="h-7 w-auto max-w-full text-xs" min={localInputValue(cutoff, resolution === "minutely")}
+                max={localInputValue(now, resolution === "minutely")}
+                value={localInputValue(effectiveAnchor, resolution === "minutely")}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (!value) return;
+                  const timestamp = new Date(resolution === "minutely" ? value : `${value}T23:59:00`).getTime();
+                  if (Number.isFinite(timestamp)) setAnchor(timestamp >= now ? undefined : Math.max(timestamp, cutoff));
+                }} />
+              <Button type="button" variant="outline" size="icon-xs" aria-label="Next period"
+                disabled={anchor === undefined} onClick={() => navigate(1)}><ChevronRight /></Button>
+              <Button type="button" variant="ghost" size="xs" disabled={anchor === undefined} onClick={() => setAnchor(undefined)}>Latest</Button>
+            </div>
+          )}
           <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={resolution} aria-label="History resolution"
             onValueChange={(value) => {
               if (value) {
@@ -299,25 +318,6 @@ export function MonitoringActivity({
             }}>
             {RESOLUTIONS.map(({ value, label }) => <ToggleGroupItem key={value} value={value} className="px-2.5 data-[state=on]:border-input data-[state=on]:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground">{label}</ToggleGroupItem>)}
           </ToggleGroup>
-          {canNavigate && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="outline" size="icon-sm" aria-label="Previous period"
-                disabled={effectiveAnchor <= cutoff} onClick={() => navigate(-1)}><ChevronLeft /></Button>
-              <Input type={resolution === "minutely" ? "datetime-local" : "date"} aria-label="Jump to date"
-                className="w-auto max-w-full text-xs" min={localInputValue(cutoff, resolution === "minutely")}
-                max={localInputValue(now, resolution === "minutely")}
-                value={localInputValue(effectiveAnchor, resolution === "minutely")}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  if (!value) return;
-                  const timestamp = new Date(resolution === "minutely" ? value : `${value}T23:59:00`).getTime();
-                  if (Number.isFinite(timestamp)) setAnchor(timestamp >= now ? undefined : Math.max(timestamp, cutoff));
-                }} />
-              <Button type="button" variant="outline" size="icon-sm" aria-label="Next period"
-                disabled={anchor === undefined} onClick={() => navigate(1)}><ChevronRight /></Button>
-              <Button type="button" variant="ghost" size="sm" disabled={anchor === undefined} onClick={() => setAnchor(undefined)}>Latest</Button>
-            </div>
-          )}
         </div>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
