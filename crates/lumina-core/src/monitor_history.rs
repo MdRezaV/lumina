@@ -8,7 +8,7 @@ use crate::website_monitor::{WebsiteProbe, WebsiteProbeStatus};
 
 const MINUTE_MS: i64 = 60_000;
 const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
-pub(crate) const RETENTION_MS: i64 = 30 * DAY_MS;
+pub(crate) const RETENTION_MS: i64 = 90 * DAY_MS;
 const MAX_BUCKETS: usize = 168;
 
 pub(crate) fn initialize(database: &mut Connection, now: i64) -> rusqlite::Result<()> {
@@ -237,4 +237,27 @@ pub(crate) fn load(
         consume(id, time, gap_from, payload)?;
     }
     Ok(history)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retains_ninety_days_and_prunes_older_rounds() {
+        let mut database = Connection::open_in_memory().unwrap();
+        let now = 100 * DAY_MS;
+        initialize(&mut database, now).unwrap();
+        for age in [29, 60, 89, 91] {
+            database.execute(
+                "INSERT INTO rounds (website, time, payload) VALUES ('https://example.com/', ?1, '{}')",
+                [now - age * DAY_MS],
+            ).unwrap();
+        }
+        prune(&database, now).unwrap();
+        let retained: i64 = database
+            .query_row("SELECT count(*) FROM rounds", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(retained, 3);
+    }
 }
