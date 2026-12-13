@@ -945,6 +945,30 @@ impl GroupSwitchReceipt {
     }
 }
 
+fn record_group_choice(state: &mut CoreState, group: &str, member: &str) {
+    state
+        .live_choices
+        .insert(group.to_string(), member.to_string());
+    // The running core has an API override; record the equivalent default so
+    // recompiling the saved graph does not restart it solely for this choice.
+    if group.starts_with("xgroup-") {
+        if let Some(applied) = &mut state.applied {
+            for balancer in applied.config["routing"]["balancers"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                if balancer["tag"] == group
+                    && balancer["strategy"]["type"] == "random"
+                    && member.starts_with(&format!("{group}-member-"))
+                {
+                    balancer["selector"] = serde_json::json!([member]);
+                }
+            }
+        }
+    }
+}
+
 async fn restore_group_changes(
     core: &SharedCore,
     control: &Control,
@@ -962,7 +986,10 @@ async fn restore_group_changes(
         }
         drop(state);
         match control.current(group).await {
-            Some(current) if current == *previous => continue,
+            Some(current) if current == *previous => {
+                record_group_choice(&mut *core.lock().await, group, previous);
+                continue;
+            }
             Some(current) if current == *selected => {}
             Some(_) => {
                 // A health decision or another operation superseded this change.
@@ -975,10 +1002,7 @@ async fn restore_group_changes(
             }
         }
         if control.change(group, previous).await {
-            core.lock()
-                .await
-                .live_choices
-                .insert(group.clone(), previous.clone());
+            record_group_choice(&mut *core.lock().await, group, previous);
         } else {
             failures.push(format!("could not restore '{group}'"));
         }
@@ -1007,6 +1031,7 @@ async fn apply_group_targets(
     let mut changes = Vec::new();
     for (group, previous, selected) in planned {
         if previous == selected {
+            record_group_choice(&mut *core.lock().await, &group, &selected);
             continue;
         }
         let current = control.current(&group).await;
@@ -1034,10 +1059,7 @@ async fn apply_group_targets(
                 Err(rollback) => Err(format!("{error} Rollback was incomplete: {rollback}")),
             };
         }
-        core.lock()
-            .await
-            .live_choices
-            .insert(group.clone(), selected.clone());
+        record_group_choice(&mut *core.lock().await, &group, &selected);
         changes.push((group, previous, selected));
     }
     Ok(Some(GroupSwitchReceipt {
@@ -1105,7 +1127,30 @@ pub(crate) async fn switch_configured_group(
     apply_group_targets(core, control, targets).await
 }
 
-/// Changes an Xray automatic Group through its local routing service.
+/// Whether the running configuration exposes this Group as a live balancer.
+pub(crate) async fn has_xray_group_balancer(core: &SharedCore, aliases: &[String]) -> bool {
+    let state = core.lock().await;
+    state.applied.as_ref().is_some_and(|applied| {
+        applied.config["routing"]["balancers"]
+            .as_array()
+            .is_some_and(|balancers| {
+                balancers
+                    .iter()
+                    .filter_map(|balancer| balancer["tag"].as_str())
+                    .any(|tag| {
+                        aliases.iter().any(|alias| {
+                            tag == alias
+                                || tag
+                                    .strip_prefix(alias)
+                                    .and_then(|s| s.strip_prefix('-'))
+                                    .is_some_and(|s| s.parse::<usize>().is_ok())
+                        })
+                    })
+            })
+    })
+}
+
+/// Changes an Xray Group through its local routing service.
 pub(crate) async fn switch_xray_configured_group(
     core: &SharedCore,
     aliases: &[String],
@@ -1154,7 +1199,10 @@ pub(crate) async fn switch_xray_configured_group(
                 .iter()
                 .filter_map(|outbound| outbound["tag"].as_str())
                 .find(|tag| {
-                    selectors.iter().any(|prefix| tag.starts_with(prefix))
+                    (selectors.iter().any(|prefix| tag.starts_with(prefix))
+                        || (balancer["strategy"]["type"] == "random"
+                            && group.starts_with("xgroup-")
+                            && tag.starts_with(&format!("{group}-member-"))))
                         && (tag.ends_with(&format!("-{node_id}"))
                             || tag.rsplit_once('-').is_some_and(|(prefix, suffix)| {
                                 suffix.parse::<usize>().is_ok()

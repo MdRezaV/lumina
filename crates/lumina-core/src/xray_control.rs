@@ -194,6 +194,81 @@ mod tests {
         assert!(current_target(&[0xff]).is_none());
     }
 
+    // Fixed Groups can only use live selection if the routing service can
+    // override a balancer with a preloaded outbound outside its default selector.
+    async fn override_outside_selector(binary: std::ffi::OsString) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let folder =
+            std::env::temp_dir().join(format!("lumina-fixed-override-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("config.json");
+        let config = serde_json::json!({
+            "log": { "loglevel": "error" },
+            "api": { "tag": "api", "services": ["RoutingService"] },
+            "inbounds": [{ "tag": "api", "listen": "127.0.0.1", "port": port,
+                "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1" } }],
+            "outbounds": [
+                { "tag": "proxy-a", "protocol": "freedom", "settings": {} },
+                { "tag": "proxy-b", "protocol": "freedom", "settings": {} },
+                { "tag": "api", "protocol": "freedom", "settings": {} }
+            ],
+            "routing": { "rules": [{ "type": "field", "inboundTag": ["api"], "outboundTag": "api" }],
+                "balancers": [{ "tag": "fixed", "selector": ["proxy-a"], "strategy": { "type": "random" } }] }
+        });
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let mut child = tokio::process::Command::new(binary)
+            .arg("run")
+            .arg("-c")
+            .arg(&path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let controller = XrayControl::new(port);
+        let pid = child.id();
+        assert!(controller.change("fixed", "proxy-b").await);
+        assert_eq!(
+            controller.current("fixed").await.as_deref(),
+            Some("proxy-b")
+        );
+        assert!(controller.change("fixed", "proxy-a").await);
+        assert_eq!(
+            controller.current("fixed").await.as_deref(),
+            Some("proxy-a")
+        );
+        assert_eq!(child.id(), pid);
+        child.kill().await.unwrap();
+        child.wait().await.unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn xray_can_override_a_preloaded_outbound_outside_the_default_selector() {
+        if let Some(binary) = std::env::var_os("LUMINA_TEST_XRAY") {
+            override_outside_selector(binary).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn pattcore_can_override_a_preloaded_outbound_outside_the_default_selector() {
+        if let Some(binary) = std::env::var_os("LUMINA_TEST_PATTCORE") {
+            override_outside_selector(binary).await;
+        }
+    }
+
     #[tokio::test]
     async fn controls_a_real_xray_balancer_without_restarting() {
         let Some(bin) = std::env::var_os("LUMINA_TEST_XRAY") else {

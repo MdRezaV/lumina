@@ -1520,20 +1520,22 @@ mod tests {
         .await
         .unwrap();
         let controller = Control::new(api, core.lock().await.clash_secret.clone().unwrap());
-        tokio::time::timeout(Duration::from_secs(45), async {
+        // Benchmarks are deliberately spaced by 30 seconds and share one
+        // process-wide permit with the other real-core integration tests.
+        let benchmark_wait = tokio::time::timeout(Duration::from_secs(75), async {
             while slow_count.load(Ordering::Relaxed) == 0 || fast_count.load(Ordering::Relaxed) == 0
             {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
-        .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "both standby paths should be benchmarked: slow={}, fast={}",
-                slow_count.load(Ordering::Relaxed),
-                fast_count.load(Ordering::Relaxed)
-            )
-        });
+        .await;
+        assert!(
+            benchmark_wait.is_ok(),
+            "both standby paths should be benchmarked: slow={}, fast={}, logs={:?}",
+            slow_count.load(Ordering::Relaxed),
+            fast_count.load(Ordering::Relaxed),
+            core.lock().await.logs
+        );
         tokio::time::sleep(Duration::from_secs(3)).await;
         primary.store(1, Ordering::Relaxed);
         tokio::time::timeout(Duration::from_secs(8), async {
@@ -1627,14 +1629,22 @@ mod tests {
         .unwrap();
         let controller = Control::new_xray(api);
         assert!(controller.change("bal-id", "g-id-primary").await);
-        tokio::time::timeout(Duration::from_secs(45), async {
+        // Benchmarks are deliberately spaced by 30 seconds and share one
+        // process-wide permit with the other real-core integration tests.
+        let benchmark_wait = tokio::time::timeout(Duration::from_secs(75), async {
             while slow_count.load(Ordering::Relaxed) == 0 || fast_count.load(Ordering::Relaxed) == 0
             {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
-        .await
-        .expect("both standby paths should be benchmarked");
+        .await;
+        assert!(
+            benchmark_wait.is_ok(),
+            "both standby paths should be benchmarked: slow={}, fast={}, logs={:?}",
+            slow_count.load(Ordering::Relaxed),
+            fast_count.load(Ordering::Relaxed),
+            core.lock().await.logs
+        );
         tokio::time::sleep(Duration::from_secs(3)).await;
         failure.store(1, Ordering::Relaxed);
         tokio::time::timeout(Duration::from_secs(9), async {
@@ -1743,14 +1753,22 @@ mod tests {
         .unwrap();
         let controller = Control::new_xray(api);
         assert!(controller.change("bal-id", "g-id-primary").await);
-        tokio::time::timeout(Duration::from_secs(45), async {
+        // Benchmarks are deliberately spaced by 30 seconds and share one
+        // process-wide permit with the other real-core integration tests.
+        let benchmark_wait = tokio::time::timeout(Duration::from_secs(75), async {
             while slow_count.load(Ordering::Relaxed) == 0 || fast_count.load(Ordering::Relaxed) == 0
             {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
-        .await
-        .expect("both standby paths should be benchmarked");
+        .await;
+        assert!(
+            benchmark_wait.is_ok(),
+            "both standby paths should be benchmarked: slow={}, fast={}, logs={:?}",
+            slow_count.load(Ordering::Relaxed),
+            fast_count.load(Ordering::Relaxed),
+            core.lock().await.logs
+        );
         tokio::time::sleep(Duration::from_secs(3)).await;
         failure.store(1, Ordering::Relaxed);
         tokio::time::timeout(Duration::from_secs(9), async {

@@ -2436,15 +2436,31 @@ impl<'a> XrayCompiler<'a> {
                                 matches!(source.data, GraphNodeData::Balancer { .. })
                             })
                 });
-                let selectable = *kind != GroupKind::Select
-                    && !as_balancer_member
+                let selectable = !as_balancer_member
                     && candidates.len() > 1
                     && outgoing_traffic_edge(self.graph, node_id, "next").is_none();
                 if selectable {
                     let balancer = self.unique_tag(&format!("xgroup-{}", node.id));
                     let prefix = format!("{balancer}-member-");
-                    for candidate in &candidates {
-                        let tag = self.unique_tag(&format!("{prefix}{}", candidate.id));
+                    let fixed = *kind == GroupKind::Select;
+                    let selected_id = candidates[0].id.clone();
+                    let mut ordered = candidates.clone();
+                    if fixed {
+                        ordered.sort_by(|a, b| a.id.cmp(&b.id));
+                    }
+                    let mut selected_tag = None;
+                    for candidate in &ordered {
+                        // A length prefix makes fixed member tags prefix-free,
+                        // as Xray treats every selector as a prefix.
+                        let name = if fixed {
+                            format!("{prefix}{:08x}-{}", candidate.id.len(), candidate.id)
+                        } else {
+                            format!("{prefix}{}", candidate.id)
+                        };
+                        let tag = self.unique_tag(&name);
+                        if candidate.id == selected_id {
+                            selected_tag = Some(tag.clone());
+                        }
                         self.outbounds.push(build_xray_node_outbound(
                             &tag,
                             candidate,
@@ -2454,12 +2470,34 @@ impl<'a> XrayCompiler<'a> {
                         )?);
                         self.configured_nodes.insert(candidate.id.clone());
                     }
-                    self.needs_observatory = true;
-                    self.observatory_selectors.push(prefix.clone());
-                    self.balancers.push(json!({
-                        "tag": balancer, "selector": [prefix], "fallbackTag": "block",
-                        "strategy": { "type": "leastPing" }
-                    }));
+                    if fixed {
+                        let selected = selected_tag.expect("selectable groups have members");
+                        // Xray selectors are prefixes. Do not allow a fixed
+                        // selection to silently include another outbound.
+                        let matching = self
+                            .outbounds
+                            .iter()
+                            .filter(|out| {
+                                out["tag"]
+                                    .as_str()
+                                    .is_some_and(|tag| tag.starts_with(&selected))
+                            })
+                            .count();
+                        if matching != 1 {
+                            return Err("Fixed Group member tags are ambiguous in Xray.".into());
+                        }
+                        self.balancers.push(json!({
+                            "tag": balancer, "selector": [selected], "fallbackTag": "block",
+                            "strategy": { "type": "random" }
+                        }));
+                    } else {
+                        self.needs_observatory = true;
+                        self.observatory_selectors.push(prefix.clone());
+                        self.balancers.push(json!({
+                            "tag": balancer, "selector": [prefix], "fallbackTag": "block",
+                            "strategy": { "type": "leastPing" }
+                        }));
+                    }
                     self.balancer_tags.insert(balancer.clone());
                     is_balancer = true;
                     balancer
@@ -2902,6 +2940,12 @@ pub fn compile_graph_to_xray(
         dns_obj["hosts"] = json!(compiler.dns_hosts);
     }
 
+    let has_fixed_balancer = compiler.balancers.iter().any(|balancer| {
+        balancer["tag"]
+            .as_str()
+            .is_some_and(|tag| tag.starts_with("xgroup-"))
+            && balancer["strategy"]["type"] == "random"
+    });
     let mut routing_obj = json!({
         "domainStrategy": domain_strategy,
         "rules": route_rules
@@ -2926,6 +2970,20 @@ pub fn compile_graph_to_xray(
         "outbounds": compiler.outbounds,
         "routing": routing_obj
     });
+    if has_fixed_balancer {
+        cfg["api"]["services"]
+            .as_array_mut()
+            .expect("API services")
+            .push(json!("RoutingService"));
+    }
+    if has_fixed_balancer && compiler.observatory_selectors.is_empty() {
+        // Xray requires an observatory for a balancer fallback, even with a
+        // random strategy. This sentinel matches no outbound and sends no probes.
+        compiler
+            .observatory_selectors
+            .push("lumina-unused-observatory-".to_string());
+        compiler.needs_observatory = true;
+    }
     if compiler.needs_observatory && !compiler.observatory_selectors.is_empty() {
         cfg["observatory"] = json!({
             "subjectSelector": compiler.observatory_selectors,

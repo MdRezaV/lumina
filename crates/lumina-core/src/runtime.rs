@@ -13,10 +13,10 @@ use crate::auth::AuthManager;
 use crate::config_gen::{effective_listen_addr, generate_singbox_config, node_tag};
 use crate::core_manager::{
     close_all_clash_connections, close_clash_connection, download_core_binary, emit_status,
-    fetch_clash_connections, find_core_binary, get_core_info as query_core_info, push_log,
-    recover_exited_core, start_core, stop_core, switch_active_proxy,
-    switch_active_proxy_with_secret, switch_configured_group, switch_xray_configured_group,
-    CoreState, EventSender, SharedCore,
+    fetch_clash_connections, find_core_binary, get_core_info as query_core_info,
+    has_xray_group_balancer, push_log, recover_exited_core, start_core, stop_core,
+    switch_active_proxy, switch_active_proxy_with_secret, switch_configured_group,
+    switch_xray_configured_group, CoreState, EventSender, SharedCore,
 };
 use crate::graph::{
     active_group_ids_for_connected_setups, compile_graph_to_singbox, compile_graph_to_xray,
@@ -4306,12 +4306,16 @@ impl LuminaRuntime {
                     switch_xray_configured_group(&core, &xray_aliases, &node.id).await
                 }
                 CoreType::Xray | CoreType::PattCore if group.kind == GroupKind::Select => {
-                    match self.connect_setup(&id).await {
-                        Ok(()) => {
-                            reloaded_setups.push(id.clone());
-                            Ok(None)
+                    if has_xray_group_balancer(&core, &xray_aliases).await {
+                        switch_xray_configured_group(&core, &xray_aliases, &node.id).await
+                    } else {
+                        match self.connect_setup(&id).await {
+                            Ok(()) => {
+                                reloaded_setups.push(id.clone());
+                                Ok(None)
+                            }
+                            Err(error) => Err(error),
                         }
-                        Err(error) => Err(error),
                     }
                 }
                 _ => Err(
@@ -5712,6 +5716,266 @@ mod tests {
     async fn fixed_pattcore_group_rolls_back_earlier_setup_after_later_failure() {
         if let Some(binary) = std::env::var_os("LUMINA_TEST_PATTCORE") {
             fixed_group_rollback(binary, CoreType::PattCore).await;
+        }
+    }
+
+    async fn fixed_group_vless_fixture(body: &'static str) -> (u16, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let read = async {
+                        let mut header = [0u8; 18];
+                        socket.read_exact(&mut header).await.ok()?;
+                        let mut addons = vec![0; header[17] as usize];
+                        socket.read_exact(&mut addons).await.ok()?;
+                        let mut target = [0u8; 4];
+                        socket.read_exact(&mut target).await.ok()?;
+                        let len = match target[3] {
+                            1 => 4,
+                            2 => usize::from(socket.read_u8().await.ok()?),
+                            3 => 16,
+                            _ => return None,
+                        };
+                        let mut address = vec![0; len];
+                        socket.read_exact(&mut address).await.ok()?;
+                        let mut request = Vec::new();
+                        while let Ok(byte) = socket.read_u8().await {
+                            request.push(byte);
+                            if request.ends_with(b"\r\n\r\n") {
+                                return Some(request.windows(5).any(|bytes| bytes == b"/hold"));
+                            }
+                            if request.len() > 8192 {
+                                return None;
+                            }
+                        }
+                        None
+                    };
+                    let Ok(Some(hold)) = tokio::time::timeout(Duration::from_secs(3), read).await
+                    else {
+                        return;
+                    };
+                    if hold {
+                        if socket.write_all(b"\0\0HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nfirst").await.is_ok() {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            let _ = socket.write_all(b"later").await;
+                        }
+                        return;
+                    }
+                    let response = format!(
+                        "\0\0HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (port, task)
+    }
+
+    async fn fixed_graph_group_switches_live(binary: std::ffi::OsString, core_type: CoreType) {
+        let dir = temp_dir("fixed-graph-live-switch");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        let (first_port, first_server) = fixed_group_vless_fixture("first").await;
+        let (second_port, second_server) = fixed_group_vless_fixture("second").await;
+        let mut first = node("first", "First");
+        first.server = "127.0.0.1".into();
+        first.port = first_port;
+        first.uuid_or_password = "37ec4a68-c6fa-4a16-8dad-6e1033d2bb80".into();
+        let mut second = first.clone();
+        second.id = "second".into();
+        second.name = "Second".into();
+        second.port = second_port;
+        rt.profiles
+            .lock()
+            .await
+            .push(profile(vec![first, second.clone()]));
+        let group = rt
+            .create_group("Fixed".into(), GroupKind::Select, vec!["p1".into()])
+            .await
+            .unwrap();
+        {
+            let mut settings = rt.settings.lock().await;
+            settings.core_type = core_type.clone();
+            match core_type {
+                CoreType::Xray => {
+                    settings.custom_xray_path = Some(binary.to_string_lossy().into_owned())
+                }
+                CoreType::PattCore => {
+                    settings.custom_pattcore_path = Some(binary.to_string_lossy().into_owned())
+                }
+                _ => unreachable!(),
+            }
+            settings.proxy_mode = ProxyMode::ProxyOnly;
+        }
+        let sockets: Vec<_> = (0..3)
+            .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+            .collect();
+        let ports: Vec<_> = sockets
+            .iter()
+            .map(|s| s.local_addr().unwrap().port())
+            .collect();
+        drop(sockets);
+        let setup = Setup {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            default: false,
+            group_id: Some(group.group.id.clone()),
+            mixed_port: ports[0],
+            http_port: ports[1],
+            clash_api_port: ports[2],
+            region_preset: RegionPreset::Global,
+            ..Setup::default()
+        };
+        *rt.setups.lock().await = vec![setup.clone()];
+        let graph: RoutingGraph = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "input", "x": 0, "y": 0, "data": { "kind": "setup", "setupId": setup.id } },
+                { "id": "fixed", "x": 1, "y": 0, "data": { "kind": "group", "groupId": group.group.id, "name": "Fixed", "groupKind": "select" } },
+                { "id": "profile", "x": 0, "y": 1, "data": { "kind": "subscription", "profileId": "p1" } }
+            ],
+            "edges": [
+                { "id": "traffic", "source": "input", "sourceHandle": "out", "target": "fixed", "targetHandle": "in", "kind": "traffic" },
+                { "id": "member", "source": "profile", "sourceHandle": "pool", "target": "fixed", "targetHandle": "members", "kind": "member" }
+            ]
+        })).unwrap();
+        *rt.graph.lock().await = graph;
+        rt.connect_setup(&setup.id).await.unwrap();
+        let core = rt.core_for(&setup.id).await;
+        let original_pid = core
+            .lock()
+            .await
+            .child
+            .as_ref()
+            .and_then(tokio::process::Child::id)
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{}", ports[1])).unwrap())
+            .pool_max_idle_per_host(0)
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        assert_eq!(
+            client
+                .get("http://fixture.invalid/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "first"
+        );
+        // Keep an HTTP response in flight while changing the selected member.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut existing = tokio::net::TcpStream::connect(("127.0.0.1", ports[1]))
+            .await
+            .unwrap();
+        existing.write_all(b"GET http://fixture.invalid/hold HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(
+                tokio::time::timeout(Duration::from_secs(3), existing.read_u8())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+            assert!(header.len() < 8192);
+        }
+        let mut first_half = [0u8; 5];
+        existing.read_exact(&mut first_half).await.unwrap();
+        assert_eq!(&first_half, b"first");
+        rt.select_group_member(group.group.id.clone(), node_fingerprint(&second))
+            .await
+            .unwrap();
+        let mut second_half = [0u8; 5];
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            existing.read_exact(&mut second_half),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            &second_half, b"later",
+            "an established response was interrupted by the switch"
+        );
+        assert_eq!(
+            client
+                .get("http://fixture.invalid/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "second"
+        );
+        let state = core.lock().await;
+        assert_eq!(state.connection.status, ConnectionStatus::Connected);
+        assert_eq!(
+            state.child.as_ref().and_then(tokio::process::Child::id),
+            Some(original_pid)
+        );
+        drop(state);
+        let controller = crate::health::Control::new_xray(ports[2]);
+        assert_eq!(
+            controller.current("xgroup-fixed").await.as_deref(),
+            Some("xgroup-fixed-member-00000006-second")
+        );
+        // Reapplying the unchanged graph must retain the same process and choice.
+        rt.connect_setup(&setup.id).await.unwrap();
+        assert_eq!(
+            core.lock()
+                .await
+                .child
+                .as_ref()
+                .and_then(tokio::process::Child::id),
+            Some(original_pid)
+        );
+        assert_eq!(
+            controller.current("xgroup-fixed").await.as_deref(),
+            Some("xgroup-fixed-member-00000006-second")
+        );
+        // A broken override must never send the request directly to its target.
+        let direct_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct_port = direct_listener.local_addr().unwrap().port();
+        assert!(controller.change("xgroup-fixed", "missing-outbound").await);
+        let mut direct_accept = tokio::spawn(async move { direct_listener.accept().await });
+        let result = client
+            .get(format!("http://127.0.0.1:{direct_port}/"))
+            .send()
+            .await;
+        assert!(result.is_err() || !result.unwrap().status().is_success());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut direct_accept)
+                .await
+                .is_err(),
+            "failed Group bypassed to direct"
+        );
+        direct_accept.abort();
+        rt.disconnect_setup(&setup.id).await.unwrap();
+        first_server.abort();
+        second_server.abort();
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn fixed_graph_group_switches_live_on_xray() {
+        if let Some(binary) = std::env::var_os("LUMINA_TEST_XRAY") {
+            fixed_graph_group_switches_live(binary, CoreType::Xray).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn fixed_graph_group_switches_live_on_pattcore() {
+        if let Some(binary) = std::env::var_os("LUMINA_TEST_PATTCORE") {
+            fixed_graph_group_switches_live(binary, CoreType::PattCore).await;
         }
     }
 
