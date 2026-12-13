@@ -31,6 +31,17 @@ const TONES = {
   gap: "border-dashed border-muted-foreground/70 bg-muted",
   empty: "border-hairline bg-muted/45",
 };
+const RESOLUTION_KEY = "lumina.monitoring.resolution";
+
+function savedResolution(): Resolution {
+  try {
+    const saved = window.localStorage.getItem(RESOLUTION_KEY);
+    return RESOLUTIONS.find(({ value }) => value === saved)?.value ?? "daily";
+  } catch {
+    return "daily";
+  }
+}
+
 const LEGEND = [
   ["healthy", "All passed"], ["mixed", "Mostly passed"], ["degraded", "Mostly failed"],
   ["failed", "All failed"], ["gap", "No observation"], ["empty", "No checks"],
@@ -129,7 +140,7 @@ function BucketDetails({ start, end, bucket, recent }: { start: number; end: num
     ["Setup offline", bucket.offline], ["Skipped", bucket.skipped], ["Check errors", bucket.checkErrors],
   ].filter(([, count]) => Number(count) > 0);
   return (
-    <div className="flex min-h-33 flex-col gap-2 rounded-md border border-hairline bg-field/45 px-3 py-3 text-xs">
+    <div className="flex min-w-0 flex-col gap-2 rounded-md bg-field/60 px-3 py-2.5 text-xs">
       <div className="flex flex-wrap justify-between gap-x-4 gap-y-1">
         <p className="font-medium text-foreground">{fullDate.formatRange(start, end)}</p>
         {recent && <span className="text-muted-foreground">In progress</span>}
@@ -182,7 +193,7 @@ function SetupMatrix({
   const active = hovered !== undefined && starts.includes(hovered) ? hovered : selected;
   const activeIndex = starts.indexOf(active);
   const weekly = resolution === "weekly";
-  const step = weekly ? 1 : resolution === "daily" ? 7 : resolution === "hourly" ? 7 : 10;
+  const step = weekly ? 1 : 7;
   const padding = resolution === "daily" ? mondayOffset(starts[0]) : 0;
 
   useEffect(() => {
@@ -201,10 +212,12 @@ function SetupMatrix({
   }
 
   return (
-    <Card className="min-w-0 gap-3 p-4 sm:p-5">
+    <Card className="min-w-0 gap-3 p-4">
       <h3 className="break-words font-heading text-base font-semibold">{name}</h3>
-      <div ref={viewport} className="overflow-x-auto px-1 pb-2 pt-1">
-        <div className="flex w-max min-w-full justify-between gap-4 pb-2 text-[11px] text-muted-foreground">
+      <div className="grid min-w-0 items-start gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(15rem,0.8fr)]">
+      <div ref={viewport} className="min-w-0 overflow-x-auto px-1 pb-1 pt-1">
+        <div className="w-max">
+        <div className="flex w-full justify-between gap-4 pb-2 text-[11px] text-muted-foreground">
           <span>{resolution === "minutely" ? localTime.format(starts[0]) : dateFormat.format(starts[0])}</span>
           <span>{resolution === "minutely" ? localTime.format(edges[edges.length - 1]) : dateFormat.format(Math.min(now, edges[edges.length - 1] - 1))}</span>
         </div>
@@ -242,7 +255,9 @@ function SetupMatrix({
           </div>
         </div>
       </div>
+      </div>
       <BucketDetails start={active} end={edges[activeIndex + 1]} bucket={series?.[active]} recent={edges[activeIndex + 1] > now} />
+      </div>
     </Card>
   );
 }
@@ -254,7 +269,7 @@ export function MonitoringActivity({
   setups: SetupView[];
   serverUrl: string;
 }) {
-  const [resolution, setResolution] = useState<Resolution>("daily");
+  const [resolution, setResolution] = useState<Resolution>(savedResolution);
   const [anchor, setAnchor] = useState<number>();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -275,7 +290,7 @@ export function MonitoringActivity({
   }
 
   return (
-    <section className="flex min-w-0 flex-col gap-4" aria-label="Website check activity">
+    <section className="flex min-w-0 flex-col gap-3" aria-label="Website check activity">
       <div className="flex min-w-0 flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <h2 className="font-heading text-lg font-semibold">Check activity</h2>
@@ -283,9 +298,13 @@ export function MonitoringActivity({
             <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" /><span className="break-all">{website}</span>
           </p>}
         </div>
-        <ToggleGroup type="single" size="sm" variant="outline" value={resolution} aria-label="History resolution"
+        <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={resolution} aria-label="History resolution"
           onValueChange={(value) => {
-            if (value) { setResolution(value as Resolution); setAnchor(undefined); }
+            if (value) {
+              setResolution(value as Resolution);
+              setAnchor(undefined);
+              try { window.localStorage.setItem(RESOLUTION_KEY, value); } catch { /* Preferences can be unavailable. */ }
+            }
           }}>
           {RESOLUTIONS.map(({ value, label }) => <ToggleGroupItem key={value} value={value} className="px-2.5">{label}</ToggleGroupItem>)}
         </ToggleGroup>
@@ -315,7 +334,7 @@ export function MonitoringActivity({
       </div>
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       {website && ids.length > 0 ? (
-        <div aria-busy={!history && !error} className="grid min-w-0 grid-cols-1 gap-4 min-[1320px]:grid-cols-2">
+        <div aria-busy={!history && !error} className="grid min-w-0 grid-cols-1 items-start gap-3">
           {ids.map((id) => (
             <SetupMatrix key={`${serverUrl}:${website}:${id}:${resolution}`} name={setups.find((setup) => setup.id === id)?.name ?? "Removed Setup"}
               edges={edges} series={history?.series[id]} resolution={resolution} now={now} />
