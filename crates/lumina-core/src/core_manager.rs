@@ -945,25 +945,37 @@ impl GroupSwitchReceipt {
     }
 }
 
+fn fixed_group_member_prefix(balancer: &serde_json::Value, group: &str) -> Option<String> {
+    if balancer["strategy"]["type"] != "random" {
+        return None;
+    }
+    if group.starts_with("xgroup-") {
+        return Some(format!("{group}-member-"));
+    }
+    let id = group.strip_prefix("bal-")?;
+    let selector = balancer["selector"].as_array()?.first()?.as_str()?;
+    [format!("g-{id}-"), format!("chain-{id}-")]
+        .into_iter()
+        .find(|prefix| selector.starts_with(prefix))
+}
+
 fn record_group_choice(state: &mut CoreState, group: &str, member: &str) {
     state
         .live_choices
         .insert(group.to_string(), member.to_string());
     // The running core has an API override; record the equivalent default so
     // recompiling the saved graph does not restart it solely for this choice.
-    if group.starts_with("xgroup-") {
-        if let Some(applied) = &mut state.applied {
-            for balancer in applied.config["routing"]["balancers"]
-                .as_array_mut()
-                .into_iter()
-                .flatten()
+    if let Some(applied) = &mut state.applied {
+        for balancer in applied.config["routing"]["balancers"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if balancer["tag"] == group
+                && fixed_group_member_prefix(balancer, group)
+                    .is_some_and(|prefix| member.starts_with(&prefix))
             {
-                if balancer["tag"] == group
-                    && balancer["strategy"]["type"] == "random"
-                    && member.starts_with(&format!("{group}-member-"))
-                {
-                    balancer["selector"] = serde_json::json!([member]);
-                }
+                balancer["selector"] = serde_json::json!([member]);
             }
         }
     }
@@ -1200,9 +1212,8 @@ pub(crate) async fn switch_xray_configured_group(
                 .filter_map(|outbound| outbound["tag"].as_str())
                 .find(|tag| {
                     (selectors.iter().any(|prefix| tag.starts_with(prefix))
-                        || (balancer["strategy"]["type"] == "random"
-                            && group.starts_with("xgroup-")
-                            && tag.starts_with(&format!("{group}-member-"))))
+                        || fixed_group_member_prefix(balancer, group)
+                            .is_some_and(|prefix| tag.starts_with(&prefix)))
                         && (tag.ends_with(&format!("-{node_id}"))
                             || tag.rsplit_once('-').is_some_and(|(prefix, suffix)| {
                                 suffix.parse::<usize>().is_ok()

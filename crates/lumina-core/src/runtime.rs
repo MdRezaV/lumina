@@ -5686,12 +5686,19 @@ mod tests {
         let state = good_core.lock().await;
         assert_eq!(state.connection.status, ConnectionStatus::Connected);
         assert_eq!(state.connection.active_node_id.as_deref(), Some("first"));
-        assert_ne!(
+        assert_eq!(
             state.child.as_ref().and_then(tokio::process::Child::id),
-            Some(original_pid),
-            "the first Setup must have been reloaded before rollback"
+            Some(original_pid)
         );
         drop(state);
+        let control = crate::health::Control::new_xray(ports[2]);
+        assert_eq!(
+            control
+                .current(&format!("bal-{}", group.group.id))
+                .await
+                .as_deref(),
+            Some(format!("g-{}-00000005-first", group.group.id).as_str())
+        );
         let persisted = rt.storage.load_groups();
         assert!(persisted
             .iter()
@@ -5776,7 +5783,223 @@ mod tests {
         (port, task)
     }
 
-    async fn fixed_graph_group_switches_live(binary: std::ffi::OsString, core_type: CoreType) {
+    async fn fixed_group_vless_forwarder() -> (
+        u16,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let read = async {
+                        let mut header = [0u8; 18];
+                        socket.read_exact(&mut header).await.ok()?;
+                        let mut addons = vec![0; header[17] as usize];
+                        socket.read_exact(&mut addons).await.ok()?;
+                        let mut target = [0u8; 4];
+                        socket.read_exact(&mut target).await.ok()?;
+                        let port = u16::from_be_bytes([target[1], target[2]]);
+                        let host = match target[3] {
+                            1 => {
+                                let mut bytes = [0u8; 4];
+                                socket.read_exact(&mut bytes).await.ok()?;
+                                std::net::Ipv4Addr::from(bytes).to_string()
+                            }
+                            2 => {
+                                let len = socket.read_u8().await.ok()? as usize;
+                                let mut bytes = vec![0; len];
+                                socket.read_exact(&mut bytes).await.ok()?;
+                                String::from_utf8(bytes).ok()?
+                            }
+                            3 => {
+                                let mut bytes = [0u8; 16];
+                                socket.read_exact(&mut bytes).await.ok()?;
+                                std::net::Ipv6Addr::from(bytes).to_string()
+                            }
+                            _ => return None,
+                        };
+                        Some((host, port))
+                    };
+                    let Ok(Some((host, port))) =
+                        tokio::time::timeout(Duration::from_secs(3), read).await
+                    else {
+                        return;
+                    };
+                    let Ok(mut target) =
+                        tokio::net::TcpStream::connect((host.as_str(), port)).await
+                    else {
+                        return;
+                    };
+                    if socket.write_all(b"\0\0").await.is_err() {
+                        return;
+                    }
+                    seen.fetch_add(1, Ordering::Relaxed);
+                    let _ = tokio::io::copy_bidirectional(&mut socket, &mut target).await;
+                });
+            }
+        });
+        (port, count, task)
+    }
+
+    async fn fixed_legacy_chain_switches_live(binary: std::ffi::OsString, core_type: CoreType) {
+        let dir = temp_dir("fixed-legacy-chain");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        let (first_port, first_count, first_server) = fixed_group_vless_forwarder().await;
+        let (second_port, second_count, second_server) = fixed_group_vless_forwarder().await;
+        let (exit_port, exit_server) = fixed_group_vless_fixture("exit").await;
+        let mut first = node("first", "First");
+        first.server = "127.0.0.1".into();
+        first.port = first_port;
+        first.uuid_or_password = "37ec4a68-c6fa-4a16-8dad-6e1033d2bb80".into();
+        let mut second = first.clone();
+        second.id = "second".into();
+        second.name = "Second".into();
+        second.port = second_port;
+        let mut exit_node = first.clone();
+        exit_node.id = "exit".into();
+        exit_node.port = exit_port;
+        let mut exit_profile = profile(vec![exit_node]);
+        exit_profile.id = "exit-profile".into();
+        *rt.profiles.lock().await = vec![profile(vec![first, second.clone()]), exit_profile];
+        let group = rt
+            .create_group("Fixed".into(), GroupKind::Select, vec!["p1".into()])
+            .await
+            .unwrap();
+        {
+            let mut groups = rt.groups.lock().await;
+            let group = groups.iter_mut().find(|g| g.id == group.group.id).unwrap();
+            group.chain.status = ChainStatus::ExtraSecurity;
+            group.chain.extra_security_mode = ChainMode::Profile;
+            group.chain.extra_security_profile_id = Some("exit-profile".into());
+        }
+        {
+            let mut settings = rt.settings.lock().await;
+            settings.core_type = core_type.clone();
+            settings.proxy_mode = ProxyMode::ProxyOnly;
+            match core_type {
+                CoreType::Xray => {
+                    settings.custom_xray_path = Some(binary.to_string_lossy().into_owned())
+                }
+                CoreType::PattCore => {
+                    settings.custom_pattcore_path = Some(binary.to_string_lossy().into_owned())
+                }
+                _ => unreachable!(),
+            }
+        }
+        *rt.graph.lock().await = RoutingGraph::default();
+        let sockets: Vec<_> = (0..3)
+            .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+            .collect();
+        let ports: Vec<_> = sockets
+            .iter()
+            .map(|s| s.local_addr().unwrap().port())
+            .collect();
+        drop(sockets);
+        let setup = Setup {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            default: false,
+            group_id: Some(group.group.id.clone()),
+            mixed_port: ports[0],
+            http_port: ports[1],
+            clash_api_port: ports[2],
+            region_preset: RegionPreset::Global,
+            ..Setup::default()
+        };
+        *rt.setups.lock().await = vec![setup.clone()];
+        rt.connect_setup(&setup.id).await.unwrap();
+        let core = rt.core_for(&setup.id).await;
+        let pid = core
+            .lock()
+            .await
+            .child
+            .as_ref()
+            .and_then(tokio::process::Child::id)
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{}", ports[1])).unwrap())
+            .pool_max_idle_per_host(0)
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        assert_eq!(
+            client
+                .get("http://fixture.invalid/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "exit"
+        );
+        assert_eq!(first_count.load(Ordering::Relaxed), 1);
+        assert_eq!(second_count.load(Ordering::Relaxed), 0);
+        rt.select_group_member(group.group.id.clone(), node_fingerprint(&second))
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .get("http://fixture.invalid/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "exit"
+        );
+        assert_eq!(second_count.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            core.lock()
+                .await
+                .child
+                .as_ref()
+                .and_then(tokio::process::Child::id),
+            Some(pid)
+        );
+        rt.connect_setup(&setup.id).await.unwrap();
+        assert_eq!(
+            core.lock()
+                .await
+                .child
+                .as_ref()
+                .and_then(tokio::process::Child::id),
+            Some(pid)
+        );
+        rt.disconnect_setup(&setup.id).await.unwrap();
+        first_server.abort();
+        second_server.abort();
+        exit_server.abort();
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn fixed_legacy_chain_switches_live_on_xray() {
+        if let Some(binary) = std::env::var_os("LUMINA_TEST_XRAY") {
+            fixed_legacy_chain_switches_live(binary, CoreType::Xray).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn fixed_legacy_chain_switches_live_on_pattcore() {
+        if let Some(binary) = std::env::var_os("LUMINA_TEST_PATTCORE") {
+            fixed_legacy_chain_switches_live(binary, CoreType::PattCore).await;
+        }
+    }
+
+    async fn fixed_group_switches_live(
+        binary: std::ffi::OsString,
+        core_type: CoreType,
+        legacy: bool,
+    ) {
         let dir = temp_dir("fixed-graph-live-switch");
         let rt = LuminaRuntime::init(dir.clone()).unwrap();
         let (first_port, first_server) = fixed_group_vless_fixture("first").await;
@@ -5843,7 +6066,21 @@ mod tests {
                 { "id": "member", "source": "profile", "sourceHandle": "pool", "target": "fixed", "targetHandle": "members", "kind": "member" }
             ]
         })).unwrap();
-        *rt.graph.lock().await = graph;
+        if !legacy {
+            *rt.graph.lock().await = graph;
+        } else {
+            *rt.graph.lock().await = RoutingGraph::default();
+        }
+        let balancer_tag = if legacy {
+            format!("bal-{}", group.group.id)
+        } else {
+            "xgroup-fixed".to_string()
+        };
+        let selected_tag = if legacy {
+            format!("g-{}-00000006-second", group.group.id)
+        } else {
+            "xgroup-fixed-member-00000006-second".to_string()
+        };
         rt.connect_setup(&setup.id).await.unwrap();
         let core = rt.core_for(&setup.id).await;
         let original_pid = core
@@ -5924,8 +6161,8 @@ mod tests {
         drop(state);
         let controller = crate::health::Control::new_xray(ports[2]);
         assert_eq!(
-            controller.current("xgroup-fixed").await.as_deref(),
-            Some("xgroup-fixed-member-00000006-second")
+            controller.current(&balancer_tag).await.as_deref(),
+            Some(selected_tag.as_str())
         );
         // Reapplying the unchanged graph must retain the same process and choice.
         rt.connect_setup(&setup.id).await.unwrap();
@@ -5938,13 +6175,13 @@ mod tests {
             Some(original_pid)
         );
         assert_eq!(
-            controller.current("xgroup-fixed").await.as_deref(),
-            Some("xgroup-fixed-member-00000006-second")
+            controller.current(&balancer_tag).await.as_deref(),
+            Some(selected_tag.as_str())
         );
         // A broken override must never send the request directly to its target.
         let direct_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let direct_port = direct_listener.local_addr().unwrap().port();
-        assert!(controller.change("xgroup-fixed", "missing-outbound").await);
+        assert!(controller.change(&balancer_tag, "missing-outbound").await);
         let mut direct_accept = tokio::spawn(async move { direct_listener.accept().await });
         let result = client
             .get(format!("http://127.0.0.1:{direct_port}/"))
@@ -5968,14 +6205,28 @@ mod tests {
     #[tokio::test]
     async fn fixed_graph_group_switches_live_on_xray() {
         if let Some(binary) = std::env::var_os("LUMINA_TEST_XRAY") {
-            fixed_graph_group_switches_live(binary, CoreType::Xray).await;
+            fixed_group_switches_live(binary, CoreType::Xray, false).await;
         }
     }
 
     #[tokio::test]
     async fn fixed_graph_group_switches_live_on_pattcore() {
         if let Some(binary) = std::env::var_os("LUMINA_TEST_PATTCORE") {
-            fixed_graph_group_switches_live(binary, CoreType::PattCore).await;
+            fixed_group_switches_live(binary, CoreType::PattCore, false).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn fixed_legacy_group_switches_live_on_xray() {
+        if let Some(binary) = std::env::var_os("LUMINA_TEST_XRAY") {
+            fixed_group_switches_live(binary, CoreType::Xray, true).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn fixed_legacy_group_switches_live_on_pattcore() {
+        if let Some(binary) = std::env::var_os("LUMINA_TEST_PATTCORE") {
+            fixed_group_switches_live(binary, CoreType::PattCore, true).await;
         }
     }
 

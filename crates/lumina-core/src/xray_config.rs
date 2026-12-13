@@ -585,9 +585,19 @@ pub fn generate_xray_config(
 
     // Xray can select complete outbound paths. For Extra Security, each
     // candidate is the exit with a different, explicitly bound entry hop.
-    let balancer = group.filter(|group| group.kind != GroupKind::Select);
+    let balancer = group.filter(|group| {
+        group.kind != GroupKind::Select
+            || group
+                .members
+                .iter()
+                .filter(|node| is_xray_supported(node))
+                .count()
+                > 1
+    });
+    let fixed_balancer = balancer.is_some_and(|group| group.kind == GroupKind::Select);
     let balancer_tag = balancer.map(|group| format!("bal-{}", group.id));
     let mut balancer_prefix = None;
+    let mut fixed_selector = None;
     if let Some(balancer) = balancer {
         let exit = outbounds
             .iter()
@@ -598,13 +608,25 @@ pub fn generate_xray_config(
         } else {
             format!("g-{}-", balancer.id)
         };
-        let mut count = 0;
-        for node in balancer
+        let mut members: Vec<_> = balancer
             .members
             .iter()
             .filter(|node| is_xray_supported(node))
-        {
-            let tag = format!("g-{}-{}", balancer.id, node.id);
+            .collect();
+        if fixed_balancer {
+            members.sort_by(|a, b| a.id.cmp(&b.id));
+        }
+        let mut count = 0;
+        for node in members {
+            let member_id = if fixed_balancer {
+                format!("{:08x}-{}", node.id.len(), node.id)
+            } else {
+                node.id.clone()
+            };
+            let tag = format!("g-{}-{member_id}", balancer.id);
+            if fixed_balancer && node.id == active_node.id {
+                fixed_selector = Some(format!("{prefix}{member_id}"));
+            }
             outbounds.push(build_xray_node_outbound(
                 &tag,
                 node,
@@ -613,7 +635,7 @@ pub fn generate_xray_config(
                 &mut dns_hosts,
             )?);
             if let Some(mut exit) = exit.clone() {
-                exit["tag"] = json!(format!("{prefix}{}", node.id));
+                exit["tag"] = json!(format!("{prefix}{member_id}"));
                 exit["streamSettings"]["sockopt"]["dialerProxy"] = json!(tag);
                 outbounds.push(exit);
             }
@@ -622,12 +644,30 @@ pub fn generate_xray_config(
         if count == 0 {
             return Err("The automatic Group has no Xray-compatible members.".into());
         }
+        if fixed_balancer && fixed_selector.is_none() {
+            return Err("The selected Group server is not available in this configuration.".into());
+        }
         balancer_prefix = Some(prefix);
     }
 
+    // This fallback outbound is not used by a fixed balancer's route. Keep
+    // it stable across selections so a graph refresh does not restart Xray.
+    let primary_node = if fixed_balancer {
+        balancer
+            .and_then(|group| {
+                group
+                    .members
+                    .iter()
+                    .filter(|node| is_xray_supported(node))
+                    .min_by(|a, b| a.id.cmp(&b.id))
+            })
+            .unwrap_or(&active_node)
+    } else {
+        &active_node
+    };
     let primary_outbound = build_xray_node_outbound(
         "proxy",
-        &active_node,
+        primary_node,
         settings,
         main_dialer.as_deref(),
         &mut dns_hosts,
@@ -663,11 +703,12 @@ pub fn generate_xray_config(
         "protocol": "freedom",
         "settings": {}
     }));
-    outbounds.push(json!({
-        "tag": "block",
-        "protocol": "blackhole",
-        "settings": {}
-    }));
+    let block = json!({ "tag": "block", "protocol": "blackhole", "settings": {} });
+    if balancer_tag.is_some() {
+        outbounds.insert(0, block);
+    } else {
+        outbounds.push(block);
+    }
     outbounds.push(json!({
         "tag": "api",
         "protocol": "freedom",
@@ -848,8 +889,9 @@ pub fn generate_xray_config(
     });
 
     if let (Some(tag), Some(prefix)) = (balancer_tag, balancer_prefix) {
+        let selector = fixed_selector.unwrap_or_else(|| prefix.clone());
         config["observatory"] = json!({
-            "subjectSelector": [prefix],
+            "subjectSelector": [if fixed_balancer { "lumina-unused-observatory-" } else { &prefix }],
             "probeURL": if settings.connection_test_url.trim().is_empty() {
                 "http://www.gstatic.com/generate_204".to_string()
             } else {
@@ -860,10 +902,16 @@ pub fn generate_xray_config(
         });
         config["routing"]["balancers"] = json!([{
             "tag": tag,
-            "selector": [prefix],
+            "selector": [selector],
             "fallbackTag": "block",
-            "strategy": { "type": "leastPing" }
+            "strategy": { "type": if fixed_balancer { "random" } else { "leastPing" } }
         }]);
+        if fixed_balancer {
+            config["api"]["services"]
+                .as_array_mut()
+                .expect("API services")
+                .push(json!("RoutingService"));
+        }
     }
 
     Ok(config)
@@ -1148,6 +1196,84 @@ mod tests {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
+        }
+    }
+
+    #[test]
+    fn fixed_extra_security_members_are_complete_paths_and_fail_closed() {
+        let mut profile = sample_profile();
+        profile.nodes[0].uuid_or_password = "37ec4a68-c6fa-4a16-8dad-6e1033d2bb80".into();
+        profile.nodes[0].tls.reality_public_key = None;
+        profile.nodes[0].tls.reality_short_id = None;
+        profile.nodes[0].flow = None;
+        let mut exit = profile.clone();
+        exit.id = "extra-hop".into();
+        let mut second = profile.nodes[0].clone();
+        second.id = "second".into();
+        second.server = "2.3.4.5".into();
+        let group = XrayGroupPlan {
+            id: "fixed".into(),
+            kind: GroupKind::Select,
+            members: vec![profile.nodes[0].clone(), second.clone()],
+            active_node: Some(second.clone()),
+        };
+        let settings = AppSettings {
+            core_type: CoreType::Xray,
+            chain_status: ChainStatus::ExtraSecurity,
+            extra_security_mode: ChainMode::Profile,
+            extra_security_profile_id: Some(exit.id.clone()),
+            ..Default::default()
+        };
+        let config = generate_xray_config(
+            &profile,
+            &[exit],
+            &settings,
+            &[],
+            Some(&second),
+            Some(&group),
+            &[],
+            Some(&group.id),
+        )
+        .unwrap();
+        let balancer = &config["routing"]["balancers"][0];
+        assert_eq!(balancer["fallbackTag"], "block");
+        assert_eq!(balancer["strategy"]["type"], "random");
+        assert_eq!(balancer["selector"][0], "chain-fixed-00000006-second");
+        assert_eq!(config["outbounds"][0]["tag"], "block");
+        for (id, len) in [("n1", "00000002"), ("second", "00000006")] {
+            let exit = config["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|out| out["tag"] == format!("chain-fixed-{len}-{id}"))
+                .unwrap();
+            assert_eq!(
+                exit["streamSettings"]["sockopt"]["dialerProxy"],
+                format!("g-fixed-{len}-{id}")
+            );
+        }
+        for variable in ["LUMINA_TEST_XRAY", "LUMINA_TEST_PATTCORE"] {
+            if let Some(binary) = std::env::var_os(variable) {
+                let file = std::env::temp_dir()
+                    .join(format!("lumina-fixed-chain-{}.json", uuid::Uuid::new_v4()));
+                std::fs::write(&file, serde_json::to_vec(&config).unwrap()).unwrap();
+                let mut command = std::process::Command::new(&binary);
+                if let Some(parent) = std::path::Path::new(&binary).parent() {
+                    command.env("XRAY_LOCATION_ASSET", parent);
+                }
+                let output = command
+                    .args(["run", "-test", "-c"])
+                    .arg(&file)
+                    .output()
+                    .unwrap();
+                std::fs::remove_file(file).unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
         }
     }
 
