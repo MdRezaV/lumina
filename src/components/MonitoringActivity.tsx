@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Activity, ArrowUpRight, ChevronLeft, ChevronRight } from "lucide-react";
+import { Activity, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -12,15 +12,14 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const RETENTION = 30 * DAY;
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 const localTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const integer = new Intl.NumberFormat();
 const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
 
-type Resolution = "weekly" | "daily" | "hourly" | "minutely";
+type Resolution = "daily" | "hourly" | "minutely";
 const RESOLUTIONS: { value: Resolution; label: string }[] = [
-  { value: "weekly", label: "Weekly" }, { value: "daily", label: "Daily" },
+  { value: "daily", label: "Daily" },
   { value: "hourly", label: "Hourly" }, { value: "minutely", label: "Minutely" },
 ];
 const TONES = {
@@ -56,12 +55,8 @@ function addDays(timestamp: number, count: number) {
   return date.setDate(date.getDate() + count);
 }
 
-function mondayOffset(timestamp: number) {
-  return (new Date(timestamp).getDay() + 6) % 7;
-}
-
 function navigationWindow(resolution: Resolution) {
-  return resolution === "minutely" ? 120 * MINUTE : 168 * HOUR;
+  return resolution === "minutely" ? 168 * MINUTE : 168 * HOUR;
 }
 
 function localInputValue(timestamp: number, withTime: boolean) {
@@ -82,11 +77,10 @@ function bucketEdges(resolution: Resolution, cutoff: number, anchor: number) {
 
   const last = startOfDay(anchor);
   const firstDay = startOfDay(cutoff);
-  const step = resolution === "weekly" ? 7 : 1;
-  let first = resolution === "weekly" ? addDays(firstDay, -mondayOffset(firstDay)) : firstDay;
+  let first = firstDay;
   const edges = [first];
   while (first <= last) {
-    first = addDays(first, step);
+    first = addDays(first, 1);
     edges.push(first);
   }
   return edges;
@@ -187,18 +181,23 @@ function SetupMatrix({
   const [hovered, setHovered] = useState<number>();
   const viewport = useRef<HTMLDivElement>(null);
   const buttons = useRef(new Map<number, HTMLButtonElement>());
+  const [width, setWidth] = useState(0);
   const starts = edges.slice(0, -1);
   const latest = [...starts].reverse().find((time) => series?.[time]) ?? starts[starts.length - 1];
   const selected = chosen !== undefined && starts.includes(chosen) ? chosen : latest;
   const active = hovered !== undefined && starts.includes(hovered) ? hovered : selected;
   const activeIndex = starts.indexOf(active);
-  const weekly = resolution === "weekly";
-  const step = weekly ? 1 : 7;
-  const padding = resolution === "daily" ? mondayOffset(starts[0]) : 0;
+  const maxColumns = Math.max(1, Math.floor((width + 6) / 24));
+  const step = Math.ceil(starts.length / maxColumns);
+  const columns = Math.ceil(starts.length / step);
 
   useEffect(() => {
-    if (viewport.current) viewport.current.scrollLeft = viewport.current.scrollWidth;
-  }, [starts[0]]);
+    const element = viewport.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   function move(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const moveBy: Record<string, number> = {
@@ -215,22 +214,16 @@ function SetupMatrix({
     <Card className="min-w-0 gap-3 p-4">
       <h3 className="break-words font-heading text-base font-semibold">{name}</h3>
       <div className="grid min-w-0 items-start gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(15rem,0.8fr)]">
-      <div ref={viewport} className="min-w-0 overflow-x-auto px-1 pb-1 pt-1">
-        <div className="w-max">
+      <div ref={viewport} className="min-w-0 px-1 pb-1 pt-1">
+        <div className="w-full">
         <div className="flex w-full justify-between gap-4 pb-2 text-[11px] text-muted-foreground">
           <span>{resolution === "minutely" ? localTime.format(starts[0]) : dateFormat.format(starts[0])}</span>
           <span>{resolution === "minutely" ? localTime.format(edges[edges.length - 1]) : dateFormat.format(Math.min(now, edges[edges.length - 1] - 1))}</span>
         </div>
-        <div className="flex w-max items-start gap-2">
-          {resolution === "daily" && (
-            <div aria-hidden="true" className="grid grid-rows-7 gap-1.5 text-[10px] leading-[1.125rem] text-muted-foreground">
-              {Array.from({ length: 7 }, (_, i) => <span key={i} className="h-4.5">{i % 2 === 0 ? weekday.format(addDays(starts[0], i - padding)) : ""}</span>)}
-            </div>
-          )}
+        <div className="flex w-full items-start gap-2">
           <div role="group" aria-label={`Check matrix for ${name}`}
-            className="grid grid-flow-col auto-cols-[1.125rem] gap-1.5"
-            style={{ gridTemplateRows: `repeat(${step}, 1.125rem)` }}>
-            {Array.from({ length: padding }, (_, i) => <span aria-hidden="true" key={i} />)}
+            className="grid w-full grid-flow-col gap-1.5"
+            style={{ gridTemplateRows: `repeat(${step}, auto)`, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
             {starts.map((time, index) => {
               const bucket = series?.[time];
               const partialGap = bucket && bucket.unobservedMs > 0 && measured(bucket) > 0;
@@ -247,7 +240,7 @@ function SetupMatrix({
                   onFocus={() => { setHovered(undefined); setChosen(time); }}
                   onPointerEnter={() => setHovered(time)} onPointerLeave={() => setHovered(undefined)}
                   onKeyDown={(event) => move(event, index)}
-                  className={`relative size-4.5 rounded-xs border hover:ring-1 hover:ring-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-pressed:ring-1 aria-pressed:ring-foreground aria-pressed:ring-offset-2 aria-pressed:ring-offset-card ${TONES[tone(bucket)]}`}>
+                  className={`relative aspect-square w-full rounded-xs border hover:ring-1 hover:ring-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-pressed:ring-1 aria-pressed:ring-foreground aria-pressed:ring-offset-2 aria-pressed:ring-offset-card ${TONES[tone(bucket)]}`}>
                   {partialGap && <span aria-hidden="true" className="absolute inset-x-0.5 bottom-0.5 border-b border-dashed border-card" />}
                 </button>
               );
@@ -294,9 +287,6 @@ export function MonitoringActivity({
       <div className="flex min-w-0 flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <h2 className="font-heading text-lg font-semibold">Check activity</h2>
-          {website && <p className="mt-1 flex items-start gap-1 text-xs text-muted-foreground">
-            <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" /><span className="break-all">{website}</span>
-          </p>}
         </div>
         <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={resolution} aria-label="History resolution"
           onValueChange={(value) => {
@@ -306,7 +296,7 @@ export function MonitoringActivity({
               try { window.localStorage.setItem(RESOLUTION_KEY, value); } catch { /* Preferences can be unavailable. */ }
             }
           }}>
-          {RESOLUTIONS.map(({ value, label }) => <ToggleGroupItem key={value} value={value} className="px-2.5">{label}</ToggleGroupItem>)}
+          {RESOLUTIONS.map(({ value, label }) => <ToggleGroupItem key={value} value={value} className="px-2.5 data-[state=on]:border-input data-[state=on]:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground">{label}</ToggleGroupItem>)}
         </ToggleGroup>
       </div>
       {canNavigate && (
