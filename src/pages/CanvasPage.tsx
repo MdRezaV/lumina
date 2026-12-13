@@ -132,7 +132,6 @@ function CanvasWorkspace() {
     settings,
     createGroup,
     saveGroupPolicy,
-    runGroupPolicy,
     updateProfileSubscription,
     refreshSetups,
     connectSetup,
@@ -470,9 +469,6 @@ function CanvasWorkspace() {
       onPatchNodeData,
       onConnectSetup: (id) => void flushGraph().then(() => connectSetup(id)),
       onDisconnectSetup: (id) => void disconnectSetup(id),
-      onRunGroupPolicy: (id) => {
-        void runGroupPolicy(id, false).catch((error) => showToast(String(error), "error"));
-      },
       onUpdateProfile: (id) => void onUpdateProfile(id),
       onCopyEndpoint,
     };
@@ -493,7 +489,6 @@ function CanvasWorkspace() {
     onPatchNodeData,
     connectSetup,
     disconnectSetup,
-    runGroupPolicy,
     showToast,
     onUpdateProfile,
     onCopyEndpoint,

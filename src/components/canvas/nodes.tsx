@@ -26,7 +26,6 @@ import {
 import { cn } from "cn";
 import { ProtocolBadge } from "@/components/ProtocolBadge";
 import { StatusChip } from "@/components/Status";
-import { useSpeedTestProgress } from "@/store/liveStore";
 import { useCanvasContext } from "./CanvasContext";
 import type { GraphNodeData } from "@/types/lumina";
 
@@ -297,8 +296,7 @@ export const GroupNode = memo(function GroupNode({
   data,
   selected,
 }: NodeProps) {
-  const { groupsById, connectionsByNode, onRunGroupPolicy } = useCanvasContext();
-  const speedTestProgress = useSpeedTestProgress();
+  const { groupsById, connectionsByNode } = useCanvasContext();
   const d = data as Extract<GraphNodeData, { kind: "group" }>;
   const gv = d.groupId ? groupsById.get(d.groupId) : undefined;
   const { hasError, hasWarning } = useNodeDiagFlags(id);
@@ -309,9 +307,6 @@ export const GroupNode = memo(function GroupNode({
     kind === "select" ? "Fixed server" : "Automatic recovery";
   const pick = gv?.group.auto.pick ?? "latency";
   const activeServer = gv?.servers.find((s) => s.active);
-  const isGroupSpeedBusy =
-    Boolean(speedTestProgress?.running && speedTestProgress.groupId === gv?.group.id);
-  const isBusy = Boolean(gv?.running) || isGroupSpeedBusy;
 
   return (
     <NodeShell
@@ -343,32 +338,12 @@ export const GroupNode = memo(function GroupNode({
               ) : null}
             </div>
           </div>
-          <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground">
+          <div className="flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
             <span className="truncate">
               {wiredSources > 0
                 ? `${wiredSources} connected ${wiredSources === 1 ? "source" : "sources"}`
                 : "No connected sources"}
             </span>
-            {gv ? (
-              <button
-                type="button"
-                disabled={isBusy}
-                title={
-                  "Run latency diagnostics"
-                }
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onRunGroupPolicy(gv.group.id);
-                }}
-                className="nodrag inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-hairline bg-secondary px-1.5 text-[10px] font-medium text-secondary-foreground transition-colors hover:bg-accent disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={cn("size-3", isBusy && "animate-spin")}
-                  strokeWidth={1.5}
-                />
-                {isBusy ? "Testing" : "Test"}
-              </button>
-            ) : null}
           </div>
         </>
       }
