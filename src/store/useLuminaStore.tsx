@@ -936,7 +936,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   }, [isAuthorized, settings.lowPowerMode]);
 
   useEffect(() => {
-    if (connection.status !== "connected" || !settings.autoSelect) {
+    if (connection.status !== "connected" || (!settings.autoSelect && !connection.activeGroupId)) {
       setResolvedAutoNode(null);
       return;
     }
@@ -967,7 +967,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       clearInterval(id);
     };
-  }, [connection.status, settings.autoSelect, settings.lowPowerMode]);
+  }, [connection.status, connection.activeGroupId, settings.autoSelect, settings.lowPowerMode]);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? null,
@@ -1601,7 +1601,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       replaceGroup(view);
       const server = view.servers.find((s) => s.fingerprint === fingerprint);
       showToast(
-        server ? `Active server: ${server.name}` : "Active server changed",
+        server ? `Preferred server saved for ${server.name}` : "Preferred server saved",
         "success"
       );
     },

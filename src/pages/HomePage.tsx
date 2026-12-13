@@ -80,9 +80,9 @@ const PROXY_MODES: {
 const NO_GROUP = "__no_group__";
 
 const GROUP_KIND_LABELS: Record<string, string> = {
-  urlTest: "Auto best",
+  urlTest: "Automatic recovery",
   select: "Picked by hand",
-  fallback: "Fallback",
+  fallback: "Automatic recovery",
 };
 
 function groupKindLabel(kind: string): string {
@@ -367,7 +367,11 @@ export function HomePage() {
     }
   };
 
-  const groupMember = activeGroup?.servers.find((s) => s.active) ?? null;
+  const groupMember = activeGroup?.servers.find((server) =>
+    connection.status === "connected"
+      ? server.nodeId === resolvedAutoNode?.nodeId
+      : server.active
+  ) ?? null;
   // The server that carries the traffic right now: the one the group points
   // at, the one the automatic selection picked, or the node of the active
   // profile. The ping has to measure that one, and only that one.
@@ -401,11 +405,11 @@ export function HomePage() {
   const activeServerLabel = activeGroup
     ? groupMember
       ? `${displayName(activeGroup.group.name)} · ${displayName(groupMember.name)}`
-      : `${displayName(activeGroup.group.name)} · Auto`
+      : displayName(activeGroup.group.name)
     : settings.autoSelect
       ? resolvedAutoNodeName
         ? `Auto · ${displayName(resolvedAutoNodeName)}`
-        : "Auto (best answer)"
+        : "Automatic recovery"
       : activeNode
         ? displayName(activeNode.name)
         : undefined;
@@ -900,8 +904,7 @@ export function HomePage() {
                       <span>{groupKindLabel(activeGroup.group.kind)}</span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {activeGroup.servers.filter((s) => s.inGroup).length} of{" "}
-                        {activeGroup.servers.length} servers in use
+                        {activeGroup.servers.length} candidates
                       </span>
                     </div>
 

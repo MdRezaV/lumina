@@ -297,7 +297,7 @@ export const GroupNode = memo(function GroupNode({
 
   const kind = gv?.group.kind ?? d.groupKind;
   const kindLabel =
-    kind === "urlTest" ? "Fastest" : kind === "fallback" ? "Fallback" : "Select";
+    kind === "select" ? "Fixed server" : "Automatic recovery";
   const pick = gv?.group.auto.pick ?? "latency";
   const pickLabel =
     pick === "speed"

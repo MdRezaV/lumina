@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, Mutex};
 use zip::ZipArchive;
 
+use crate::health::{self, Control, HealthPlan};
 use crate::models::{
     AppSettings, ConnectionSnapshot, ConnectionStatus, CoreBinaryInfo, CoreInfo, CoreType,
     LogEntry, LogLevel, LuminaEvent, TrafficStats,
@@ -60,6 +61,9 @@ pub struct CoreState {
     pub connection: ConnectionSnapshot,
     pub logs: VecDeque<LogEntry>,
     pub stats_task: Option<tokio::task::JoinHandle<()>>,
+    health_task: Option<tokio::task::JoinHandle<()>>,
+    pub(crate) live_choices: HashMap<String, String>,
+    applied: Option<AppliedCore>,
     pub clash_api_port: u16,
     pub clash_secret: Option<String>,
     pub lifecycle_lock: Arc<Mutex<()>>,
@@ -77,6 +81,9 @@ impl Default for CoreState {
             connection: ConnectionSnapshot::default(),
             logs: VecDeque::with_capacity(MAX_LOGS),
             stats_task: None,
+            health_task: None,
+            live_choices: HashMap::new(),
+            applied: None,
             clash_api_port: 16756,
             clash_secret: None,
             lifecycle_lock: Arc::new(Mutex::new(())),
@@ -553,59 +560,441 @@ fn parse_xray_stat_value(val: &Option<serde_json::Value>) -> u64 {
     }
 }
 
+#[derive(Clone)]
+struct AppliedCore {
+    config: serde_json::Value,
+    settings: AppSettings,
+    profile_id: String,
+    node_id: Option<String>,
+    node_name: Option<String>,
+    setup_id: Option<String>,
+}
+
+impl AppliedCore {
+    fn matches(&self, other: &Self) -> bool {
+        let a = &self.settings;
+        let b = &other.settings;
+        self.config == other.config
+            && a.core_type == b.core_type
+            && a.custom_core_path == b.custom_core_path
+            && a.custom_xray_path == b.custom_xray_path
+            && a.custom_pattcore_path == b.custom_pattcore_path
+            && a.core_memory_limit_mb == b.core_memory_limit_mb
+            && a.core_max_threads == b.core_max_threads
+            && a.core_gc_percent == b.core_gc_percent
+            && a.stats_poll_interval_ms == b.stats_poll_interval_ms
+    }
+}
+
+struct PreparedCore {
+    bin: PathBuf,
+    path: PathBuf,
+    health: Option<HealthPlan>,
+    clash_secret: Option<String>,
+    listeners: Vec<(String, u16)>,
+    live_choices: HashMap<String, String>,
+}
+
+impl Drop for PreparedCore {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn core_command(bin: &Path, core_type: &CoreType) -> Command {
+    let mut cmd = Command::new(bin);
+    cmd.kill_on_drop(true);
+    if matches!(core_type, CoreType::Xray | CoreType::PattCore) {
+        if let Some(parent) = bin.parent() {
+            cmd.env("XRAY_LOCATION_ASSET", parent);
+        }
+    }
+    cmd
+}
+
+impl PreparedCore {
+    async fn new(
+        app_data_dir: &Path,
+        apply: &AppliedCore,
+        live_choices: HashMap<String, String>,
+    ) -> Result<Self, String> {
+        let settings = &apply.settings;
+        let core_type = &settings.core_type;
+        let label = core_label(core_type);
+        let bin = find_core_binary(app_data_dir, settings, core_type).ok_or_else(|| {
+            format!("{label} core is not installed. Download it from Home or Settings.")
+        })?;
+        let mut config = apply.config.clone();
+        let health = if *core_type == CoreType::SingBox {
+            HealthPlan::attach(&mut config)?
+        } else {
+            None
+        };
+        for outbound in config["outbounds"].as_array_mut().into_iter().flatten() {
+            if outbound["type"] == "selector" {
+                if let Some(selected) = outbound["tag"]
+                    .as_str()
+                    .and_then(|tag| live_choices.get(tag))
+                {
+                    if outbound["outbounds"]
+                        .as_array()
+                        .is_some_and(|members| members.iter().any(|member| member == selected))
+                    {
+                        outbound["default"] = serde_json::json!(selected);
+                    }
+                }
+            }
+        }
+        let clash_secret = config
+            .get_mut("experimental")
+            .and_then(|value| value.get_mut("clash_api"))
+            .and_then(serde_json::Value::as_object_mut)
+            .map(|api| {
+                let secret = uuid::Uuid::new_v4().to_string();
+                api.insert("secret".into(), serde_json::json!(secret));
+                secret
+            });
+        let mut listeners = vec![("127.0.0.1".into(), settings.clash_api_port)];
+        for inbound in config["inbounds"].as_array().into_iter().flatten() {
+            let Some(port) = inbound["listen_port"]
+                .as_u64()
+                .or_else(|| inbound["port"].as_u64())
+                .and_then(|port| u16::try_from(port).ok())
+            else {
+                continue;
+            };
+            let address = match inbound["listen"].as_str().unwrap_or_default() {
+                "" | "0.0.0.0" => "127.0.0.1",
+                "::" => "::1",
+                address => address,
+            };
+            if port != 0
+                && !listeners
+                    .iter()
+                    .any(|(host, p)| host == address && *p == port)
+            {
+                listeners.push((address.to_string(), port));
+            }
+        }
+        let prepared = Self {
+            bin,
+            path: app_data_dir.join(format!("runtime-config-{}.json", uuid::Uuid::new_v4())),
+            health,
+            clash_secret,
+            listeners,
+            live_choices,
+        };
+        let bytes = serde_json::to_vec(&config).map_err(|err| err.to_string())?;
+        crate::storage::write_atomic_bytes(&prepared.path, &bytes)?;
+        let mut check = core_command(&prepared.bin, core_type);
+        if *core_type == CoreType::SingBox {
+            check.arg("check");
+        } else {
+            check.args(["run", "-test"]);
+        }
+        let output = tokio::time::timeout(
+            Duration::from_secs(8),
+            check.arg("-c").arg(&prepared.path).output(),
+        )
+        .await
+        .map_err(|_| format!("{label} configuration validation timed out."))?
+        .map_err(|err| format!("{label} configuration check failed: {err}"))?;
+        if !output.status.success() {
+            let details = if output.stderr.is_empty() {
+                &output.stdout
+            } else {
+                &output.stderr
+            };
+            let details = String::from_utf8_lossy(details);
+            let details: String = details.trim().chars().take(1800).collect();
+            return Err(format!("{label} rejected the configuration: {details}"));
+        }
+        Ok(prepared)
+    }
+
+    async fn ready(&self, child: &mut Child) -> Result<(), String> {
+        let expires = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
+                return Err(format!("core exited during startup ({status})"));
+            }
+            let ready = futures::future::join_all(self.listeners.iter().map(|(host, port)| {
+                tokio::time::timeout(
+                    Duration::from_millis(100),
+                    tokio::net::TcpStream::connect((host.as_str(), *port)),
+                )
+            }))
+            .await;
+            if ready.iter().all(|result| matches!(result, Ok(Ok(_)))) {
+                // A core can bind some listeners before another bind fails.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if child.try_wait().map_err(|err| err.to_string())?.is_none() {
+                    return Ok(());
+                }
+            }
+            if tokio::time::Instant::now() >= expires {
+                return Err("core listeners did not become ready".to_string());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn start_core(
     core: &SharedCore,
     events: &EventSender,
     app_data_dir: &Path,
     settings: &AppSettings,
-    mut config_json: serde_json::Value,
+    config: serde_json::Value,
     profile_id: String,
     node_id: Option<String>,
     node_name: Option<String>,
     setup_id: Option<String>,
 ) -> Result<(), String> {
     let lifecycle = { core.lock().await.lifecycle_lock.clone() };
-    let _op_guard = lifecycle.lock().await;
+    let _operation = lifecycle.lock().await;
+    let proposed = AppliedCore {
+        config,
+        settings: settings.clone(),
+        profile_id,
+        node_id,
+        node_name,
+        setup_id,
+    };
+    let (previous, previous_status, live_choices) = {
+        let mut state = core.lock().await;
+        if state.connection.status == ConnectionStatus::Connected
+            && state
+                .child
+                .as_mut()
+                .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+            && state
+                .applied
+                .as_ref()
+                .is_some_and(|previous| previous.matches(&proposed))
+        {
+            return Ok(());
+        }
+        (
+            state.applied.clone(),
+            state.connection.clone(),
+            state.live_choices.clone(),
+        )
+    };
 
-    // The setup is stamped on the core before anything is stopped, so the
-    // events of the old run still carry the setup they belong to.
-    {
-        let mut guard = core.lock().await;
-        guard.setup_id = setup_id.clone();
+    // Retain recovered paths only if the choice still exists and the edit
+    // did not change the Group's intended policy or preferred member.
+    let mut retained = live_choices.clone();
+    if let Some(previous) = &previous {
+        let describe = |config: &serde_json::Value| {
+            config["outbounds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|outbound| {
+                    let tag = outbound["tag"].as_str()?.to_string();
+                    let kind = outbound["type"].as_str()?.to_string();
+                    let members = outbound["outbounds"].as_array()?;
+                    let requested = outbound["default"]
+                        .as_str()
+                        .or_else(|| members.first()?.as_str())?
+                        .to_string();
+                    Some((tag, (kind, requested, members.clone())))
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let old = describe(&previous.config);
+        let next = describe(&proposed.config);
+        retained.retain(|group, member| {
+            let (Some((old_kind, old_default, _)), Some((kind, default, members))) =
+                (old.get(group), next.get(group))
+            else {
+                return false;
+            };
+            old_kind == kind
+                && old_default == default
+                && members.iter().any(|value| value == member)
+        });
     }
+    // Validation, binary resolution and configuration I/O all happen before
+    // touching the live listeners. Prepare rollback before committing too.
+    let prepared = PreparedCore::new(app_data_dir, &proposed, retained).await?;
+    let rollback = match previous.as_ref() {
+        Some(previous) => Some(PreparedCore::new(app_data_dir, previous, live_choices).await?),
+        None => None,
+    };
     stop_core_inner(core, events, None).await?;
+    match launch_core(core, events, proposed, prepared).await {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let error = if let (Some(previous), Some(rollback)) = (previous, rollback) {
+                match launch_core(core, events, previous, rollback).await {
+                    Ok(()) => {
+                        let mut state = core.lock().await;
+                        state.connection.active_group_id = previous_status.active_group_id;
+                        state.connection.active_group_name = previous_status.active_group_name;
+                        emit_status(&state, events);
+                        return Err(format!("{error}. The previous configuration was restored."));
+                    }
+                    Err(rollback_error) => format!(
+                        "{error}. Restoring the previous configuration failed: {rollback_error}"
+                    ),
+                }
+            } else {
+                error
+            };
+            let mut state = core.lock().await;
+            state.connection = ConnectionSnapshot {
+                status: ConnectionStatus::Error,
+                error: Some(error.clone()),
+                connected_since: None,
+                ..previous_status
+            };
+            emit_status(&state, events);
+            Err(error)
+        }
+    }
+}
 
+/// Restart an exited process with the last configuration that was serving
+/// traffic. User disconnect clears that configuration under the same lock.
+pub(crate) async fn recover_exited_core(
+    core: &SharedCore,
+    events: &EventSender,
+    app_data_dir: &Path,
+) -> Result<(), String> {
+    let lifecycle = core.lock().await.lifecycle_lock.clone();
+    let _operation = lifecycle.lock().await;
+    let (previous, status, live_choices) = {
+        let mut state = core.lock().await;
+        if state
+            .child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+        {
+            return Ok(());
+        }
+        let Some(previous) = state.applied.clone() else {
+            return Ok(());
+        };
+        (
+            previous,
+            state.connection.clone(),
+            state.live_choices.clone(),
+        )
+    };
+    let prepared = PreparedCore::new(app_data_dir, &previous, live_choices).await?;
+    stop_core_inner(core, events, None).await?;
+    if let Err(error) = launch_core(core, events, previous.clone(), prepared).await {
+        let mut state = core.lock().await;
+        state.applied = Some(previous);
+        state.connection = ConnectionSnapshot {
+            status: ConnectionStatus::Error,
+            error: Some(error.clone()),
+            connected_since: None,
+            ..status
+        };
+        emit_status(&state, events);
+        return Err(error);
+    }
+    let mut state = core.lock().await;
+    state.connection.active_group_id = status.active_group_id;
+    state.connection.active_group_name = status.active_group_name;
+    emit_status(&state, events);
+    Ok(())
+}
+
+pub(crate) async fn switch_configured_group(
+    core: &SharedCore,
+    aliases: &[String],
+    node_id: &str,
+) -> Result<(), String> {
+    let lifecycle = core.lock().await.lifecycle_lock.clone();
+    let _operation = lifecycle.lock().await;
+    let (control, targets) = {
+        let state = core.lock().await;
+        if state.connection.status != ConnectionStatus::Connected {
+            return Ok(());
+        }
+        let applied = state
+            .applied
+            .as_ref()
+            .ok_or("There is no running configuration.")?;
+        let secret = state
+            .clash_secret
+            .as_ref()
+            .ok_or("The controller is unavailable.")?;
+        let mut targets = Vec::new();
+        for outbound in applied.config["outbounds"].as_array().into_iter().flatten() {
+            let Some(group) = outbound["tag"].as_str() else {
+                continue;
+            };
+            if !aliases.iter().any(|alias| {
+                group == alias
+                    || group
+                        .strip_prefix(alias)
+                        .and_then(|suffix| suffix.strip_prefix('-'))
+                        .is_some_and(|suffix| suffix.parse::<usize>().is_ok())
+            }) {
+                continue;
+            }
+            if let Some(member) = outbound["outbounds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .find(|tag| {
+                    tag.ends_with(&format!("-{node_id}"))
+                        || tag.rsplit_once('-').is_some_and(|(tag, suffix)| {
+                            suffix.parse::<usize>().is_ok() && tag.ends_with(&format!("-{node_id}"))
+                        })
+                })
+            {
+                targets.push((group.to_string(), member.to_string()));
+            }
+        }
+        (Control::new(state.clash_api_port, secret.clone()), targets)
+    };
+    if targets.is_empty() {
+        return Err("This member is absent from the running Setup.".into());
+    }
+    for (group, member) in targets {
+        if !control.change(&group, &member).await {
+            return Err(format!(
+                "The controller rejected the member switch for '{group}'."
+            ));
+        }
+        core.lock().await.live_choices.insert(group, member);
+    }
+    Ok(())
+}
+
+async fn launch_core(
+    core: &SharedCore,
+    events: &EventSender,
+    apply: AppliedCore,
+    mut prepared: PreparedCore,
+) -> Result<(), String> {
+    let AppliedCore {
+        settings,
+        profile_id,
+        node_id,
+        node_name,
+        setup_id,
+        ..
+    } = &apply;
+    let (profile_id, node_id, node_name, setup_id) = (
+        profile_id.clone(),
+        node_id.clone(),
+        node_name.clone(),
+        setup_id.clone(),
+    );
     let core_type = settings.core_type.clone();
     let label = core_label(&core_type);
-
-    let bin = find_core_binary(app_data_dir, settings, &core_type).ok_or_else(|| {
-        format!("{label} core is not installed. Download it from Home or Settings.")
-    })?;
-
-    let clash_secret = if core_type == CoreType::SingBox {
-        let secret = uuid::Uuid::new_v4().to_string();
-        if let Some(clash_api) = config_json
-            .get_mut("experimental")
-            .and_then(|e| e.get_mut("clash_api"))
-            .and_then(|c| c.as_object_mut())
-        {
-            clash_api.insert("secret".to_string(), serde_json::json!(secret));
-        }
-        Some(secret)
-    } else {
-        None
-    };
-
-    let config_name = match setup_id.as_deref() {
-        Some(id) => format!("runtime-config-{id}.json"),
-        None => "runtime-config.json".to_string(),
-    };
-    let config_path = app_data_dir.join(&config_name);
-    let config_str = serde_json::to_string_pretty(&config_json)
-        .map_err(|e| format!("Failed to serialize {label} config: {e}"))?;
-    crate::storage::write_atomic_bytes(&config_path, config_str.as_bytes())
-        .map_err(|e| format!("Failed to write {config_name}: {e}"))?;
+    let bin = &prepared.bin;
+    let clash_secret = prepared.clash_secret.clone();
+    let activity = Arc::new(tokio::sync::Notify::new());
 
     {
         let mut guard = core.lock().await;
@@ -634,19 +1023,12 @@ pub async fn start_core(
         );
     }
 
-    let mut cmd = Command::new(&bin);
+    let mut cmd = core_command(bin, &core_type);
     cmd.arg("run")
         .arg("-c")
-        .arg(&config_path)
+        .arg(&prepared.path)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    if matches!(core_type, CoreType::Xray | CoreType::PattCore) {
-        if let Some(parent) = bin.parent() {
-            cmd.env("XRAY_LOCATION_ASSET", parent);
-        }
-    }
+        .stderr(Stdio::piped());
 
     if settings.core_memory_limit_mb > 0 {
         let limit_mb = settings.core_memory_limit_mb.clamp(16, 16384);
@@ -700,42 +1082,18 @@ pub async fn start_core(
         });
     }
 
-    // Brief wait to verify the process did not immediately exit on bad config / port conflict
-    tokio::time::sleep(Duration::from_millis(350)).await;
-    if let Ok(Some(status)) = child.try_wait() {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let mut guard = core.lock().await;
-        let last_err = guard
-            .logs
-            .iter()
-            .rev()
-            .find(|l| l.source == label && l.level == LogLevel::Error)
-            .or_else(|| guard.logs.back().filter(|l| l.source == label))
-            .map(|l| l.message.clone());
-        let msg = match last_err {
-            Some(detail) => format!("{label} exited ({status}): {detail}"),
-            None => format!("{label} exited immediately with status {status}"),
-        };
-        guard.connection = ConnectionSnapshot {
-            status: ConnectionStatus::Error,
-            error: Some(msg.clone()),
-            active_profile_id: Some(profile_id),
-            active_node_id: node_id,
-            active_node_name: node_name,
-            connected_since: None,
-            active_group_id: None,
-            active_group_name: None,
-            setup_id: setup_id.clone(),
-        };
-        emit_status(&guard, events);
+    if let Err(error) = prepared.ready(&mut child).await {
+        let _ = child.kill().await;
+        let mut state = core.lock().await;
+        let message = format!("{label} failed to start: {error}");
         push_log(
-            &mut guard,
+            &mut state,
             Some(events),
             LogLevel::Error,
             "core",
-            msg.clone(),
+            message.clone(),
         );
-        return Err(msg);
+        return Err(message);
     }
 
     let now_ts = Utc::now().timestamp();
@@ -776,6 +1134,7 @@ pub async fn start_core(
         );
     }
 
+    let activity_for_stats = Arc::clone(&activity);
     let stats_task = tokio::spawn(async move {
         let check_child_exit = || {
             let core_ref = Arc::clone(&core_for_stats);
@@ -808,6 +1167,7 @@ pub async fn start_core(
                 // whole answer: a limit for the answer would end the stream
                 // after a moment.
                 let client = reqwest::Client::builder()
+                    .no_proxy()
                     .connect_timeout(Duration::from_secs(3))
                     .build()
                     .unwrap_or_default();
@@ -817,6 +1177,7 @@ pub async fn start_core(
                 let emit_interval = Duration::from_millis(stats_interval_ms);
                 let mut last_emit = std::time::Instant::now() - emit_interval;
 
+                let mut upload_only_intervals = 0;
                 loop {
                     let mut req = client.get(&url);
                     if let Some(ref sec) = stats_clash_secret {
@@ -828,7 +1189,9 @@ pub async fn start_core(
                     match tokio::time::timeout(Duration::from_secs(5), req.send()).await {
                         Ok(Ok(mut resp)) if resp.status().is_success() => {
                             let mut buf: Vec<u8> = Vec::new();
-                            while let Ok(Some(chunk)) = resp.chunk().await {
+                            while let Ok(Ok(Some(chunk))) =
+                                tokio::time::timeout(Duration::from_secs(4), resp.chunk()).await
+                            {
                                 if buf.len().saturating_add(chunk.len()) > 65_536 {
                                     buf.clear();
                                 }
@@ -841,6 +1204,14 @@ pub async fn start_core(
                                         continue;
                                     }
                                     if let Ok(t) = serde_json::from_str::<ClashTraffic>(trimmed) {
+                                        if t.up > 0 && t.down == 0 {
+                                            upload_only_intervals += 1;
+                                            if upload_only_intervals == 2 {
+                                                activity_for_stats.notify_one();
+                                            }
+                                        } else {
+                                            upload_only_intervals = 0;
+                                        }
                                         total_up += t.up;
                                         total_down += t.down;
                                         if last_emit.elapsed() >= emit_interval {
@@ -888,12 +1259,17 @@ pub async fn start_core(
                         continue;
                     }
 
-                    let output = Command::new(&bin_for_stats)
-                        .args(["api", "statsquery", "--server", &server_arg])
-                        .output()
-                        .await;
+                    let output = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        core_command(&bin_for_stats, &stats_core_type)
+                            .args(["api", "statsquery", "--server", &server_arg])
+                            .output(),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
 
-                    let (total_up, total_down) = if let Ok(out) = output {
+                    let (total_up, total_down) = if let Some(out) = output {
                         if out.status.success() {
                             if let Ok(parsed) =
                                 serde_json::from_slice::<XrayStatsResponse>(&out.stdout)
@@ -957,6 +1333,17 @@ pub async fn start_core(
     {
         let mut guard = core.lock().await;
         guard.stats_task = Some(stats_task);
+        guard.applied = Some(apply);
+        guard.live_choices = std::mem::take(&mut prepared.live_choices);
+        if let (Some(plan), Some(secret)) = (prepared.health.take(), clash_secret) {
+            guard.health_task = Some(tokio::spawn(health::supervise(
+                plan,
+                Control::new(api_port, secret),
+                activity,
+                Arc::clone(core),
+                events.clone(),
+            )));
+        }
     }
 
     Ok(())
@@ -981,16 +1368,22 @@ async fn stop_core_inner(
     events: &EventSender,
     proxy_owner: Option<(&str, u16)>,
 ) -> Result<(), String> {
-    let (mut child_opt, stats_opt) = {
+    let (mut child_opt, stats_opt, health_opt) = {
         let mut guard = core.lock().await;
         if guard.child.is_some() {
             guard.connection.status = ConnectionStatus::Disconnecting;
             emit_status(&guard, events);
         }
-        (guard.child.take(), guard.stats_task.take())
+        guard.applied = None;
+        guard.live_choices.clear();
+        (
+            guard.child.take(),
+            guard.stats_task.take(),
+            guard.health_task.take(),
+        )
     };
 
-    if let Some(handle) = stats_opt {
+    for handle in [stats_opt, health_opt].into_iter().flatten() {
         handle.abort();
     }
 

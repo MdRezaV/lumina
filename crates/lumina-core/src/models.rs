@@ -35,7 +35,7 @@ pub struct TransportSettings {
     pub service_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TlsSettings {
     pub enabled: bool,

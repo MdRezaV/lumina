@@ -130,13 +130,11 @@ function CanvasWorkspace() {
     groups,
     settings,
     createGroup,
-    deleteGroup,
     saveGroupPolicy,
     runGroupPolicy,
     startGroupSpeedTest,
     updateProfileSubscription,
     refreshSetups,
-    deleteSetup,
     connectSetup,
     disconnectSetup,
     showToast,
@@ -716,50 +714,6 @@ function CanvasWorkspace() {
     [setEdges]
   );
 
-  const cleanupDeletedNodes = useCallback(
-    (deletedNodes: CanvasFlowNode[], remainingNodes: CanvasFlowNode[]) => {
-      const remainingSetupIds = new Set(
-        remainingNodes
-          .filter((n) => n.data.kind === "setup")
-          .map((n) => (n.data as Extract<GraphNodeData, { kind: "setup" }>).setupId)
-      );
-      const setupsToDelete = new Set<string>();
-      const remainingGroupIds = new Set(
-        remainingNodes
-          .filter((n) => n.data.kind === "group")
-          .map((n) => (n.data as Extract<GraphNodeData, { kind: "group" }>).groupId)
-          .filter((id): id is string => Boolean(id))
-      );
-      const groupsToDelete = new Set<string>();
-
-      for (const dn of deletedNodes) {
-        if (dn.data.kind === "setup") {
-          const sid = (dn.data as Extract<GraphNodeData, { kind: "setup" }>).setupId;
-          if (sid && !remainingSetupIds.has(sid)) {
-            setupsToDelete.add(sid);
-          }
-        } else if (dn.data.kind === "group") {
-          const gid = (dn.data as Extract<GraphNodeData, { kind: "group" }>).groupId;
-          if (gid && !remainingGroupIds.has(gid)) {
-            groupsToDelete.add(gid);
-          }
-        }
-      }
-      for (const sid of setupsToDelete) {
-        if (setups.some((s) => s.id === sid && !s.default)) {
-          void deleteSetup(sid).catch((err) => showToast(String(err), "error"));
-        }
-      }
-      const defaultSetupGroupId = setups.find((s) => s.default)?.groupId;
-      for (const gid of groupsToDelete) {
-        if (gid !== defaultSetupGroupId && groups.some((g) => g.group.id === gid)) {
-          void deleteGroup(gid).catch((err) => showToast(String(err), "error"));
-        }
-      }
-    },
-    [deleteGroup, deleteSetup, groups, setups, showToast]
-  );
-
   const handleSave = useCallback(
     async (apply = true) => {
       setSaving(true);
@@ -770,16 +724,16 @@ function CanvasWorkspace() {
           graph.version || 1
         );
         const res = await saveGraph(nextGraph, apply);
-        setDirty(false);
         const errCount = res.diagnostics.filter(
           (d) => d.severity === "error"
         ).length;
         if (errCount > 0) {
           showToast(
-            `Saved with ${errCount} error(s) — check Diagnostics`,
+            "Some Setups could not apply. Check Diagnostics.",
             "error"
           );
         } else {
+          setDirty(false);
           showToast(
             apply ? "Setups saved & applied" : "Setups saved",
             "success"
@@ -1569,14 +1523,9 @@ function CanvasWorkspace() {
               defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
-              onNodesDelete={(deleted) => {
+              onNodesDelete={() => {
                 pushHistory();
                 setDirty(true);
-                const deletedIds = new Set(deleted.map((d) => d.id));
-                const remaining = reactFlow
-                  .getNodes()
-                  .filter((n) => !deletedIds.has(n.id));
-                cleanupDeletedNodes(deleted, remaining);
               }}
               onEdgesDelete={() => {
                 pushHistory();
@@ -1850,9 +1799,6 @@ function CanvasWorkspace() {
               setDirty(true);
             }}
             onDelete={(nid) => {
-              const curNodes = reactFlow.getNodes();
-              const target = curNodes.find((n) => n.id === nid);
-              const remaining = curNodes.filter((n) => n.id !== nid);
               setNodes((nds) =>
                 nds
                   .filter((n) => n.id !== nid)
@@ -1865,9 +1811,6 @@ function CanvasWorkspace() {
               );
               setSelectedNodeId(null);
               setDirty(true);
-              if (target) {
-                cleanupDeletedNodes([target], remaining);
-              }
             }}
             onClose={() => setSelectedNodeId(null)}
           />

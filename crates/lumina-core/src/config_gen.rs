@@ -426,6 +426,30 @@ fn resolve_chain_profile_node<'a>(
         .or_else(|| p.nodes.first())
 }
 
+pub(crate) fn group_outbound(
+    tag: &str,
+    mut members: Vec<String>,
+    preferred: Option<&str>,
+    kind: &GroupKind,
+    settings: &AppSettings,
+    test_url: &str,
+) -> Value {
+    if let Some(index) = members
+        .iter()
+        .position(|member| Some(member.as_str()) == preferred)
+    {
+        members[..=index].rotate_right(1);
+    }
+    if *kind == GroupKind::Select {
+        json!({ "type": "selector", "tag": tag, "default": members[0],
+                "outbounds": members, "interrupt_exist_connections": false })
+    } else {
+        json!({ "type": "urltest", "tag": tag, "outbounds": members, "url": test_url,
+                "interval": format!("{}s", settings.url_test_interval_secs.max(30)),
+                "tolerance": settings.url_test_tolerance_ms })
+    }
+}
+
 fn build_chain_group_outbound(
     tag: &str,
     node_prefix: &str,
@@ -449,29 +473,18 @@ fn build_chain_group_outbound(
         outbounds.push(ob);
         hop_tags.push(mtag);
     }
-    if plan.kind == GroupKind::Select {
-        let default = plan
-            .default_tag
-            .as_ref()
-            .map(|dt| format!("{node_prefix}{dt}"))
-            .filter(|dt| hop_tags.contains(dt))
-            .unwrap_or_else(|| hop_tags[0].clone());
-        outbounds.push(json!({
-            "type": "selector",
-            "tag": tag,
-            "outbounds": hop_tags,
-            "default": default
-        }));
-    } else {
-        outbounds.push(json!({
-            "type": "urltest",
-            "tag": tag,
-            "outbounds": hop_tags,
-            "url": test_url,
-            "interval": format!("{}s", settings.url_test_interval_secs.max(30)),
-            "tolerance": settings.url_test_tolerance_ms
-        }));
-    }
+    let preferred = plan
+        .default_tag
+        .as_ref()
+        .map(|tag| format!("{node_prefix}{tag}"));
+    outbounds.push(group_outbound(
+        tag,
+        hop_tags,
+        preferred.as_deref(),
+        &plan.kind,
+        settings,
+        test_url,
+    ));
     true
 }
 
@@ -577,36 +590,14 @@ pub fn generate_singbox_config(
             continue;
         }
         let tag = group_tag(&plan.id);
-        // A group that Lumina manages is a selector: the server it points at
-        // is changed while the tunnel runs. A group without automatic
-        // management keeps sing-box's own url test, which probes the servers
-        // on its own.
-        let managed = plan.kind != GroupKind::UrlTest || plan.managed;
-        match plan.kind {
-            GroupKind::UrlTest if !managed => {
-                group_outbounds.push(json!({
-                    "type": "urltest",
-                    "tag": tag,
-                    "outbounds": tags,
-                    "url": test_url,
-                    "interval": format!("{}s", settings.url_test_interval_secs.max(30)),
-                    "tolerance": settings.url_test_tolerance_ms
-                }));
-            }
-            _ => {
-                let default = plan
-                    .default_tag
-                    .clone()
-                    .filter(|d| tags.contains(d))
-                    .unwrap_or_else(|| tags[0].clone());
-                group_outbounds.push(json!({
-                    "type": "selector",
-                    "tag": tag,
-                    "outbounds": tags,
-                    "default": default
-                }));
-            }
-        }
+        group_outbounds.push(group_outbound(
+            &tag,
+            tags,
+            plan.default_tag.as_deref(),
+            &plan.kind,
+            settings,
+            test_url,
+        ));
         group_tags.push(tag);
         let mut known_node_ids: std::collections::HashSet<&str> =
             profile.nodes.iter().map(|n| n.id.as_str()).collect();

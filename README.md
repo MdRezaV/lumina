@@ -26,6 +26,9 @@ service on Linux) while the window is closed. The UI is a pure client and can
 be pointed at a remote `luminad` if you want one control panel for several
 machines.
 
+
+See the [connection continuity guide](docs/connection-continuity.md) for the runtime model, failover measurements, and current limits.
+
 ## Screenshots
 
 | Home | Proxies |

@@ -5,14 +5,12 @@ use serde_json::{json, Value};
 
 use crate::config_gen::{
     build_dns_server, build_node_outbound, build_warp_endpoint, core_log_level_str,
-    effective_listen_addr, ipv6_strategy_str, node_tag, tun_stack_str,
+    effective_listen_addr, group_outbound, ipv6_strategy_str, node_tag, tun_stack_str,
 };
-use crate::groups::{
-    group_chosen_node, group_kept_servers, group_servers, group_tag, node_fingerprint,
-};
+use crate::groups::{group_chosen_node, group_servers, group_tag, node_fingerprint};
 use crate::models::{
-    AppSettings, ChainMode, ChainStatus, GroupKind, GroupPick, Ipv6Mode, Profile, ProxyGroup,
-    ProxyMode, ProxyNode, RegionPreset, RuleAction, RuleMatchType, Setup, WarpConfig,
+    AppSettings, ChainMode, ChainStatus, GroupKind, Ipv6Mode, Profile, ProxyGroup, ProxyMode,
+    ProxyNode, RegionPreset, RuleAction, RuleMatchType, Setup, WarpConfig,
 };
 use crate::xray_config::{
     build_xray_node_outbound, build_xray_warp_outbound, format_xray_dns_server, is_xray_supported,
@@ -340,6 +338,24 @@ pub fn validate_graph(
     let node_map: HashMap<&str, &GraphNode> =
         graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
 
+    let reachable: HashSet<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.data, GraphNodeData::Setup { .. }))
+        .flat_map(|node| collect_reachable_from(graph, &node.id))
+        .collect();
+    let mut node_ids = HashSet::new();
+    for node in &graph.nodes {
+        if node.id.trim().is_empty() || !node_ids.insert(node.id.as_str()) {
+            diagnostics.push(GraphDiagnostic {
+                severity: "error".into(),
+                node_id: Some(node.id.clone()),
+                edge_id: None,
+                message: "Every block must have a unique, nonempty ID.".into(),
+            });
+        }
+    }
+
     // Check duplicate Setup nodes, invalid listenHost, and port collisions
     let mut setup_counts: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut port_owners: HashMap<u16, Vec<String>> = HashMap::new();
@@ -452,21 +468,43 @@ pub fn validate_graph(
                 }
             }
             GraphNodeData::Group { group_id, name, .. } => {
-                let has_member_edge = graph
-                    .edges
-                    .iter()
-                    .any(|e| e.kind == GraphEdgeKind::Member && e.target == node.id);
-                let has_legacy_profiles = group_id
-                    .as_ref()
-                    .and_then(|gid| groups.iter().find(|g| &g.id == gid))
-                    .map(|g| !g.profile_ids.is_empty())
-                    .unwrap_or(false);
-                if !has_member_edge && !has_legacy_profiles {
+                let member_edges = member_edges_for(graph, &node.id);
+                let has_members = if member_edges.is_empty() {
+                    group_id
+                        .as_ref()
+                        .and_then(|id| groups.iter().find(|group| group.id == *id))
+                        .is_some_and(|group| {
+                            group.enabled
+                                && profiles.iter().any(|profile| {
+                                    group.profile_ids.contains(&profile.id)
+                                        && !profile.nodes.is_empty()
+                                })
+                        })
+                } else {
+                    member_edges.iter().any(|edge| {
+                        node_map.get(edge.source.as_str()).is_some_and(|source| {
+                            match &source.data {
+                                GraphNodeData::Subscription { profile_id, .. } => {
+                                    profiles.iter().any(|profile| {
+                                        profile.id == *profile_id && !profile.nodes.is_empty()
+                                    })
+                                }
+                                _ => true,
+                            }
+                        })
+                    })
+                };
+                if !has_members {
                     diagnostics.push(GraphDiagnostic {
-                        severity: "warning".into(),
+                        severity: if reachable.contains(&node.id) {
+                            "error"
+                        } else {
+                            "warning"
+                        }
+                        .into(),
                         node_id: Some(node.id.clone()),
                         edge_id: None,
-                        message: format!("Group '{name}' has no member subscriptions or servers."),
+                        message: format!("Group '{name}' has no member configurations."),
                     });
                 }
             }
@@ -521,7 +559,60 @@ pub fn validate_graph(
                     });
                 }
             }
-            GraphNodeData::Router { .. } | GraphNodeData::Frame { .. } => {}
+            GraphNodeData::Router {
+                rules, branches, ..
+            } => {
+                let mut errors = Vec::new();
+                if outgoing_traffic_edge(graph, &node.id, "default").is_none() {
+                    errors.push("Connect the Router's Default socket to a proxy or Block.".into());
+                }
+                for rule in rules.iter().filter(|rule| rule.enabled) {
+                    if !matches!(rule.target.as_str(), "direct" | "block" | "proxy")
+                        && (!branches.iter().any(|branch| branch.id == rule.target)
+                            || outgoing_traffic_edge(
+                                graph,
+                                &node.id,
+                                &format!("branch:{}", rule.target),
+                            )
+                            .is_none())
+                    {
+                        errors.push(format!(
+                            "Rule targets an unwired or missing branch '{}'.",
+                            rule.target
+                        ));
+                    }
+                    let val = rule.value.trim();
+                    let valid = match rule.match_type {
+                        RuleMatchType::IpCidr => crate::config_gen::is_valid_ip_cidr(val),
+                        RuleMatchType::Port => val.parse::<u16>().is_ok_and(|port| port > 0),
+                        RuleMatchType::ProcessName | RuleMatchType::ProcessPath => {
+                            settings.core_type == crate::models::CoreType::SingBox
+                                && !val.is_empty()
+                        }
+                        _ => !val.is_empty(),
+                    };
+                    if !valid {
+                        errors.push(format!(
+                            "The selected core cannot enforce the rule for '{}'.",
+                            val
+                        ));
+                    }
+                }
+                for message in errors {
+                    diagnostics.push(GraphDiagnostic {
+                        severity: if reachable.contains(&node.id) {
+                            "error"
+                        } else {
+                            "warning"
+                        }
+                        .into(),
+                        node_id: Some(node.id.clone()),
+                        edge_id: None,
+                        message,
+                    });
+                }
+            }
+            GraphNodeData::Frame { .. } => {}
         }
     }
 
@@ -555,7 +646,16 @@ pub fn validate_graph(
     let mut traffic_edges = Vec::new();
     let mut member_edges = Vec::new();
 
+    let mut edge_ids = HashSet::new();
     for edge in &graph.edges {
+        if edge.id.trim().is_empty() || !edge_ids.insert(edge.id.as_str()) {
+            diagnostics.push(GraphDiagnostic {
+                severity: "error".into(),
+                node_id: Some(edge.source.clone()),
+                edge_id: Some(edge.id.clone()),
+                message: "Every connection must have a unique, nonempty ID.".into(),
+            });
+        }
         if edge.source == edge.target {
             diagnostics.push(GraphDiagnostic {
                 severity: "error".into(),
@@ -623,12 +723,34 @@ pub fn validate_graph(
             }
             GraphEdgeKind::Traffic => {
                 traffic_edges.push(edge);
-                if edge.target_handle == "members" {
+                let source_handle = if edge.source_handle.is_empty() {
+                    "out"
+                } else {
+                    &edge.source_handle
+                };
+                let valid_source = match &src.data {
+                    GraphNodeData::Setup { .. }
+                    | GraphNodeData::Dns { .. }
+                    | GraphNodeData::Balancer { .. } => source_handle == "out",
+                    GraphNodeData::Group { .. }
+                    | GraphNodeData::Server { .. }
+                    | GraphNodeData::Warp { .. } => source_handle == "next",
+                    GraphNodeData::Router { branches, .. } => {
+                        matches!(source_handle, "default" | "direct")
+                            || source_handle
+                                .strip_prefix("branch:")
+                                .is_some_and(|id| branches.iter().any(|branch| branch.id == id))
+                    }
+                    _ => false,
+                };
+                if !valid_source || !matches!(edge.target_handle.as_str(), "" | "in") {
                     diagnostics.push(GraphDiagnostic {
                         severity: "error".into(),
                         node_id: Some(dst.id.clone()),
                         edge_id: Some(edge.id.clone()),
-                        message: "Traffic connection cannot target a members socket.".into(),
+                        message:
+                            "Traffic connection uses a socket the source or target does not expose."
+                                .into(),
                     });
                 }
                 if matches!(
@@ -1292,6 +1414,31 @@ pub fn active_group_ids_for_connected_setups(
     active
 }
 
+/// A wired profile or explicit Server can affect a Setup even when no
+/// persisted Group is attached to that part of its canvas.
+pub fn setup_ids_using_profile_in_graph(graph: &RoutingGraph, profile_id: &str) -> HashSet<String> {
+    graph
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let GraphNodeData::Setup { setup_id, .. } = &node.data else {
+                return None;
+            };
+            let reachable = collect_reachable_from(graph, &node.id);
+            graph
+                .nodes
+                .iter()
+                .any(|candidate| {
+                    reachable.contains(&candidate.id)
+                        && matches!(&candidate.data,
+                GraphNodeData::Subscription { profile_id: id, .. }
+                | GraphNodeData::Server { profile_id: id, .. } if id == profile_id)
+                })
+                .then(|| setup_id.clone())
+        })
+        .collect()
+}
+
 /// Returns the IDs of all setups in `graph` whose outgoing path reaches `group_id`.
 pub fn setup_ids_using_group_in_graph(graph: &RoutingGraph, group_id: &str) -> HashSet<String> {
     let mut result = HashSet::new();
@@ -1543,7 +1690,9 @@ impl<'a> SingboxCompiler<'a> {
                     }
                     let tag = self.unique_tag(&format!("bal-{}", node.id));
                     match strategy {
-                        BalancerStrategy::LeastPing | BalancerStrategy::LeastLoad => {
+                        BalancerStrategy::LeastPing
+                        | BalancerStrategy::LeastLoad
+                        | BalancerStrategy::Fallback => {
                             let interval = interval_secs
                                 .unwrap_or(self.settings.url_test_interval_secs)
                                 .max(30);
@@ -1558,9 +1707,7 @@ impl<'a> SingboxCompiler<'a> {
                                 "tolerance": tolerance
                             }));
                         }
-                        BalancerStrategy::RoundRobin
-                        | BalancerStrategy::Fallback
-                        | BalancerStrategy::Random => {
+                        BalancerStrategy::RoundRobin | BalancerStrategy::Random => {
                             self.outbounds.push(json!({
                                 "type": "selector",
                                 "tag": tag,
@@ -1632,37 +1779,18 @@ impl<'a> SingboxCompiler<'a> {
                         if let Some(profile) =
                             self.all_profiles.iter().find(|p| &p.id == profile_id)
                         {
-                            let mut nodes_to_emit: Vec<ProxyNode> = profile.nodes.clone();
-                            if let Some(bg) = backing_group {
-                                let kept = group_kept_servers(
-                                    bg,
-                                    &profile
-                                        .nodes
-                                        .iter()
-                                        .map(|n| {
-                                            (
-                                                crate::models::ServerRef {
-                                                    profile_id: profile.id.clone(),
-                                                    fingerprint: node_fingerprint(n),
-                                                },
-                                                n.clone(),
-                                            )
-                                        })
-                                        .collect::<Vec<_>>(),
-                                );
-                                if !kept.is_empty() {
-                                    nodes_to_emit = kept.into_iter().map(|(_, n)| n).collect();
+                            for pnode in &profile.nodes {
+                                let fp = node_fingerprint(pnode);
+                                if fp_to_tag.contains_key(&fp) {
+                                    continue;
                                 }
-                            }
-                            for pnode in nodes_to_emit {
-                                let fp = node_fingerprint(&pnode);
                                 let base_tag = if upstream_detour.is_none() {
-                                    node_tag(&pnode)
+                                    node_tag(pnode)
                                 } else {
                                     format!("gm-{}-{}", node.id, pnode.id)
                                 };
                                 let t = self.emit_node_outbound_with_detour(
-                                    &pnode,
+                                    pnode,
                                     base_tag,
                                     upstream_detour,
                                 );
@@ -1725,37 +1853,22 @@ impl<'a> SingboxCompiler<'a> {
         };
         let tag = self.unique_tag(&preferred_group_tag);
 
-        let managed = backing_group
-            .map(|g| g.auto.enabled || g.auto.pick != GroupPick::Latency || g.manual_override)
-            .unwrap_or(false);
-        match effective_kind {
-            GroupKind::UrlTest if !managed => {
-                self.outbounds.push(json!({
-                    "type": "urltest",
-                    "tag": tag,
-                    "outbounds": member_tags,
-                    "url": self.test_url,
-                    "interval": format!("{}s", self.settings.url_test_interval_secs.max(30)),
-                    "tolerance": self.settings.url_test_tolerance_ms
-                }));
-            }
-            _ => {
-                let chosen_tag = backing_group
-                    .and_then(|bg| {
-                        let servers = group_servers(bg, self.all_profiles);
-                        group_chosen_node(bg, &servers.all)
-                            .and_then(|n| fp_to_tag.get(&node_fingerprint(&n)).cloned())
-                    })
-                    .or_else(|| effective_fp.and_then(|fp| fp_to_tag.get(fp).cloned()))
-                    .unwrap_or_else(|| member_tags[0].clone());
-                self.outbounds.push(json!({
-                    "type": "selector",
-                    "tag": tag,
-                    "outbounds": member_tags,
-                    "default": chosen_tag
-                }));
-            }
-        }
+        let chosen_tag = effective_fp
+            .and_then(|fp| fp_to_tag.get(fp).cloned())
+            .or_else(|| {
+                let group = backing_group?;
+                let servers = group_servers(group, self.all_profiles);
+                let selected = group_chosen_node(group, &servers.all)?;
+                fp_to_tag.get(&node_fingerprint(&selected)).cloned()
+            });
+        self.outbounds.push(group_outbound(
+            &tag,
+            member_tags,
+            chosen_tag.as_deref(),
+            effective_kind,
+            self.settings,
+            self.test_url,
+        ));
 
         Ok(tag)
     }
@@ -1893,6 +2006,10 @@ pub fn compile_graph_to_singbox(
     ];
 
     let route_final = match &target_node.data {
+        GraphNodeData::Block { .. } => {
+            route_rules.clear();
+            "block".to_string()
+        }
         GraphNodeData::Router {
             region_preset,
             bypass_lan,
@@ -1977,7 +2094,9 @@ pub fn compile_graph_to_singbox(
                 };
                 match rule.target.as_str() {
                     "block" => obj["action"] = json!("reject"),
+                    "direct" if direct_tag == "block" => obj["action"] = json!("reject"),
                     "direct" => obj["outbound"] = json!(direct_tag),
+                    "proxy" if default_tag == "block" => obj["action"] = json!("reject"),
                     "proxy" => obj["outbound"] = json!(default_tag),
                     branch_id => {
                         let out_tag = branch_tags
@@ -2007,6 +2126,12 @@ pub fn compile_graph_to_singbox(
         }
     };
 
+    let route_final = if route_final == "block" {
+        route_rules.push(json!({ "action": "reject" }));
+        "direct".to_string()
+    } else {
+        route_final
+    };
     compiler
         .outbounds
         .push(json!({ "type": "direct", "tag": "direct" }));
@@ -2146,11 +2271,11 @@ impl<'a> XrayCompiler<'a> {
         }
     }
 
-    fn resolve_group_first_node(
+    fn xray_group_candidates(
         &self,
         group_node: &GraphNode,
         visited: &mut HashSet<String>,
-    ) -> Result<ProxyNode, String> {
+    ) -> Result<Vec<ProxyNode>, String> {
         if !visited.insert(group_node.id.clone()) {
             return Err("Group membership cycle detected.".to_string());
         }
@@ -2190,9 +2315,12 @@ impl<'a> XrayCompiler<'a> {
                             }
                         }
                         GraphNodeData::Group { .. } => {
-                            if let Ok(n) = self.resolve_group_first_node(src, visited) {
-                                candidates.push(n);
-                            }
+                            let mut path = visited.clone();
+                            candidates.extend(
+                                self.xray_group_candidates(src, &mut path)?
+                                    .into_iter()
+                                    .take(1),
+                            );
                         }
                         _ => {}
                     }
@@ -2210,21 +2338,27 @@ impl<'a> XrayCompiler<'a> {
             if candidates.is_empty() {
                 return Err(format!("Group '{name}' has no servers."));
             }
+            let mut ids = HashSet::new();
+            candidates.retain(|node| ids.insert(node.id.clone()));
             if let Some(fp) = fp_hint {
-                if let Some(n) = candidates.iter().find(|n| node_fingerprint(n) == fp) {
-                    if !is_xray_supported(n) {
+                if let Some(index) = candidates
+                    .iter()
+                    .position(|node| node_fingerprint(node) == fp)
+                {
+                    if !is_xray_supported(&candidates[index]) {
                         return Err(format!(
-                            "Node '{}' uses {:?}, which is not supported by Xray core.",
-                            n.name, n.protocol
+                            "Preferred server '{}' is incompatible with Xray.",
+                            candidates[index].name
                         ));
                     }
-                    return Ok(n.clone());
+                    candidates[..=index].rotate_right(1);
                 }
             }
-            candidates
-                .into_iter()
-                .find(is_xray_supported)
-                .ok_or_else(|| format!("Group '{name}' has no Xray-compatible servers."))
+            candidates.retain(is_xray_supported);
+            if candidates.is_empty() {
+                return Err(format!("Group '{name}' has no Xray-compatible servers."));
+            }
+            Ok(candidates)
         } else {
             Err("Expected Group node.".to_string())
         }
@@ -2281,20 +2415,67 @@ impl<'a> XrayCompiler<'a> {
                         .to_string(),
                 );
             }
-            GraphNodeData::Group { .. } => {
-                let mut visited = HashSet::new();
-                let pnode = self.resolve_group_first_node(node, &mut visited)?;
-                let t = self.unique_tag(&format!("x-{}", node.id));
-                let ob = build_xray_node_outbound(
-                    &t,
-                    &pnode,
-                    self.settings,
-                    dialer_proxy,
-                    &mut self.dns_hosts,
-                )?;
-                self.configured_nodes.insert(pnode.id.clone());
-                self.outbounds.push(ob);
-                t
+            GraphNodeData::Group {
+                group_id,
+                group_kind,
+                ..
+            } => {
+                let candidates = self.xray_group_candidates(node, &mut HashSet::new())?;
+                let kind = group_id
+                    .as_ref()
+                    .and_then(|id| self.groups.iter().find(|group| group.id == *id))
+                    .map(|group| &group.kind)
+                    .unwrap_or(group_kind);
+                let as_balancer_member = self.graph.edges.iter().any(|edge| {
+                    edge.kind == GraphEdgeKind::Traffic
+                        && edge.target == node.id
+                        && self
+                            .node_map
+                            .get(edge.source.as_str())
+                            .is_some_and(|source| {
+                                matches!(source.data, GraphNodeData::Balancer { .. })
+                            })
+                });
+                let selectable = *kind != GroupKind::Select
+                    && !as_balancer_member
+                    && candidates.len() > 1
+                    && outgoing_traffic_edge(self.graph, node_id, "next").is_none();
+                if selectable {
+                    let balancer = self.unique_tag(&format!("xgroup-{}", node.id));
+                    let prefix = format!("{balancer}-member-");
+                    for candidate in &candidates {
+                        let tag = self.unique_tag(&format!("{prefix}{}", candidate.id));
+                        self.outbounds.push(build_xray_node_outbound(
+                            &tag,
+                            candidate,
+                            self.settings,
+                            dialer_proxy,
+                            &mut self.dns_hosts,
+                        )?);
+                        self.configured_nodes.insert(candidate.id.clone());
+                    }
+                    self.needs_observatory = true;
+                    self.observatory_selectors.push(prefix.clone());
+                    self.balancers.push(json!({
+                        "tag": balancer, "selector": [prefix], "fallbackTag": "block",
+                        "strategy": { "type": "leastPing" }
+                    }));
+                    self.balancer_tags.insert(balancer.clone());
+                    is_balancer = true;
+                    balancer
+                } else {
+                    let candidate = &candidates[0];
+                    let tag = self.unique_tag(&format!("x-{}", node.id));
+                    self.outbounds.push(build_xray_node_outbound(
+                        &tag,
+                        candidate,
+                        self.settings,
+                        dialer_proxy,
+                        &mut self.dns_hosts,
+                    )?);
+                    self.configured_nodes.insert(candidate.id.clone());
+                    tag
+                }
             }
             GraphNodeData::Warp { .. } => {
                 let base_warp =
@@ -2345,6 +2526,7 @@ impl<'a> XrayCompiler<'a> {
                 self.balancers.push(json!({
                     "tag": bal_tag,
                     "selector": target_tags,
+                    "fallbackTag": "block",
                     "strategy": { "type": strat_type }
                 }));
                 self.balancer_tags.insert(bal_tag.clone());
@@ -2619,9 +2801,12 @@ pub fn compile_graph_to_xray(
     compiler
         .outbounds
         .push(json!({ "tag": "direct", "protocol": "freedom", "settings": {} }));
-    compiler
-        .outbounds
-        .push(json!({ "tag": "block", "protocol": "blackhole", "settings": {} }));
+    let block = json!({ "tag": "block", "protocol": "blackhole", "settings": {} });
+    if compiler.balancer_tags.contains(&final_tag) {
+        compiler.outbounds.insert(0, block);
+    } else {
+        compiler.outbounds.push(block);
+    }
     compiler
         .outbounds
         .push(json!({ "tag": "api", "protocol": "freedom", "settings": {} }));

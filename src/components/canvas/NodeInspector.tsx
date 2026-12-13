@@ -177,9 +177,6 @@ import type {
   GraphBranch,
   GraphNodeData,
   GraphRouteRule,
-  GroupAutoPolicy,
-  GroupKind,
-  GroupPick,
   RegionPreset,
   RuleMatchType,
   SpeedTestDirection,
@@ -986,8 +983,6 @@ function GroupInspector({
   const {
     groups,
     createGroup,
-    updateGroup,
-    saveGroupPolicy,
     runGroupPolicy,
     cancelGroupPolicy,
     startGroupSpeedTest,
@@ -1004,7 +999,7 @@ function GroupInspector({
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [memberFilter, setMemberFilter] = useState("");
 
-  const policy: GroupAutoPolicy | undefined = gv?.group.auto;
+  const [benchmarkDirection, setBenchmarkDirection] = useState<SpeedTestDirection>("download");
 
   const handleEnableManaged = async () => {
     setCreatingGroup(true);
@@ -1038,58 +1033,6 @@ function GroupInspector({
     }
   };
 
-  const handleKindChange = async (kind: GroupKind) => {
-    onChange({ ...data, groupKind: kind });
-    if (gv) {
-      try {
-        await updateGroup(gv.group.id, { kind });
-      } catch (err) {
-        showToast(String(err), "error");
-      }
-    }
-  };
-
-  const handlePolicyPatch = async (patch: Partial<GroupAutoPolicy>) => {
-    if (!gv || !policy) return;
-    try {
-      await saveGroupPolicy(gv.group.id, { ...policy, ...patch });
-    } catch (err) {
-      showToast(String(err), "error");
-    }
-  };
-
-  const handlePickChange = async (pick: GroupPick) => {
-    if (!gv || !policy) return;
-    const speedTestDirection: SpeedTestDirection =
-      pick === "speed"
-        ? policy.speedTestDirection === "upload" || policy.speedTestDirection === "both"
-          ? "download"
-          : policy.speedTestDirection
-        : pick === "uploadSpeed"
-          ? policy.speedTestDirection === "download" || policy.speedTestDirection === "both"
-            ? "upload"
-            : policy.speedTestDirection
-          : policy.speedTestDirection;
-    const speedTestEnabled = pick === "latency" ? false : policy.enabled;
-    try {
-      if (
-        (pick === "speed" || pick === "uploadSpeed") &&
-        gv.group.kind === "fallback"
-      ) {
-        onChange({ ...data, groupKind: "urlTest" });
-        await updateGroup(gv.group.id, { kind: "urlTest" });
-      }
-      await saveGroupPolicy(gv.group.id, {
-        ...policy,
-        pick,
-        speedTestDirection,
-        speedTestEnabled,
-      });
-    } catch (err) {
-      showToast(String(err), "error");
-    }
-  };
-
   const handleRunTest = async (refresh: boolean) => {
     if (!gv) return;
     setRunning(true);
@@ -1103,14 +1046,14 @@ function GroupInspector({
   };
 
   const handleRunSpeedTest = async () => {
-    if (!gv || !policy) return;
+    if (!gv) return;
     setSpeedRunning(true);
     try {
       await startGroupSpeedTest(
         gv.group.id,
-        policy.speedTestDirection,
-        policy.speedTestSizeMb,
-        policy.speedTestLimit
+        benchmarkDirection,
+        2,
+        5
       );
       showToast("Group speed test started", "info");
     } catch (err) {
@@ -1137,246 +1080,38 @@ function GroupInspector({
         <CommittedTextInput
           value={data.name}
           onCommit={(next) => onChange({ ...data, name: next })}
-          onBlur={(draft) => {
-            if (gv && draft.trim() && draft !== gv.group.name) {
-              void updateGroup(gv.group.id, { name: draft.trim() });
-            }
-          }}
         />
       </div>
 
       <div className="space-y-1.5">
-        <Label>Selection mode</Label>
+        <Label htmlFor="group-selection">Selection</Label>
         <Select
-          value={gv?.group.kind ?? data.groupKind}
-          onValueChange={(v) => void handleKindChange(v as GroupKind)}
+          value={data.groupKind === "select" ? "select" : "urlTest"}
+          onValueChange={(kind: "select" | "urlTest") => onChange({ ...data, groupKind: kind })}
         >
-          <SelectTrigger>
+          <SelectTrigger id="group-selection" className="w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="urlTest">Auto best (URL-test)</SelectItem>
-            <SelectItem value="fallback">Fallback</SelectItem>
-            <SelectItem value="select">Manual select</SelectItem>
+            <SelectItem value="urlTest">Automatic recovery</SelectItem>
+            <SelectItem value="select">Fixed server</SelectItem>
           </SelectContent>
         </Select>
+        <p className="text-xs text-muted-foreground">
+          {data.groupKind === "select"
+            ? "Use the selected member until you choose another."
+            : "Keep the current path while it carries traffic. On failure, sing-box switches to a recently verified member of this Group."}
+        </p>
       </div>
 
-      {gv && policy ? (
+      {gv ? (
         <>
-          <div className="space-y-1.5">
-            <Label>Rank / Pick by</Label>
-            <Select
-              value={policy.pick}
-              onValueChange={(v) => void handlePickChange(v as GroupPick)}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="latency">Lowest latency (ping)</SelectItem>
-                <SelectItem value="speed">Highest download speed</SelectItem>
-                <SelectItem value="uploadSpeed">Highest upload speed</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-3 border-t border-hairline pt-3">
-            <div className="flex items-center justify-between">
-              <Label>Auto-management</Label>
-              <Switch
-                checked={policy.enabled}
-                onCheckedChange={(enabled) =>
-                  void handlePolicyPatch({
-                    enabled,
-                    speedTestEnabled: policy.pick === "latency" ? false : enabled,
-                  })
-                }
-              />
-            </div>
-
-            {policy.pick === "latency" ? (
-              <>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">Test interval (m)</Label>
-                    <CommittedNumberInput
-                      min={5}
-                      max={1440}
-                      fallback={60}
-                      className="font-mono tabular-nums"
-                      value={policy.testMinutes}
-                      onCommit={(testMinutes) =>
-                        void handlePolicyPatch({ testMinutes })
-                      }
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">Max latency (ms)</Label>
-                    <CommittedNumberInput
-                      min={0}
-                      max={10000}
-                      fallback={0}
-                      className="font-mono tabular-nums"
-                      value={policy.maxLatencyMs}
-                      onCommit={(maxLatencyMs) =>
-                        void handlePolicyPatch({ maxLatencyMs })
-                      }
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">Max kept servers</Label>
-                    <CommittedNumberInput
-                      min={0}
-                      max={500}
-                      fallback={0}
-                      className="font-mono tabular-nums"
-                      value={policy.maxMembers}
-                      onCommit={(maxMembers) =>
-                        void handlePolicyPatch({ maxMembers })
-                      }
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">
-                      Test sample limit (0 = all)
-                    </Label>
-                    <CommittedNumberInput
-                      min={0}
-                      max={1000}
-                      fallback={0}
-                      className="font-mono tabular-nums"
-                      value={policy.testLimit}
-                      onCommit={(testLimit) =>
-                        void handlePolicyPatch({ testLimit })
-                      }
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <Label className="text-xs text-muted-foreground">
-                    Randomize test order
-                  </Label>
-                  <Switch
-                    checked={policy.testRandom}
-                    onCheckedChange={(testRandom) =>
-                      void handlePolicyPatch({ testRandom })
-                    }
-                  />
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="space-y-1.5">
-                  <Label className="text-[11px]">Direction</Label>
-                  <Select
-                    value={policy.speedTestDirection}
-                    onValueChange={(v) =>
-                      void handlePolicyPatch({
-                        speedTestDirection: v as SpeedTestDirection,
-                      })
-                    }
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="download">Download</SelectItem>
-                      <SelectItem value="upload">Upload</SelectItem>
-                      <SelectItem value="both">Both (download + upload)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">Interval (h)</Label>
-                    <CommittedNumberInput
-                      min={1}
-                      max={168}
-                      fallback={6}
-                      className="font-mono tabular-nums"
-                      value={policy.speedTestIntervalHours}
-                      onCommit={(speedTestIntervalHours) =>
-                        void handlePolicyPatch({ speedTestIntervalHours })
-                      }
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">Size (MB)</Label>
-                    <CommittedNumberInput
-                      min={1}
-                      max={50}
-                      fallback={5}
-                      className="font-mono tabular-nums"
-                      value={policy.speedTestSizeMb}
-                      onCommit={(speedTestSizeMb) =>
-                        void handlePolicyPatch({ speedTestSizeMb })
-                      }
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">Test limit (0 = all)</Label>
-                    <CommittedNumberInput
-                      min={0}
-                      max={100}
-                      fallback={0}
-                      className="font-mono tabular-nums"
-                      value={policy.speedTestLimit}
-                      onCommit={(speedTestLimit) =>
-                        void handlePolicyPatch({ speedTestLimit })
-                      }
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">Max kept servers</Label>
-                    <CommittedNumberInput
-                      min={0}
-                      max={500}
-                      fallback={0}
-                      className="font-mono tabular-nums"
-                      value={policy.maxMembers}
-                      onCommit={(maxMembers) =>
-                        void handlePolicyPatch({ maxMembers })
-                      }
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <Label className="text-xs text-muted-foreground">
-                    Randomize test order
-                  </Label>
-                  <Switch
-                    checked={policy.speedTestRandom}
-                    onCheckedChange={(speedTestRandom) =>
-                      void handlePolicyPatch({ speedTestRandom })
-                    }
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <Label className="text-xs text-muted-foreground">
-                    Alive servers only (by ping)
-                  </Label>
-                  <Switch
-                    checked={policy.speedTestAliveOnly}
-                    onCheckedChange={(speedTestAliveOnly) =>
-                      void handlePolicyPatch({ speedTestAliveOnly })
-                    }
-                  />
-                </div>
-              </>
-            )}
-          </div>
-
           <div className="space-y-2 border-t border-hairline pt-3">
             {gv.group.lastSummary || gv.running || running ? (
               <div className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-muted/40 px-2.5 py-2 text-[11px] text-muted-foreground">
                 <span className="min-w-0 truncate">
                   {gv.running || running
-                    ? "Running health test..."
+                    ? "Running latency diagnostics…"
                     : gv.group.lastSummary}
                 </span>
                 {gv.running || running ? (
@@ -1449,58 +1184,46 @@ function GroupInspector({
               );
             })()}
 
-            {policy.pick === "latency" ? (
-              running || gv.running ? (
+            <details className="rounded-md border border-hairline">
+              <summary className="cursor-pointer px-2.5 py-2 text-xs font-medium">Diagnostics and benchmark</summary>
+              <div className="flex flex-col gap-2 px-2.5 pb-2.5">
+                <p className="text-xs text-muted-foreground">
+                  These on-demand tests measure candidates and leave live selection alone.
+                  A benchmark tests up to five members using 2 MB per direction per member.
+                </p>
                 <Button
                   size="sm"
                   variant="outline"
-                  className="w-full"
-                  onClick={() => void cancelGroupPolicy(gv.group.id)}
+                  disabled={!gv.servers.length}
+                  onClick={() => void (running || gv.running
+                    ? cancelGroupPolicy(gv.group.id)
+                    : handleRunTest(false))}
                 >
-                  <Activity className="mr-1.5 size-3.5 animate-pulse" strokeWidth={1.5} />
-                  Cancel ping test
+                  <Activity data-icon="inline-start" />
+                  {running || gv.running ? "Cancel latency test" : "Measure latency"}
                 </Button>
-              ) : (
+                <Label htmlFor="group-benchmark-direction">Benchmark direction</Label>
+                <Select value={benchmarkDirection} onValueChange={(value) => setBenchmarkDirection(value as SpeedTestDirection)}>
+                  <SelectTrigger id="group-benchmark-direction" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="download">Download</SelectItem>
+                    <SelectItem value="upload">Upload</SelectItem>
+                    <SelectItem value="both">Download and upload</SelectItem>
+                  </SelectContent>
+                </Select>
                 <Button
                   size="sm"
                   variant="outline"
-                  className="w-full"
-                  onClick={() => void handleRunTest(false)}
+                  disabled={speedRunning || Boolean(speedTestProgress?.running) || !gv.servers.length}
+                  onClick={() => void handleRunSpeedTest()}
                 >
-                  <Activity className="mr-1.5 size-3.5" strokeWidth={1.5} />
-                  Ping test
+                  <Gauge data-icon="inline-start" />
+                  Run benchmark
                 </Button>
-              )
-            ) : speedTestProgress?.running &&
-              (speedTestProgress.groupId === gv.group.id ||
-                speedTestProgress.profileId === gv.group.id) ? (
-              <Button
-                size="sm"
-                variant="outline"
-                className="w-full"
-                onClick={() => void cancelSpeedTest()}
-              >
-                <Gauge className="mr-1.5 size-3.5" strokeWidth={1.5} />
-                Cancel speed test
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="outline"
-                className="w-full"
-                disabled={
-                  speedRunning ||
-                  Boolean(speedTestProgress?.running) ||
-                  gv.servers.length === 0
-                }
-                onClick={() => void handleRunSpeedTest()}
-              >
-                <Gauge className="mr-1.5 size-3.5" strokeWidth={1.5} />
-                {speedTestProgress?.running
-                  ? "Speed test running..."
-                  : "Run speed test now"}
-              </Button>
-            )}
+              </div>
+            </details>
           </div>
 
           <div className="space-y-2 border-t border-hairline pt-3">
@@ -1515,11 +1238,12 @@ function GroupInspector({
             <div className="max-h-56 space-y-1 overflow-y-auto rounded-md border border-hairline p-1.5">
               {filteredServers.map((s) => (
                 <button
-                  key={s.fingerprint}
+                  key={s.nodeId}
                   type="button"
                   onClick={() => {
-                    onChange({ ...data, activeFingerprint: s.fingerprint });
-                    void selectGroupMember(gv.group.id, s.fingerprint);
+                    void selectGroupMember(gv.group.id, s.fingerprint)
+                      .then(() => onChange({ ...data, activeFingerprint: s.fingerprint }))
+                      .catch((error) => showToast(String(error), "error"));
                   }}
                   className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors ${
                     s.active
@@ -1532,7 +1256,7 @@ function GroupInspector({
                     <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
                       <span>{s.protocol}</span>
                       {s.countryCode ? <span>· {s.countryCode}</span> : null}
-                      {!s.inGroup ? <span>· filtered</span> : null}
+                      {s.active ? <span>· preferred</span> : null}
                     </div>
                   </div>
                   <div className="shrink-0 text-right font-mono text-[10px] tabular-nums text-muted-foreground">
@@ -1564,8 +1288,7 @@ function GroupInspector({
       ) : (
         <div className="space-y-2 rounded-lg border border-hairline bg-muted/40 p-3 text-xs">
           <p className="text-muted-foreground">
-            Attach a managed group to unlock speed ranking, scheduled tests, and
-            server filtering.
+            Connect Profiles or Servers to Members. Attach a saved Group to choose a preferred member and run diagnostics.
           </p>
           <Button
             size="sm"
@@ -1573,7 +1296,7 @@ function GroupInspector({
             disabled={creatingGroup}
             onClick={() => void handleEnableManaged()}
           >
-            {creatingGroup ? "Enabling..." : "Enable managed group"}
+            {creatingGroup ? "Enabling..." : "Attach saved Group"}
           </Button>
         </div>
       )}
