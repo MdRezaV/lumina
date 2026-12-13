@@ -929,17 +929,136 @@ pub(crate) async fn recover_exited_core(
     Ok(())
 }
 
+/// A live change that can be undone if another Setup rejects the same selection.
+pub(crate) struct GroupSwitchReceipt {
+    core: SharedCore,
+    control: Control,
+    process_id: Option<u32>,
+    changes: Vec<(String, String, String)>,
+}
+
+impl GroupSwitchReceipt {
+    pub(crate) async fn rollback(self) -> Result<(), String> {
+        let lifecycle = self.core.lock().await.lifecycle_lock.clone();
+        let _operation = lifecycle.lock().await;
+        restore_group_changes(&self.core, &self.control, self.process_id, &self.changes).await
+    }
+}
+
+async fn restore_group_changes(
+    core: &SharedCore,
+    control: &Control,
+    process_id: Option<u32>,
+    changes: &[(String, String, String)],
+) -> Result<(), String> {
+    let mut failures = Vec::new();
+    for (group, previous, selected) in changes.iter().rev() {
+        let state = core.lock().await;
+        if state.connection.status != ConnectionStatus::Connected
+            || state.child.as_ref().and_then(Child::id) != process_id
+        {
+            failures.push(format!("'{group}' is running in a different core"));
+            break;
+        }
+        drop(state);
+        match control.current(group).await {
+            Some(current) if current == *previous => continue,
+            Some(current) if current == *selected => {}
+            Some(_) => {
+                // A health decision or another operation superseded this change.
+                failures.push(format!("'{group}' changed again before rollback"));
+                continue;
+            }
+            None => {
+                failures.push(format!("could not read '{group}' for rollback"));
+                continue;
+            }
+        }
+        if control.change(group, previous).await {
+            core.lock()
+                .await
+                .live_choices
+                .insert(group.clone(), previous.clone());
+        } else {
+            failures.push(format!("could not restore '{group}'"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join(", "))
+    }
+}
+
+// Caller holds the lifecycle lock for the duration of preflight and switching.
+async fn apply_group_targets(
+    core: &SharedCore,
+    control: Control,
+    targets: Vec<(String, String)>,
+) -> Result<Option<GroupSwitchReceipt>, String> {
+    let process_id = core.lock().await.child.as_ref().and_then(Child::id);
+    let mut planned = Vec::with_capacity(targets.len());
+    for (group, selected) in targets {
+        let previous = control.current(&group).await.ok_or_else(|| {
+            format!("Could not read the current selection for '{group}'; no switch was made.")
+        })?;
+        planned.push((group, previous, selected));
+    }
+    let mut changes = Vec::new();
+    for (group, previous, selected) in planned {
+        if previous == selected {
+            continue;
+        }
+        let current = control.current(&group).await;
+        if current.as_deref() != Some(previous.as_str()) {
+            let error = format!("The selection for '{group}' changed before it could be switched.");
+            return match restore_group_changes(core, &control, process_id, &changes).await {
+                Ok(()) => Err(error),
+                Err(rollback) => Err(format!("{error} Rollback was incomplete: {rollback}")),
+            };
+        }
+        if !control.change(&group, &selected).await {
+            // The request may have succeeded even if its response was lost.
+            let observed = control.current(&group).await;
+            let uncertain = observed.is_none();
+            if observed.as_deref() == Some(selected.as_str()) {
+                changes.push((group.clone(), previous, selected));
+            }
+            let error = if uncertain {
+                format!("The switch for '{group}' failed and its resulting selection could not be verified.")
+            } else {
+                format!("The controller rejected the member switch for '{group}'.")
+            };
+            return match restore_group_changes(core, &control, process_id, &changes).await {
+                Ok(()) => Err(error),
+                Err(rollback) => Err(format!("{error} Rollback was incomplete: {rollback}")),
+            };
+        }
+        core.lock()
+            .await
+            .live_choices
+            .insert(group.clone(), selected.clone());
+        changes.push((group, previous, selected));
+    }
+    Ok(Some(GroupSwitchReceipt {
+        core: core.clone(),
+        control,
+        process_id,
+        changes,
+    }))
+}
+
 pub(crate) async fn switch_configured_group(
     core: &SharedCore,
     aliases: &[String],
     node_id: &str,
-) -> Result<(), String> {
+) -> Result<Option<GroupSwitchReceipt>, String> {
     let lifecycle = core.lock().await.lifecycle_lock.clone();
     let _operation = lifecycle.lock().await;
     let (control, targets) = {
         let state = core.lock().await;
         if state.connection.status != ConnectionStatus::Connected {
-            return Ok(());
+            return Ok(None);
         }
         let applied = state
             .applied
@@ -983,15 +1102,7 @@ pub(crate) async fn switch_configured_group(
     if targets.is_empty() {
         return Err("This member is absent from the running Setup.".into());
     }
-    for (group, member) in targets {
-        if !control.change(&group, &member).await {
-            return Err(format!(
-                "The controller rejected the member switch for '{group}'."
-            ));
-        }
-        core.lock().await.live_choices.insert(group, member);
-    }
-    Ok(())
+    apply_group_targets(core, control, targets).await
 }
 
 /// Changes an Xray automatic Group through its local routing service.
@@ -999,13 +1110,13 @@ pub(crate) async fn switch_xray_configured_group(
     core: &SharedCore,
     aliases: &[String],
     node_id: &str,
-) -> Result<(), String> {
+) -> Result<Option<GroupSwitchReceipt>, String> {
     let lifecycle = core.lock().await.lifecycle_lock.clone();
     let _operation = lifecycle.lock().await;
     let (port, targets) = {
         let state = core.lock().await;
         if state.connection.status != ConnectionStatus::Connected {
-            return Ok(());
+            return Ok(None);
         }
         let applied = state
             .applied
@@ -1060,15 +1171,7 @@ pub(crate) async fn switch_xray_configured_group(
         return Err("This member is absent from the running Xray Group.".into());
     }
     let control = Control::new_xray(port);
-    for (group, member) in targets {
-        if !control.change(&group, &member).await {
-            return Err(format!(
-                "The Xray controller rejected the member switch for '{group}'."
-            ));
-        }
-        core.lock().await.live_choices.insert(group, member);
-    }
-    Ok(())
+    apply_group_targets(core, control, targets).await
 }
 
 async fn launch_core(
@@ -1850,5 +1953,133 @@ pub async fn upgrade_core_with_rollback(
             }
             Err(err)
         }
+    }
+}
+
+#[cfg(test)]
+mod group_switch_tests {
+    use super::*;
+    use axum::{
+        extract::{Path as AxumPath, State},
+        http::StatusCode,
+        routing::get,
+        Json, Router,
+    };
+    use serde_json::{json, Value};
+
+    type Choices = Arc<Mutex<HashMap<String, String>>>;
+
+    async fn get_choice(
+        AxumPath(group): AxumPath<String>,
+        State(choices): State<Choices>,
+    ) -> Result<Json<Value>, StatusCode> {
+        let choices = choices.lock().await;
+        let now = choices.get(&group).ok_or(StatusCode::NOT_FOUND)?;
+        Ok(Json(json!({"now": now})))
+    }
+
+    async fn set_choice(
+        AxumPath(group): AxumPath<String>,
+        State(choices): State<Choices>,
+        Json(body): Json<Value>,
+    ) -> StatusCode {
+        if group == "reject" {
+            return StatusCode::BAD_REQUEST;
+        }
+        let Some(member) = body["name"].as_str() else {
+            return StatusCode::BAD_REQUEST;
+        };
+        let lost_response = group == "lost" && member == "new-c";
+        choices.lock().await.insert(group, member.into());
+        if lost_response {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            StatusCode::NO_CONTENT
+        }
+    }
+
+    async fn controller() -> (Control, Choices, tokio::task::JoinHandle<()>) {
+        let choices = Arc::new(Mutex::new(HashMap::from([
+            ("first".into(), "old-a".into()),
+            ("reject".into(), "old-b".into()),
+            ("lost".into(), "old-c".into()),
+        ])));
+        let app = Router::new()
+            .route("/proxies/{group}", get(get_choice).put(set_choice))
+            .with_state(choices.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (Control::new(port, "test-secret".into()), choices, task)
+    }
+
+    fn connected_core() -> SharedCore {
+        let mut state = CoreState::default();
+        state.connection.status = ConnectionStatus::Connected;
+        Arc::new(Mutex::new(state))
+    }
+
+    #[tokio::test]
+    async fn controller_rejection_restores_earlier_group_switches() {
+        let (control, choices, task) = controller().await;
+        let core = connected_core();
+        let result = apply_group_targets(
+            &core,
+            control,
+            vec![
+                ("first".into(), "new-a".into()),
+                ("reject".into(), "new-b".into()),
+            ],
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(choices.lock().await["first"], "old-a");
+        assert_eq!(core.lock().await.live_choices["first"], "old-a");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn failed_response_after_switch_is_detected_and_restored() {
+        let (control, choices, task) = controller().await;
+        let core = connected_core();
+        let result =
+            apply_group_targets(&core, control, vec![("lost".into(), "new-c".into())]).await;
+        assert!(result.is_err());
+        assert_eq!(choices.lock().await["lost"], "old-c");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn rollback_does_not_override_a_newer_recovery_choice() {
+        let (control, choices, task) = controller().await;
+        let core = connected_core();
+        let receipt = apply_group_targets(&core, control, vec![("first".into(), "manual".into())])
+            .await
+            .unwrap()
+            .unwrap();
+        choices
+            .lock()
+            .await
+            .insert("first".into(), "healthy-backup".into());
+        let error = receipt.rollback().await.unwrap_err();
+        assert!(error.contains("changed again"));
+        assert_eq!(choices.lock().await["first"], "healthy-backup");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn receipt_restores_a_successful_switch() {
+        let (control, choices, task) = controller().await;
+        let core = connected_core();
+        let receipt = apply_group_targets(&core, control, vec![("first".into(), "manual".into())])
+            .await
+            .unwrap()
+            .unwrap();
+        receipt.rollback().await.unwrap();
+        assert_eq!(choices.lock().await["first"], "old-a");
+        assert_eq!(core.lock().await.live_choices["first"], "old-a");
+        task.abort();
     }
 }

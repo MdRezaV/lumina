@@ -72,6 +72,7 @@ pub struct LuminaRuntime {
     pub connected_setups: Arc<Mutex<HashSet<String>>>,
     pub graph: Arc<Mutex<RoutingGraph>>,
     graph_save_lock: Mutex<()>,
+    group_select_lock: Mutex<()>,
     pub telemetry: Arc<Mutex<HashMap<String, NodeReliability>>>,
     pub http_client: reqwest::Client,
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
@@ -408,6 +409,7 @@ impl LuminaRuntime {
             connected_setups: Arc::new(Mutex::new(connected)),
             graph: Arc::new(Mutex::new(graph)),
             graph_save_lock: Mutex::new(()),
+            group_select_lock: Mutex::new(()),
             telemetry: Arc::new(Mutex::new(telemetry)),
             http_client,
             shutdown_tx,
@@ -3867,6 +3869,7 @@ impl LuminaRuntime {
         group_id: String,
         fingerprint: String,
     ) -> Result<GroupView, String> {
+        let _selection = self.group_select_lock.lock().await;
         let profiles = self.profiles.lock().await.clone();
         let previous = {
             let mut groups = self.groups.lock().await;
@@ -4220,7 +4223,7 @@ impl LuminaRuntime {
                 xray_aliases.push(format!("xgroup-{}", graph_node.id));
             }
         }
-        let mut last_error = None;
+        let mut receipts = Vec::new();
         let hops: HashSet<_> = self
             .setups_using_group_as_hop(group_id)
             .await
@@ -4253,21 +4256,35 @@ impl LuminaRuntime {
                     switch_xray_configured_group(&core, &xray_aliases, &node.id).await
                 }
                 CoreType::Xray | CoreType::PattCore if group.kind == GroupKind::Select => {
-                    self.connect_setup(&id).await
+                    self.connect_setup(&id).await.map(|()| None)
                 }
                 _ => Err(
                     "This core controls automatic groups. Use Fixed server for manual selection."
                         .into(),
                 ),
             };
-            if let Err(error) = result {
-                last_error = Some(error);
+            match result {
+                Ok(Some(receipt)) => receipts.push(receipt),
+                Ok(None) => {}
+                Err(error) => {
+                    let mut failures = Vec::new();
+                    while let Some(receipt) = receipts.pop() {
+                        if let Err(rollback) = receipt.rollback().await {
+                            failures.push(rollback);
+                        }
+                    }
+                    return if failures.is_empty() {
+                        Err(error)
+                    } else {
+                        Err(format!(
+                            "{error} Rollback was incomplete: {}",
+                            failures.join("; ")
+                        ))
+                    };
+                }
             }
         }
-        match last_error {
-            Some(err) => Err(err),
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     /// Remembers when a group was last looked after and what came out of it.
