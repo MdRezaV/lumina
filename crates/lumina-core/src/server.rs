@@ -583,7 +583,7 @@ async fn handle_command(
         "clear_logs" => rt.clear_logs().await.map(|_| Value::Null),
         "get_groups" => serde_json::to_value(rt.group_views().await).map_err(|e| e.to_string()),
         "get_graph" => {
-            let graph = rt.get_graph().await;
+            let graph = rt.get_editor_graph().await;
             serde_json::to_value(graph).map_err(|e| e.to_string())
         }
         "save_graph" => {

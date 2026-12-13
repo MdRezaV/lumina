@@ -69,6 +69,7 @@ pub struct LuminaRuntime {
     /// The setups that are up.
     pub connected_setups: Arc<Mutex<HashSet<String>>>,
     pub graph: Arc<Mutex<RoutingGraph>>,
+    graph_save_lock: Mutex<()>,
     pub telemetry: Arc<Mutex<HashMap<String, NodeReliability>>>,
     pub http_client: reqwest::Client,
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
@@ -352,7 +353,6 @@ impl LuminaRuntime {
             .filter(|s| s.default)
             .map(|s| s.id.clone())
             .collect();
-        let has_advanced_setups = setups.iter().any(|s| !s.default);
 
         let graph = match storage.load_graph() {
             Some(mut g) => {
@@ -370,13 +370,7 @@ impl LuminaRuntime {
                     });
                     let _ = storage.save_graph(&g);
                 }
-                if g.nodes.is_empty() && has_advanced_setups {
-                    let seeded = seed_graph_from_legacy(&setups, &groups, &profiles, &settings);
-                    let _ = storage.save_graph(&seeded);
-                    seeded
-                } else {
-                    g
-                }
+                g
             }
             None => {
                 let seeded = seed_graph_from_legacy(&setups, &groups, &profiles, &settings);
@@ -408,6 +402,7 @@ impl LuminaRuntime {
             group_cancel: Arc::new(Mutex::new(HashMap::new())),
             connected_setups: Arc::new(Mutex::new(connected)),
             graph: Arc::new(Mutex::new(graph)),
+            graph_save_lock: Mutex::new(()),
             telemetry: Arc::new(Mutex::new(telemetry)),
             http_client,
             shutdown_tx,
@@ -756,7 +751,7 @@ impl LuminaRuntime {
         }
         let core_info =
             crate::core_manager::get_core_info_async(&self.app_data_dir(), &settings).await;
-        let graph = self.graph.lock().await.clone();
+        let graph = self.get_editor_graph().await;
 
         Ok(BootstrapState {
             profiles,
@@ -2445,11 +2440,21 @@ impl LuminaRuntime {
         self.graph.lock().await.clone()
     }
 
+    pub async fn get_editor_graph(&self) -> RoutingGraph {
+        if let Some(draft) = self.storage.load_graph_draft() {
+            draft
+        } else {
+            self.get_graph().await
+        }
+    }
+
     pub async fn save_graph(
         &self,
         mut graph: RoutingGraph,
         apply: bool,
     ) -> Result<GraphSaveResult, String> {
+        let _save = self.graph_save_lock.lock().await;
+        let previous_graph = self.get_graph().await;
         let setups = self.setups.lock().await.clone();
         let profiles = self.profiles.lock().await.clone();
         let mut groups = self.groups.lock().await.clone();
@@ -2477,6 +2482,31 @@ impl LuminaRuntime {
             });
         }
 
+        let mut group_changed = false;
+        for node in &graph.nodes {
+            let GraphNodeData::Group {
+                group_id: Some(group_id),
+                ..
+            } = &node.data
+            else {
+                continue;
+            };
+            let had_members = previous_graph
+                .edges
+                .iter()
+                .any(|edge| edge.kind == GraphEdgeKind::Member && edge.target == node.id);
+            let has_members = graph
+                .edges
+                .iter()
+                .any(|edge| edge.kind == GraphEdgeKind::Member && edge.target == node.id);
+            if had_members && !has_members {
+                if let Some(group) = groups.iter_mut().find(|group| group.id == *group_id) {
+                    group.profile_ids.clear();
+                    group_changed = true;
+                }
+            }
+        }
+
         let mut diagnostics = validate_graph(&graph, &setups, &profiles, &groups, &settings);
         if apply {
             let connected = self.connected_setups.lock().await;
@@ -2500,11 +2530,34 @@ impl LuminaRuntime {
             .iter()
             .any(|diagnostic| diagnostic.severity == "error")
         {
+            self.storage.save_graph_draft(&graph)?;
             return Ok(GraphSaveResult { graph, diagnostics });
         }
 
+        if apply {
+            let former_nodes = previous_graph
+                .nodes
+                .iter()
+                .map(|node| (&node.id, &node.data));
+            let next_nodes = graph.nodes.iter().map(|node| (&node.id, &node.data));
+            let layout_only = previous_graph.nodes.len() == graph.nodes.len()
+                && former_nodes
+                    .zip(next_nodes)
+                    .all(|((old_id, old), (id, next))| {
+                        old_id == id
+                            && serde_json::to_value(old).ok() == serde_json::to_value(next).ok()
+                    })
+                && serde_json::to_value(&previous_graph.edges).ok()
+                    == serde_json::to_value(&graph.edges).ok();
+            if layout_only {
+                self.storage.save_graph(&graph)?;
+                self.storage.clear_graph_draft()?;
+                *self.graph.lock().await = graph.clone();
+                return Ok(GraphSaveResult { graph, diagnostics });
+            }
+        }
+
         // Sync directly wired Subscription -> Group (members) edges back to ProxyGroup.profile_ids
-        let mut group_changed = false;
         for node in &graph.nodes {
             if let GraphNodeData::Group {
                 group_id: Some(gid),
@@ -2577,6 +2630,7 @@ impl LuminaRuntime {
             .iter()
             .any(|diagnostic| diagnostic.severity == "error")
         {
+            self.storage.save_graph_draft(&graph)?;
             return Ok(GraphSaveResult { graph, diagnostics });
         }
 
@@ -2634,8 +2688,10 @@ impl LuminaRuntime {
             .filter(|g| !referenced_group_ids.contains(&g.id))
             .map(|g| g.id.clone())
             .collect();
-        for orphan_gid in orphan_group_ids {
-            let _ = self.delete_group(orphan_gid).await;
+        if !apply {
+            for orphan_gid in orphan_group_ids {
+                let _ = self.delete_group(orphan_gid).await;
+            }
         }
 
         // Sync Input (Setup) node IP, ports, and name back to setups.json when valid,
@@ -2655,10 +2711,12 @@ impl LuminaRuntime {
             .filter(|s| !s.default && !referenced_setup_ids.contains(&s.id))
             .map(|s| s.id.clone())
             .collect();
-        for orphan_id in orphan_ids {
-            let _ = self.delete_setup(orphan_id).await;
+        if !apply {
+            for orphan_id in orphan_ids {
+                let _ = self.delete_setup(orphan_id).await;
+            }
+            setups = self.setups.lock().await.clone();
         }
-        setups = self.setups.lock().await.clone();
 
         let has_errors = diagnostics.iter().any(|d| d.severity == "error");
         if !has_errors {
@@ -2712,12 +2770,22 @@ impl LuminaRuntime {
         }
 
         self.storage.save_graph(&graph)?;
+        self.storage.clear_graph_draft()?;
         {
             let mut guard = self.graph.lock().await;
             *guard = graph.clone();
         }
 
         if apply {
+            for node in &previous_graph.nodes {
+                if let GraphNodeData::Setup { setup_id, .. } = &node.data {
+                    if !referenced_setup_ids.contains(setup_id)
+                        && self.is_setup_connected(setup_id).await
+                    {
+                        self.disconnect_setup(setup_id).await?;
+                    }
+                }
+            }
             let mut to_reconnect = Vec::new();
             for setup in &setups {
                 let has_error = diagnostics.iter().any(|d| d.severity == "error");
@@ -3406,6 +3474,13 @@ impl LuminaRuntime {
         };
         if setup.name.trim().is_empty() {
             setup.name = existing.name.clone();
+        }
+        let listen_host = setup.listen_host.trim();
+        if !listen_host.is_empty() && listen_host.parse::<std::net::IpAddr>().is_err() {
+            return Err("Enter a valid listener IP address.".into());
+        }
+        if setup.mixed_port == 0 || setup.http_port == 0 || setup.mixed_port == setup.http_port {
+            return Err("Choose two different listener ports between 1 and 65535.".into());
         }
         // The chain and the rules are taken as they come: the interface sends
         // the whole setup, so a chain that was turned off stays off.
@@ -4967,6 +5042,7 @@ impl LuminaRuntime {
         self.storage.save_setups(&bundle.setups)?;
         self.storage.save_groups(&bundle.groups)?;
         self.storage.save_graph(&bundle.graph)?;
+        self.storage.clear_graph_draft()?;
 
         *self.profiles.lock().await = bundle.profiles;
         *self.settings.lock().await = settings;
@@ -5516,7 +5592,22 @@ mod tests {
             .iter()
             .any(|diagnostic| diagnostic.severity == "error"));
         assert_eq!(rt.get_graph().await.edges.len(), graph.edges.len());
+        assert_eq!(
+            rt.get_editor_graph().await.edges.last().unwrap().id,
+            "broken"
+        );
         assert!(rt.setup_by_id(&setup.setup.id).await.is_some());
+        let reopened = LuminaRuntime::init(dir.clone()).unwrap();
+        assert_eq!(
+            reopened.get_editor_graph().await.edges.len(),
+            graph.edges.len() + 1
+        );
+        let result = reopened.save_graph(graph.clone(), true).await.unwrap();
+        assert!(!result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == "error"));
+        assert!(reopened.storage.load_graph_draft().is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

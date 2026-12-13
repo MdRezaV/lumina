@@ -1,4 +1,5 @@
-import React, { useState } from "react"
+import { useAutosave } from "@/hooks/useAutosave";
+import { useState } from "react"
 import {
   Check,
   Copy,
@@ -73,7 +74,10 @@ export function ProfilesPage() {
   const [editing, setEditing] = useState<Profile | null>(null);
   const [editName, setEditName] = useState("");
   const [editUrl, setEditUrl] = useState("");
-  const [savingEdit, setSavingEdit] = useState(false);
+  const profileSave = useAutosave(
+    ({ id, name, url }: { id: string; name: string; url: string | null }) => updateProfileMeta(id, name, url),
+    (error) => showToast(String(error), "error"),
+  );
   const [pendingDelete, setPendingDelete] = useState<Profile | null>(null);
   const [qrModal, setQrModal] = useState<{
     name: string;
@@ -122,22 +126,29 @@ export function ProfilesPage() {
     setEditUrl(profile.url ?? "");
   };
 
-  const handleSaveEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editing) return;
-    setSavingEdit(true);
+  const validUrl = (value: string) => {
+    if (!value.trim()) return true;
     try {
-      await updateProfileMeta(
-        editing.id,
-        editName,
-        editUrl.trim() ? editUrl.trim() : null,
-      );
-      setEditing(null);
-    } catch (err) {
-      showToast(String(err), "error");
-    } finally {
-      setSavingEdit(false);
+      const url = new URL(value.trim());
+      return url.protocol === "https:" || url.protocol === "http:";
+    } catch {
+      return false;
     }
+  };
+
+  const updateEdit = (name: string, url: string) => {
+    setEditName(name);
+    setEditUrl(url);
+    if (!editing || !name.trim() || !validUrl(url)) {
+      profileSave.cancelPending();
+      return;
+    }
+    profileSave.schedule({ id: editing.id, name: name.trim(), url: url.trim() || null });
+  };
+
+  const closeEdit = () => {
+    void profileSave.flush();
+    setEditing(null);
   };
 
   const handleConfirmDelete = async () => {
@@ -341,7 +352,7 @@ export function ProfilesPage() {
         </div>
       </PageBody>
 
-      <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
+      <Dialog open={editing !== null} onOpenChange={(open) => !open && closeEdit()}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Edit profile</DialogTitle>
@@ -350,7 +361,7 @@ export function ProfilesPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleSaveEdit} className="flex flex-col gap-5">
+          <div className="flex flex-col gap-5">
             <FieldGroup>
               <Field>
                 <FieldLabel htmlFor="edit-profile-name">Profile name</FieldLabel>
@@ -359,7 +370,7 @@ export function ProfilesPage() {
                   type="text"
                   required
                   value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
+                  onChange={(e) => updateEdit(e.target.value, editUrl)}
                 />
               </Field>
               <Field>
@@ -370,7 +381,7 @@ export function ProfilesPage() {
                   id="edit-profile-url"
                   type="url"
                   value={editUrl}
-                  onChange={(e) => setEditUrl(e.target.value)}
+                  onChange={(e) => updateEdit(editName, e.target.value)}
                   placeholder="https://example.com/sub"
                   className="font-mono text-xs"
                 />
@@ -378,18 +389,15 @@ export function ProfilesPage() {
             </FieldGroup>
 
             <DialogFooter>
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => setEditing(null)}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" disabled={savingEdit}>
-                {savingEdit ? "Saving" : "Save"}
-              </Button>
+              <p role="status" className="mr-auto self-center text-xs text-muted-foreground">
+                {!editName.trim() ? "Enter a profile name."
+                  : !validUrl(editUrl) ? "Enter an HTTP or HTTPS address."
+                  : profileSave.status === "saving" ? "Saving…"
+                  : profileSave.status === "error" ? "Changes could not be saved" : "All saved"}
+              </p>
+              <Button type="button" variant="outline" onClick={closeEdit}>Done</Button>
             </DialogFooter>
-          </form>
+          </div>
         </DialogContent>
       </Dialog>
 

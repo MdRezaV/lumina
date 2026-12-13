@@ -194,6 +194,23 @@ impl Storage {
         self.write_json_atomic("graph.json", graph)
     }
 
+    pub fn load_graph_draft(&self) -> Option<crate::graph::RoutingGraph> {
+        let content = fs::read(self.base_dir.join("graph-draft.json")).ok()?;
+        serde_json::from_slice(&content).ok()
+    }
+
+    pub fn save_graph_draft(&self, graph: &crate::graph::RoutingGraph) -> Result<(), String> {
+        self.write_json_atomic("graph-draft.json", graph)
+    }
+
+    pub fn clear_graph_draft(&self) -> Result<(), String> {
+        match fs::remove_file(self.base_dir.join("graph-draft.json")) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("Could not clear the canvas draft: {error}")),
+        }
+    }
+
     pub fn load_telemetry(
         &self,
     ) -> std::collections::HashMap<String, crate::models::NodeReliability> {

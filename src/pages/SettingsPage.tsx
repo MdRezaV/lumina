@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useAutosave } from "@/hooks/useAutosave";
+import { useEffect, useRef, useState } from "react"
 import {
   Check,
   Copy,
@@ -12,7 +13,6 @@ import {
   Plus,
   Power,
   RotateCw,
-  Save,
   Square,
   Trash2,
   Upload,
@@ -80,12 +80,19 @@ const SECTIONS = [
   { id: "security", label: "Security & login" },
 ];
 
+const numericRanges: Partial<Record<keyof AppSettings, readonly [number, number]>> = {
+    mixedPort: [1, 65535], httpPort: [1, 65535], clashApiPort: [1, 65535],
+    tunMtu: [1280, 65535], latencyTestConcurrency: [1, 64],
+    latencyTestTimeoutMs: [500, 30000], latencyTestRetries: [1, 5],
+    speedTestSizeMb: [1, 50], speedTestTimeoutSecs: [5, 300],
+    urlTestIntervalSecs: [30, 86400], muxMaxConnections: [1, 64],
+    statsPollIntervalMs: [250, 10000], logBufferSize: [100, 2000],
+    coreMemoryLimitMb: [0, 16384], coreMaxThreads: [0, 64], coreGcPercent: [20, 400],
+  };
 export function SettingsPage() {
   const {
     settings,
     saveSettings,
-    previewTheme,
-    previewPerformance,
     coreInfo,
     downloadCore,
     showToast,
@@ -105,7 +112,6 @@ export function SettingsPage() {
     logout,
   } = useLumina();
   const [draft, setDraft] = useState<AppSettings>(settings);
-  const [saving, setSaving] = useState(false);
   const [downloadingCore, setDownloadingCore] = useState<CoreType | null>(null);
   const [copiedConfig, setCopiedConfig] = useState(false);
   const [previewJson, setPreviewJson] = useState<string | null>(null);
@@ -142,83 +148,34 @@ export function SettingsPage() {
     [],
   );
 
-  const isDirty = useMemo(
-    () => JSON.stringify(draft) !== JSON.stringify(settings),
-    [draft, settings],
+  const { schedule: queueSettings, status: saveStatus, flush: flushSettings } = useAutosave<Partial<AppSettings>>(
+    saveSettings,
+    (error) => showToast(String(error), "error"),
+    350,
+    (pending, next) => ({ ...pending, ...next }),
   );
-  const isDirtyRef = useRef(isDirty);
-  isDirtyRef.current = isDirty;
-  const savedThemeRef = useRef(settings.theme);
-  savedThemeRef.current = settings.theme;
-  const savedPerfRef = useRef({
-    disableAnimations: settings.disableAnimations,
-    reduceTransparency: settings.reduceTransparency,
-  });
-  savedPerfRef.current = {
-    disableAnimations: settings.disableAnimations,
-    reduceTransparency: settings.reduceTransparency,
-  };
 
   useEffect(() => {
-    if (!isDirtyRef.current) {
-      setDraft(settings);
-    }
-  }, [settings]);
+    if (saveStatus === "saved") setDraft(settings);
+  }, [saveStatus, settings]);
 
   useEffect(() => {
     setServerInput(serverUrl);
   }, [serverUrl]);
 
-  useEffect(
-    () => () => {
-      previewTheme(savedThemeRef.current);
-      previewPerformance(savedPerfRef.current);
-    },
-    [previewTheme, previewPerformance],
-  );
-
-  const update = <K extends keyof AppSettings>(key: K, val: AppSettings[K]) => {
-    setDraft((prev) => ({ ...prev, [key]: val }));
+  const update = <K extends keyof AppSettings>(key: K, value: AppSettings[K], immediate = typeof value === "boolean") => {
+    const range = numericRanges[key];
+    const next = typeof value === "number" && range
+      ? (Number.isFinite(value) && value >= range[0]
+          ? Math.min(range[1], Math.round(value))
+          : settings[key])
+      : value;
+    setDraft((prior) => ({ ...prior, [key]: value }));
+    queueSettings({ [key]: next } as Partial<AppSettings>);
+    if (immediate) void flushSettings();
   };
 
-  const handleThemeSelect = (theme: ThemeMode) => {
-    update("theme", theme);
-    previewTheme(theme);
-  };
-
-  const handleSave = async () => {
-    const clampInt = (v: number, min: number, max: number, fallback: number) =>
-      Number.isFinite(v) && v >= min ? Math.min(max, Math.round(v)) : fallback;
-    const sanitized: AppSettings = {
-      ...draft,
-      mixedPort: clampInt(draft.mixedPort, 1, 65535, settings.mixedPort),
-      httpPort: clampInt(draft.httpPort, 1, 65535, settings.httpPort),
-      clashApiPort: clampInt(draft.clashApiPort, 1, 65535, settings.clashApiPort),
-      tunMtu: clampInt(draft.tunMtu, 1280, 65535, settings.tunMtu),
-      latencyTestConcurrency: clampInt(draft.latencyTestConcurrency, 1, 64, settings.latencyTestConcurrency),
-      latencyTestTimeoutMs: clampInt(draft.latencyTestTimeoutMs, 500, 30000, settings.latencyTestTimeoutMs),
-      latencyTestRetries: clampInt(draft.latencyTestRetries, 1, 5, settings.latencyTestRetries),
-      speedTestSizeMb: clampInt(draft.speedTestSizeMb, 1, 50, settings.speedTestSizeMb),
-      speedTestTimeoutSecs: clampInt(draft.speedTestTimeoutSecs, 5, 300, settings.speedTestTimeoutSecs),
-      urlTestIntervalSecs: clampInt(draft.urlTestIntervalSecs, 30, 86400, settings.urlTestIntervalSecs),
-      muxMaxConnections: clampInt(draft.muxMaxConnections, 1, 64, settings.muxMaxConnections),
-      statsPollIntervalMs: clampInt(draft.statsPollIntervalMs, 250, 10000, settings.statsPollIntervalMs),
-      logBufferSize: clampInt(draft.logBufferSize, 100, 2000, settings.logBufferSize),
-      coreMemoryLimitMb: clampInt(draft.coreMemoryLimitMb, 0, 16384, settings.coreMemoryLimitMb),
-      coreMaxThreads: clampInt(draft.coreMaxThreads, 0, 64, settings.coreMaxThreads),
-      coreGcPercent: clampInt(draft.coreGcPercent, 20, 400, settings.coreGcPercent),
-    };
-    setSaving(true);
-    try {
-      await saveSettings(sanitized);
-      setDraft(sanitized);
-      showToast("Settings saved", "success");
-    } catch (err) {
-      showToast(String(err), "error");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const handleThemeSelect = (theme: ThemeMode) => update("theme", theme, true);
 
   const handleDownloadCore = async (coreType: CoreType, tag?: string) => {
     setDownloadingCore(coreType);
@@ -275,23 +232,10 @@ export function SettingsPage() {
         title="Settings"
         description="Appearance, DNS, TLS tricks and the proxy core."
         actions={
-          isDirty ? (
-            <Button type="button" onClick={handleSave} disabled={saving}>
-              {saving ? (
-                <Loader2 className="animate-spin" data-icon="inline-start" />
-              ) : (
-                <Save data-icon="inline-start" />
-              )}
-              Save changes
-            </Button>
-          ) : (
-            // A status, not a disabled control: a greyed-out button reads
-            // as broken and its label fails the contrast minimum.
-            <span className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
-              <Check className="size-3.5" strokeWidth={2.25} aria-hidden="true" />
-              All saved
-            </span>
-          )
+          <span role="status" className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
+            {saveStatus === "saved" && <Check className="size-3.5" strokeWidth={2.25} aria-hidden="true" />}
+            {saveStatus === "saving" ? "Saving…" : saveStatus === "error" ? "Changes could not be saved" : "All saved"}
+          </span>
         }
       />
 
@@ -523,13 +467,7 @@ export function SettingsPage() {
                     </FieldContent>
                     <Switch
                       checked={draft.disableAnimations}
-                      onCheckedChange={(val) => {
-                        update("disableAnimations", val);
-                        previewPerformance({
-                          disableAnimations: val,
-                          reduceTransparency: draft.reduceTransparency,
-                        });
-                      }}
+                      onCheckedChange={(val) => update("disableAnimations", val)}
                       aria-label="Disable animations"
                     />
                   </Field>
@@ -547,13 +485,7 @@ export function SettingsPage() {
                     </FieldContent>
                     <Switch
                       checked={draft.reduceTransparency}
-                      onCheckedChange={(val) => {
-                        update("reduceTransparency", val);
-                        previewPerformance({
-                          disableAnimations: draft.disableAnimations,
-                          reduceTransparency: val,
-                        });
-                      }}
+                      onCheckedChange={(val) => update("reduceTransparency", val)}
                       aria-label="Reduce transparency and blur"
                     />
                   </Field>

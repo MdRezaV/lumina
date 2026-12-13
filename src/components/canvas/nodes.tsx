@@ -3,6 +3,7 @@ import {
   Handle,
   NodeResizer,
   Position,
+  useNodeId,
   type NodeProps,
 } from "@xyflow/react";
 import {
@@ -43,6 +44,11 @@ function SocketRow({
   left?: SocketSpec;
   right?: SocketSpec;
 }) {
+  const nodeId = useNodeId();
+  const { connectionsByNode } = useCanvasContext();
+  const connections = nodeId ? connectionsByNode.get(nodeId) : undefined;
+  const inputConnected = Boolean(left && connections?.incoming.has(left.id));
+  const outputConnected = Boolean(right && connections?.outgoing.has(right.id));
   return (
     <div className="relative flex h-8 items-center justify-between px-4 text-[11px]">
       {left ? (
@@ -55,7 +61,7 @@ function SocketRow({
               ? "lumina-handle-member"
               : "lumina-handle-traffic"
           }
-          title={left.title ?? left.label}
+          title={inputConnected ? `${left.label} connected` : left.title ?? left.label}
         />
       ) : null}
       <span
@@ -66,6 +72,7 @@ function SocketRow({
             : "text-muted-foreground"
         )}
       >
+        {inputConnected && <span className="mr-1.5 inline-block size-1.5 rounded-full bg-success" aria-label="Connected" />}
         {left?.label ?? ""}
       </span>
       <span
@@ -77,6 +84,7 @@ function SocketRow({
         )}
       >
         {right?.label ?? ""}
+        {outputConnected && <span className="ml-1.5 inline-block size-1.5 rounded-full bg-success" aria-label="Connected" />}
       </span>
       {right ? (
         <Handle
@@ -88,7 +96,7 @@ function SocketRow({
               ? "lumina-handle-member"
               : "lumina-handle-traffic"
           }
-          title={right.title ?? right.label}
+          title={outputConnected ? `${right.label} connected` : right.title ?? right.label}
         />
       ) : null}
     </div>
@@ -289,22 +297,17 @@ export const GroupNode = memo(function GroupNode({
   data,
   selected,
 }: NodeProps) {
-  const { groupsById, onRunGroupPolicy } = useCanvasContext();
+  const { groupsById, connectionsByNode, onRunGroupPolicy } = useCanvasContext();
   const speedTestProgress = useSpeedTestProgress();
   const d = data as Extract<GraphNodeData, { kind: "group" }>;
   const gv = d.groupId ? groupsById.get(d.groupId) : undefined;
   const { hasError, hasWarning } = useNodeDiagFlags(id);
 
-  const kind = gv?.group.kind ?? d.groupKind;
+  const kind = d.groupKind;
+  const wiredSources = connectionsByNode.get(id)?.incoming.get("members") ?? 0;
   const kindLabel =
     kind === "select" ? "Fixed server" : "Automatic recovery";
   const pick = gv?.group.auto.pick ?? "latency";
-  const pickLabel =
-    pick === "speed"
-      ? "Best ↓ speed"
-      : pick === "uploadSpeed"
-        ? "Best ↑ speed"
-        : "Lowest ping";
   const activeServer = gv?.servers.find((s) => s.active);
   const isSpeedMode = pick === "speed" || pick === "uploadSpeed";
   const isGroupSpeedBusy =
@@ -318,7 +321,7 @@ export const GroupNode = memo(function GroupNode({
       hasWarning={hasWarning}
       icon={Layers}
       roleLabel="Group"
-      title={gv?.group.name || d.name || "Group"}
+      title={d.name || gv?.group.name || "Group"}
       badge={<PillBadge>{kindLabel}</PillBadge>}
       body={
         <>
@@ -343,7 +346,9 @@ export const GroupNode = memo(function GroupNode({
           </div>
           <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground">
             <span className="truncate">
-              {gv ? `${gv.servers.length} servers` : "Canvas group"} · {pickLabel}
+              {wiredSources > 0
+                ? `${wiredSources} connected ${wiredSources === 1 ? "source" : "sources"}`
+                : "No connected sources"}
             </span>
             {gv ? (
               <button
@@ -609,7 +614,7 @@ export const FrameNode = memo(function FrameNode({
   selected,
 }: NodeProps) {
   const d = data as Extract<GraphNodeData, { kind: "frame" }>;
-  const { frameChildCounts, onToggleFrameCollapse } = useCanvasContext();
+  const { frameChildCounts, onToggleFrameCollapse, onLayoutChange } = useCanvasContext();
   const collapsed = Boolean(d.collapsed);
   const childCount = frameChildCounts.get(id) ?? 0;
 
@@ -631,6 +636,7 @@ export const FrameNode = memo(function FrameNode({
       )}
     >
       <NodeResizer
+        onResizeEnd={onLayoutChange}
         minWidth={280}
         minHeight={180}
         isVisible={Boolean(selected && !collapsed)}

@@ -14,7 +14,7 @@ Active checks and discovery have separate process-wide concurrency limits. The s
 
 ## Applying changes
 
-Invalid graph drafts leave the saved graph and running processes in place. The compiler checks wired Setup paths before saving, and the installed core validates proposed runtime configurations before Lumina stops a live process. Identical runtime configurations keep the existing process. If a replacement fails to start or bind, Lumina attempts to restore the previous configuration and its compatible live choices. Unexpected core exits trigger a restart with last-known-good configuration and backoff. A deliberate disconnect clears that restart state.
+Canvas edits save automatically. Incomplete wiring is stored as a separate draft and survives reopening the editor. The applied graph and running processes stay in place until the wiring validates. The compiler checks wired Setup paths before saving, and the installed core validates proposed runtime configurations before Lumina stops a live process. Identical runtime configurations keep the existing process. If a replacement fails to start or bind, Lumina attempts to restore the previous configuration and its compatible live choices. Unexpected core exits trigger a restart with last-known-good configuration and backoff. A deliberate disconnect clears that restart state.
 
 Subscription refreshes retain stable member identities and preferences. Reordering a subscription or changing its metadata alone does not reload the core. Changes to actual membership or connection settings can require a core replacement. Xray balancers explicitly fall back to a blocking outbound, and legacy Extra Security balancing probes full paths that include the configured exit hop.
 

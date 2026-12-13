@@ -17,10 +17,12 @@ export interface CanvasContextValue {
   defaultWarpPort: number;
   updatingProfileIds: Set<string>;
   diagnosticsByNodeId: Map<string, GraphDiagnostic[]>;
+  connectionsByNode: Map<string, { incoming: Map<string, number>; outgoing: Map<string, number> }>;
   liveOverlay: boolean;
   activeSetupIds: Set<string>;
   activeNodeIds: Set<string>;
   frameChildCounts: Map<string, number>;
+  onLayoutChange: () => void;
   onToggleFrameCollapse: (frameId: string) => void;
   onPatchNodeData: (nodeId: string, data: GraphNodeData) => void;
   onConnectSetup: (setupId: string) => void;

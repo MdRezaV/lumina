@@ -290,7 +290,7 @@ interface LuminaContextValue {
     limit: number
   ) => Promise<void>;
   cancelSpeedTest: () => Promise<void>;
-  saveSettings: (next: AppSettings) => Promise<void>;
+  saveSettings: (next: Partial<AppSettings>) => Promise<void>;
   saveRouteRules: (next: RouteRule[], setupId?: string) => Promise<void>;
   refreshSetups: () => Promise<void>;
   createSetup: (
@@ -1081,7 +1081,6 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       setProfiles((prev) =>
         prev.map((p) => (p.id === profileId ? updated : p))
       );
-      showToast(`Saved "${updated.name}"`, "success");
     },
     [showToast]
   );
@@ -1398,60 +1397,30 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     await api.cancelSpeedTest();
   }, []);
 
-  // Only the newest settings save owns the state: a slow response must not
-  // overwrite a newer edit.
-  const saveSettingsSeqRef = useRef(0);
-
-  const saveSettings = useCallback(async (next: AppSettings) => {
-    const prev = settingsRef.current;
-    const coreConfigChanged =
-      prev.coreType !== next.coreType ||
-      prev.customCorePath !== next.customCorePath ||
-      prev.customXrayPath !== next.customXrayPath ||
-      prev.customPattcorePath !== next.customPattcorePath;
-    const seq = ++saveSettingsSeqRef.current;
-    saveLocalUiPrefs(next);
-    setSettings(next);
-    applyThemeClass(next.theme);
-    applyPerformanceClasses(next);
-    setLogBufferSize(next.logBufferSize);
-    let saved: AppSettings;
-    try {
-      saved = await api.saveSettings(next);
-    } catch (err) {
-      // The optimistic update is undone so the UI does not keep showing a
-      // setting the service never accepted.
-      if (seq === saveSettingsSeqRef.current) {
-        setSettings(prev);
-        saveLocalUiPrefs(prev);
-        applyThemeClass(prev.theme);
-        applyPerformanceClasses(prev);
-        setLogBufferSize(prev.logBufferSize);
+  const settingsWrites = useRef(Promise.resolve());
+  const saveSettings = useCallback((patch: Partial<AppSettings>) => {
+    const write = settingsWrites.current.then(async () => {
+      const prev = settingsRef.current;
+      const next = { ...prev, ...patch };
+      const coreConfigChanged =
+        prev.coreType !== next.coreType ||
+        prev.customCorePath !== next.customCorePath ||
+        prev.customXrayPath !== next.customXrayPath ||
+        prev.customPattcorePath !== next.customPattcorePath;
+      const saved = await api.saveSettings(next);
+      const merged = { ...DEFAULT_SETTINGS, ...next, ...stripUndefined(saved) };
+      settingsRef.current = merged;
+      saveLocalUiPrefs(merged);
+      setSettings(merged);
+      applyThemeClass(merged.theme);
+      applyPerformanceClasses(merged);
+      setLogBufferSize(merged.logBufferSize);
+      if (coreConfigChanged) {
+        void api.getCoreInfo().then(setCoreInfo).catch(() => {});
       }
-      throw err;
-    }
-    if (seq !== saveSettingsSeqRef.current) {
-      // A newer save was issued in the meantime: it owns the state now.
-      return;
-    }
-    const merged: AppSettings = {
-      ...DEFAULT_SETTINGS,
-      ...next,
-      ...stripUndefined(saved),
-    };
-    saveLocalUiPrefs(merged);
-    setSettings(merged);
-    applyThemeClass(merged.theme);
-    applyPerformanceClasses(merged);
-    setLogBufferSize(merged.logBufferSize);
-    if (coreConfigChanged) {
-      try {
-        const info = await api.getCoreInfo();
-        setCoreInfo(info);
-      } catch {
-        // ignore core info refresh errors
-      }
-    }
+    });
+    settingsWrites.current = write.catch(() => {});
+    return write;
   }, []);
 
   const saveRouteRules = useCallback(
@@ -1727,31 +1696,37 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     return warpCfg;
   }, [showToast]);
 
-  const saveGraph = useCallback(
-    async (nextGraph: RoutingGraph, apply = false) => {
-      const res = await api.saveGraph(nextGraph, apply);
+  const graphWrites = useRef<Promise<unknown>>(Promise.resolve());
+  const saveGraph = useCallback((nextGraph: RoutingGraph, apply = false) => {
+    const write = graphWrites.current.then(async () => {
+        const res = await api.saveGraph(nextGraph, apply);
+        setGraph(res.graph);
+        setGraphDiagnostics(res.diagnostics);
+        const [updatedGroups, updatedSetups] = await Promise.all([
+          api.getGroups().catch(() => null),
+          api.getSetups().catch(() => null),
+        ]);
+        if (updatedGroups) {
+          setGroups(updatedGroups);
+        }
+        if (updatedSetups) {
+          setSetups(updatedSetups);
+        }
+        return res;
+    });
+    graphWrites.current = write.catch(() => {});
+    return write;
+  }, []);
+
+  const resetGraph = useCallback(() => {
+    const write = graphWrites.current.then(async () => {
+      const res = await api.resetGraph();
       setGraph(res.graph);
       setGraphDiagnostics(res.diagnostics);
-      const [updatedGroups, updatedSetups] = await Promise.all([
-        api.getGroups().catch(() => null),
-        api.getSetups().catch(() => null),
-      ]);
-      if (updatedGroups) {
-        setGroups(updatedGroups);
-      }
-      if (updatedSetups) {
-        setSetups(updatedSetups);
-      }
       return res;
-    },
-    []
-  );
-
-  const resetGraph = useCallback(async () => {
-    const res = await api.resetGraph();
-    setGraph(res.graph);
-    setGraphDiagnostics(res.diagnostics);
-    return res;
+    });
+    graphWrites.current = write.catch(() => {});
+    return write;
   }, []);
 
   const setupsRef = useRef(setups);

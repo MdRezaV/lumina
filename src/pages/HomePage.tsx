@@ -1,3 +1,4 @@
+import { useAutosave } from "@/hooks/useAutosave";
 import { useEffect, useRef, useState } from "react"
 import {
   AlertTriangle,
@@ -94,21 +95,14 @@ function groupKindLabel(kind: string): string {
 function isIpAddress(host: string): boolean {
   const h = host.trim();
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) {
-    return h.split(".").every((part) => Number(part) <= 255);
+    return h.split(".").every((part) => Number(part) <= 255 && String(Number(part)) === part);
   }
-  // An IPv6 address holds only hex digits and colons.
-  return h.includes(":") && /^[0-9a-f:]+$/i.test(h);
-}
-
-// Whether the address is the loopback, where only this machine can reach it.
-function isLoopbackAddress(host: string): boolean {
-  const h = host.trim().toLowerCase();
-  return (
-    h === "127.0.0.1" ||
-    h.startsWith("127.") ||
-    h === "::1" ||
-    h === "0:0:0:0:0:0:0:1"
-  );
+  if (!h.includes(":")) return false;
+  try {
+    return new URL(`http://[${h}]`).hostname.startsWith("[");
+  } catch {
+    return false;
+  }
 }
 
 // The address the proxy listens on, the same way the core works it out:
@@ -123,13 +117,6 @@ function listenAddr(allowLan: boolean, host?: string): string {
     return "0.0.0.0";
   }
   return isIpAddress(h) ? h : "127.0.0.1";
-}
-
-// Whether an address asks for the network: an address of the machine that
-// is not the loopback.
-function hostWantsLan(host: string): boolean {
-  const h = host.trim();
-  return isIpAddress(h) && !isLoopbackAddress(h);
 }
 
 export function HomePage() {
@@ -182,7 +169,9 @@ export function HomePage() {
   const [httpPort, setHttpPort] = useState(
     String(defaultSetup?.httpPort ?? settings.httpPort)
   );
-  const [savingEndpoint, setSavingEndpoint] = useState(false);
+  const endpointSave = useAutosave(updateSetup, (error) => showToast(String(error), "error"), 450);
+  const editedEndpoint = useRef(false);
+  const endpointId = useRef(defaultSetup?.id);
   // The address the proxy really listens on: the address of the setup, but
   // only when the sharing with the network is switched on in the settings.
   // The card has to show the address that works, not the one that was asked
@@ -195,6 +184,11 @@ export function HomePage() {
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    if (endpointId.current !== defaultSetup?.id) {
+      endpointId.current = defaultSetup?.id;
+      editedEndpoint.current = false;
+    }
+    if (editedEndpoint.current) return;
     setListenHost(defaultSetup?.listenHost ?? "127.0.0.1");
     setMixedPort(String(defaultSetup?.mixedPort ?? settings.mixedPort));
     setHttpPort(String(defaultSetup?.httpPort ?? settings.httpPort));
@@ -292,62 +286,27 @@ export function HomePage() {
     }
   };
 
-  const trimmedHost = listenHost.trim();
-  const parsedMixedPort = Number(mixedPort);
-  const parsedHttpPort = Number(httpPort);
-  const validEndpoint =
-    Boolean(defaultSetup) &&
-    trimmedHost.length > 0 &&
-    Number.isInteger(parsedMixedPort) &&
-    parsedMixedPort >= 1 &&
-    parsedMixedPort <= 65535 &&
-    Number.isInteger(parsedHttpPort) &&
-    parsedHttpPort >= 1 &&
-    parsedHttpPort <= 65535 &&
-    parsedMixedPort !== parsedHttpPort;
-  const endpointDirty =
-    Boolean(defaultSetup) &&
-    (trimmedHost !== defaultSetup!.listenHost ||
-      parsedMixedPort !== defaultSetup!.mixedPort ||
-      parsedHttpPort !== defaultSetup!.httpPort);
+  const endpointValues = { listenHost, mixedPort, httpPort };
+  const validEndpoint = isIpAddress(listenHost.trim())
+    && [Number(mixedPort), Number(httpPort)].every((port) =>
+      Number.isInteger(port) && port > 0 && port <= 65535)
+    && Number(mixedPort) !== Number(httpPort);
 
-  const handleSaveEndpoint = async () => {
-    if (!defaultSetup || !validEndpoint || !endpointDirty || savingEndpoint) {
+  const updateEndpoint = (patch: Partial<typeof endpointValues>) => {
+    editedEndpoint.current = true;
+    const next = { ...endpointValues, ...patch };
+    setListenHost(next.listenHost);
+    setMixedPort(next.mixedPort);
+    setHttpPort(next.httpPort);
+    const host = next.listenHost.trim();
+    const socks = Number(next.mixedPort);
+    const http = Number(next.httpPort);
+    if (!defaultSetup || !isIpAddress(host) || socks === http
+        || ![socks, http].every((port) => Number.isInteger(port) && port > 0 && port <= 65535)) {
+      endpointSave.cancelPending();
       return;
     }
-    setSavingEndpoint(true);
-    try {
-      // An address of the network only works when the sharing with the
-      // network is on. The setting is the master switch, so it is turned on
-      // with the address that asks for it.
-      if (hostWantsLan(trimmedHost) && !settings.allowLan) {
-        await saveSettings({
-          ...settings,
-          allowLan: true,
-          proxyListenHost: "0.0.0.0",
-        });
-      }
-      await updateSetup({
-        id: defaultSetup.id,
-        name: defaultSetup.name,
-        mixedPort: parsedMixedPort,
-        httpPort: parsedHttpPort,
-        clashApiPort: defaultSetup.clashApiPort,
-        listenHost: trimmedHost,
-        profileId: defaultSetup.profileId,
-        groupId: defaultSetup.groupId,
-        rules: defaultSetup.rules,
-        regionPreset: defaultSetup.regionPreset,
-        enabled: defaultSetup.enabled,
-        autostart: defaultSetup.autostart,
-        default: defaultSetup.default,
-      });
-      showToast("Local endpoint updated", "success");
-    } catch (err) {
-      showToast(String(err), "error");
-    } finally {
-      setSavingEndpoint(false);
-    }
+    endpointSave.schedule({ ...defaultSetup, listenHost: host, mixedPort: socks, httpPort: http });
   };
 
   const copyEndpoint = async (label: string, port: number) => {
@@ -653,14 +612,14 @@ export function HomePage() {
                         <div className="flex gap-1">
                           <button
                             type="button"
-                            onClick={() => setListenHost("127.0.0.1")}
+                            onClick={() => updateEndpoint({ listenHost: "127.0.0.1" })}
                             className="rounded border border-hairline px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
                           >
                             127.0.0.1
                           </button>
                           <button
                             type="button"
-                            onClick={() => setListenHost("0.0.0.0")}
+                            onClick={() => updateEndpoint({ listenHost: "0.0.0.0" })}
                             className="rounded border border-hairline px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
                           >
                             0.0.0.0
@@ -672,7 +631,7 @@ export function HomePage() {
                         className="h-8 font-mono text-xs"
                         value={listenHost}
                         placeholder="127.0.0.1"
-                        onChange={(e) => setListenHost(e.target.value)}
+                        onChange={(e) => updateEndpoint({ listenHost: e.target.value })}
                       />
                       {!settings.allowLan && (
                         <p className="text-[11px] text-muted-foreground">
@@ -694,7 +653,7 @@ export function HomePage() {
                           max={65535}
                           className="h-8 font-mono text-xs tabular-nums"
                           value={mixedPort}
-                          onChange={(e) => setMixedPort(e.target.value)}
+                          onChange={(e) => updateEndpoint({ mixedPort: e.target.value })}
                         />
                       </div>
                       <div className="space-y-1">
@@ -708,21 +667,16 @@ export function HomePage() {
                           max={65535}
                           className="h-8 font-mono text-xs tabular-nums"
                           value={httpPort}
-                          onChange={(e) => setHttpPort(e.target.value)}
+                          onChange={(e) => updateEndpoint({ httpPort: e.target.value })}
                         />
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-end pt-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={!validEndpoint || !endpointDirty || savingEndpoint}
-                        onClick={() => void handleSaveEndpoint()}
-                      >
-                        {savingEndpoint ? "Saving..." : "Save endpoint"}
-                      </Button>
-                    </div>
+                    <p role="status" className="text-xs text-muted-foreground">
+                      {!validEndpoint ? "Enter a valid IP and two different ports."
+                        : endpointSave.status === "saving" ? "Saving endpoint…"
+                        : endpointSave.status === "error" ? "Endpoint could not be saved" : ""}
+                    </p>
                   </div>
                 </CardContent>
               </Card>

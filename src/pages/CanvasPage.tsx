@@ -1,3 +1,5 @@
+import { useAutosave } from "@/hooks/useAutosave";
+import type { RoutingGraph } from "@/types/lumina";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "@xyflow/react/dist/style.css";
 import {
@@ -34,7 +36,6 @@ import {
   Redo2,
   RotateCcw,
   Route,
-  Save,
   Server,
   Shield,
   Sparkles,
@@ -154,7 +155,7 @@ function CanvasWorkspace() {
   );
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [showMiniMap, setShowMiniMap] = useState(false);
   const [liveOverlay, setLiveOverlay] = useState(true);
@@ -403,7 +404,41 @@ function CanvasWorkspace() {
         liveOverlay &&
         activeEdgeIds.has(e.id),
     }));
-  }, [edges, nodes, liveOverlay, activeEdgeIds]);
+  }, [edges, nodes, liveOverlay, activeEdgeIds, settings.disableAnimations, settings.lowPowerMode]);
+
+  const saveCanvas = useCallback(async (next: RoutingGraph) => {
+    await saveGraph(next, true);
+  }, [saveGraph]);
+  const onAutosaveError = useCallback((error: unknown) => showToast(String(error), "error"), [showToast]);
+  const { schedule: queueGraph, flush: flushGraph, status: graphSaveStatus } =
+    useAutosave(saveCanvas, onAutosaveError, 225);
+  const lastQueuedGraph = useRef("");
+  useEffect(() => {
+    if (!dirty || resetting || nodes.some((node) => node.dragging || node.resizing)) return;
+    const next = fromFlowState(nodes, edges, graph.version || 1);
+    const signature = JSON.stringify(next);
+    if (signature === lastQueuedGraph.current) return;
+    lastQueuedGraph.current = signature;
+    queueGraph(next);
+  }, [dirty, resetting, nodes, edges, graph.version, queueGraph]);
+
+  const connectionsByNode = useMemo(() => {
+    const sockets = new Map<string, { incoming: Map<string, number>; outgoing: Map<string, number> }>();
+    const count = (node: string, direction: "incoming" | "outgoing", handle: string) => {
+      let connections = sockets.get(node);
+      if (!connections) {
+        connections = { incoming: new Map(), outgoing: new Map() };
+        sockets.set(node, connections);
+      }
+      const counts = connections[direction];
+      counts.set(handle, (counts.get(handle) ?? 0) + 1);
+    };
+    for (const edge of edges) {
+      count(edge.source, "outgoing", edge.sourceHandle || "out");
+      count(edge.target, "incoming", edge.targetHandle || "in");
+    }
+    return sockets;
+  }, [edges]);
 
   const canvasContextValue = useMemo<CanvasContextValue>(() => {
     const setupsById = new Map(setups.map((s) => [s.id, s]));
@@ -426,13 +461,15 @@ function CanvasWorkspace() {
       defaultWarpPort: settings.warpConfig?.endpointPort ?? 2408,
       updatingProfileIds,
       diagnosticsByNodeId,
+      connectionsByNode,
       liveOverlay,
       activeSetupIds,
       activeNodeIds,
       frameChildCounts,
       onToggleFrameCollapse,
+      onLayoutChange: () => setDirty(true),
       onPatchNodeData,
-      onConnectSetup: (id) => void connectSetup(id),
+      onConnectSetup: (id) => void flushGraph().then(() => connectSetup(id)),
       onDisconnectSetup: (id) => void disconnectSetup(id),
       onRunGroupPolicy: (id) => {
         const gv = groups.find((g) => g.group.id === id);
@@ -466,6 +503,13 @@ function CanvasWorkspace() {
     settings.warpConfig,
     updatingProfileIds,
     graphDiagnostics,
+    connectionsByNode,
+    liveOverlay,
+    activeSetupIds,
+    activeNodeIds,
+    frameChildCounts,
+    onToggleFrameCollapse,
+    flushGraph,
     onPatchNodeData,
     connectSetup,
     disconnectSetup,
@@ -714,45 +758,13 @@ function CanvasWorkspace() {
     [setEdges]
   );
 
-  const handleSave = useCallback(
-    async (apply = true) => {
-      setSaving(true);
-      try {
-        const nextGraph = fromFlowState(
-          reactFlow.getNodes(),
-          reactFlow.getEdges(),
-          graph.version || 1
-        );
-        const res = await saveGraph(nextGraph, apply);
-        const errCount = res.diagnostics.filter(
-          (d) => d.severity === "error"
-        ).length;
-        if (errCount > 0) {
-          showToast(
-            "Some Setups could not apply. Check Diagnostics.",
-            "error"
-          );
-        } else {
-          setDirty(false);
-          showToast(
-            apply ? "Setups saved & applied" : "Setups saved",
-            "success"
-          );
-        }
-      } catch (err) {
-        showToast(String(err), "error");
-      } finally {
-        setSaving(false);
-      }
-    },
-    [reactFlow, graph.version, saveGraph, showToast]
-  );
-
   const handleReset = useCallback(async () => {
     setConfirmReset(false);
-    setSaving(true);
+    setResetting(true);
     try {
+      await flushGraph();
       const res = await resetGraph();
+      lastQueuedGraph.current = "";
       setNodes(toFlowNodes(res.graph.nodes));
       setEdges(toFlowEdges(res.graph.edges));
       setSelectedNodeId(null);
@@ -761,9 +773,9 @@ function CanvasWorkspace() {
     } catch (err) {
       showToast(String(err), "error");
     } finally {
-      setSaving(false);
+      setResetting(false);
     }
-  }, [resetGraph, setNodes, setEdges, showToast]);
+  }, [flushGraph, resetGraph, setNodes, setEdges, showToast]);
 
   const fitViewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
@@ -1212,7 +1224,7 @@ function CanvasWorkspace() {
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        void handleSave(true);
+        void flushGraph();
         return;
       }
       if (!inInput && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
@@ -1246,7 +1258,7 @@ function CanvasWorkspace() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleSave]);
+  }, [flushGraph, handleUndo, handleRedo]);
 
   const handleNodeDragStop = useCallback(
     (_: unknown, dragged: CanvasFlowNode) => {
@@ -1492,21 +1504,11 @@ function CanvasWorkspace() {
                 onChange={(e) => void handleImportJson(e)}
               />
 
-              <Button
-                size="sm"
-                variant={dirty ? "default" : "secondary"}
-                disabled={saving}
-                onClick={() => void handleSave(true)}
-              >
-                <Save className="mr-2 size-4" strokeWidth={1.5} />
-                <span>{saving ? "Saving" : "Save & apply"}</span>
-                {dirty && !saving ? (
-                  <span
-                    className="ml-2 size-1.5 rounded-full bg-primary-foreground"
-                    aria-label="Unsaved changes"
-                  />
-                ) : null}
-              </Button>
+              <span role="status" className="shrink-0 text-xs text-muted-foreground">
+                {graphSaveStatus === "saving" ? "Saving…"
+                  : graphSaveStatus === "error" ? "Changes could not be saved"
+                  : errorCount > 0 ? "Saved with issues" : "All saved"}
+              </span>
             </>
           }
         />
@@ -1573,7 +1575,7 @@ function CanvasWorkspace() {
                   <Button
                     size="sm"
                     onClick={() => void handleReset()}
-                    disabled={saving}
+                    disabled={resetting}
                   >
                     <RotateCcw className="mr-2 size-4" strokeWidth={1.5} />
                     Load setups onto canvas
@@ -1822,7 +1824,7 @@ function CanvasWorkspace() {
               <AlertDialogTitle>Reset setups canvas?</AlertDialogTitle>
               <AlertDialogDescription>
                 This rebuilds the canvas from your current Setups, Groups, and
-                Profiles. Unsaved custom chains will be replaced.
+                Profiles. Custom canvas wiring will be replaced.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
