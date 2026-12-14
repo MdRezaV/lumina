@@ -751,6 +751,19 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!isAuthorized) return;
+    let groupsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleGroupsRefresh = () => {
+      if (groupsRefreshTimer !== null) return;
+      groupsRefreshTimer = setTimeout(() => {
+        groupsRefreshTimer = null;
+        api
+          .getGroups()
+          .then((next) => {
+            setGroups((prev) => (groupsEqual(prev, next) ? prev : next));
+          })
+          .catch(() => {});
+      }, 100);
+    };
     const unlisteners: (() => void)[] = [
       onResyncEvent(() => {
         void refreshBootstrap();
@@ -785,6 +798,13 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         if (!setupId || setupId === defaultSetupIdRef.current) {
           setConnection(snap);
         }
+        if (
+          snap.status === "connected" ||
+          snap.status === "disconnected" ||
+          snap.status === "error"
+        ) {
+          scheduleGroupsRefresh();
+        }
       }),
       onStatsEvent((s) => {
         const setupId = s.setupId ?? null;
@@ -806,6 +826,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       }),
       onLogEvent((entry) => {
         pushLog(entry);
+        if (entry.source === "health") {
+          scheduleGroupsRefresh();
+        }
       }),
       onSpeedProgressEvent((prog) => {
         setSpeedTestProgress(prog.running ? prog : null);
@@ -896,6 +919,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       }),
     ];
     return () => {
+      if (groupsRefreshTimer !== null) {
+        clearTimeout(groupsRefreshTimer);
+      }
       unlisteners.forEach((unlisten) => unlisten());
     };
   }, [isAuthorized, showToast, refreshBootstrap]);

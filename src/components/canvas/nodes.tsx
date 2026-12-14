@@ -296,7 +296,7 @@ export const GroupNode = memo(function GroupNode({
   data,
   selected,
 }: NodeProps) {
-  const { groupsById, connectionsByNode } = useCanvasContext();
+  const { groupsById, connectionsByNode, activeNodeIds } = useCanvasContext();
   const d = data as Extract<GraphNodeData, { kind: "group" }>;
   const gv = d.groupId ? groupsById.get(d.groupId) : undefined;
   const { hasError, hasWarning } = useNodeDiagFlags(id);
@@ -307,6 +307,19 @@ export const GroupNode = memo(function GroupNode({
     kind === "select" ? "Fixed server" : "Automatic recovery";
   const pick = gv?.group.auto.pick ?? "latency";
   const activeServer = gv?.servers.find((s) => s.active);
+  const isLive = activeNodeIds.has(id);
+  const hasServers = (gv?.servers.length ?? 0) > 0 || wiredSources > 0;
+  const serverLabel = activeServer
+    ? activeServer.name
+    : isLive
+      ? "Selecting active server…"
+      : kind === "select"
+        ? hasServers
+          ? "No server selected"
+          : "No active server"
+        : hasServers
+          ? "Auto-select on connect"
+          : "No active server";
 
   return (
     <NodeShell
@@ -320,8 +333,13 @@ export const GroupNode = memo(function GroupNode({
       body={
         <>
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-medium text-foreground">
-              {activeServer ? activeServer.name : "No active server"}
+            <span
+              className={cn(
+                "truncate font-medium",
+                activeServer ? "text-foreground" : "text-muted-foreground"
+              )}
+            >
+              {serverLabel}
             </span>
             <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
               {pick === "speed" && activeServer?.speedMbps != null ? (

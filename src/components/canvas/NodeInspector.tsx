@@ -1091,7 +1091,13 @@ function GroupInspector({
         <Label htmlFor="group-selection">Selection</Label>
         <Select
           value={data.groupKind === "select" ? "select" : "urlTest"}
-          onValueChange={(kind: "select" | "urlTest") => onChange({ ...data, groupKind: kind })}
+          onValueChange={(kind: "select" | "urlTest") =>
+            onChange({
+              ...data,
+              groupKind: kind,
+              activeFingerprint: kind === "select" ? data.activeFingerprint : null,
+            })
+          }
         >
           <SelectTrigger id="group-selection" className="w-full">
             <SelectValue />
@@ -1328,7 +1334,11 @@ function GroupInspector({
                     <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
                       <span>{s.protocol}</span>
                       {s.countryCode ? <span>· {s.countryCode}</span> : null}
-                      {s.active ? <span>· preferred</span> : null}
+                      {gv.group.activeFingerprint === s.fingerprint ? (
+                        <span>· preferred</span>
+                      ) : s.active ? (
+                        <span>· active</span>
+                      ) : null}
                     </div>
                   </div>
                   <div className="shrink-0 text-right font-mono text-[10px] tabular-nums text-muted-foreground">

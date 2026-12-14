@@ -75,6 +75,22 @@ pub struct CoreState {
 }
 
 impl CoreState {
+    pub(crate) fn applied_config(&self) -> Option<&serde_json::Value> {
+        self.applied.as_ref().map(|applied| &applied.config)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_applied_config_for_test(&mut self, config: serde_json::Value) {
+        self.applied = Some(AppliedCore {
+            config,
+            settings: AppSettings::default(),
+            profile_id: String::new(),
+            node_id: None,
+            node_name: None,
+            setup_id: self.setup_id.clone(),
+        });
+    }
+
     pub(crate) fn active_http_listener(&self) -> Option<std::net::SocketAddr> {
         if self.connection.status != ConnectionStatus::Connected {
             return None;

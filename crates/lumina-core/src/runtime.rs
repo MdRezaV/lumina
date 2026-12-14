@@ -199,6 +199,22 @@ fn resolve_auto_node(
     })
 }
 
+fn tag_matches_alias(tag: &str, alias: &str) -> bool {
+    tag == alias
+        || tag
+            .strip_prefix(alias)
+            .and_then(|suffix| suffix.strip_prefix('-'))
+            .is_some_and(|suffix| suffix.parse::<usize>().is_ok())
+}
+
+fn outbound_matches_node_id(tag: &str, node_id: &str) -> bool {
+    let suffix = format!("-{node_id}");
+    tag.ends_with(&suffix)
+        || tag.rsplit_once('-').is_some_and(|(prefix, num)| {
+            num.parse::<usize>().is_ok() && prefix.ends_with(&suffix)
+        })
+}
+
 fn apply_chain_to_settings(settings: &mut AppSettings, chain: &ChainConfig) {
     settings.chain_status = chain.status;
     settings.extra_security_mode = chain.extra_security_mode;
@@ -2716,7 +2732,13 @@ impl LuminaRuntime {
                         graph_changed_group_ids.insert(gid.clone());
                     }
                     if &bg.kind != group_kind {
+                        let leaving_select =
+                            bg.kind == GroupKind::Select && *group_kind != GroupKind::Select;
                         bg.kind = group_kind.clone();
+                        if leaving_select {
+                            bg.manual_override = false;
+                            bg.active_fingerprint = None;
+                        }
                         group_changed = true;
                         graph_changed_group_ids.insert(gid.clone());
                     }
@@ -2764,9 +2786,15 @@ impl LuminaRuntime {
             let mut merged = guard.clone();
             for group in &mut merged {
                 if let Some(updated) = groups.iter().find(|updated| updated.id == group.id) {
+                    let leaving_select =
+                        group.kind == GroupKind::Select && updated.kind != GroupKind::Select;
                     group.profile_ids.clone_from(&updated.profile_ids);
                     group.name.clone_from(&updated.name);
                     group.kind.clone_from(&updated.kind);
+                    if leaving_select {
+                        group.manual_override = false;
+                        group.active_fingerprint = None;
+                    }
                 }
             }
             self.storage.save_groups(&merged)?;
@@ -3869,6 +3897,110 @@ impl LuminaRuntime {
 
     // ---------------------------------------------------------------- groups
 
+    async fn live_group_selections(
+        &self,
+        groups: &[ProxyGroup],
+        graph: &RoutingGraph,
+    ) -> HashMap<String, Vec<String>> {
+        let mut group_aliases: Vec<(String, String)> = Vec::new();
+        for group in groups {
+            group_aliases.push((group_tag(&group.id), group.id.clone()));
+            group_aliases.push((format!("bal-{}", group.id), group.id.clone()));
+        }
+        for node in &graph.nodes {
+            if let GraphNodeData::Group {
+                group_id: Some(gid),
+                ..
+            } = &node.data
+            {
+                group_aliases.push((format!("group-node-{}", node.id), gid.clone()));
+                group_aliases.push((format!("xgroup-{}", node.id), gid.clone()));
+            }
+        }
+
+        let cores: Vec<SharedCore> = self.cores.lock().await.values().cloned().collect();
+        let mut preferred: HashMap<String, Vec<String>> = HashMap::new();
+        let mut defaults: HashMap<String, Vec<String>> = HashMap::new();
+
+        for core in cores {
+            let guard = core.lock().await;
+            if guard.connection.status != ConnectionStatus::Connected {
+                continue;
+            }
+            let Some(config) = guard.applied_config() else {
+                continue;
+            };
+
+            for outbound in config["outbounds"].as_array().into_iter().flatten() {
+                let Some(tag) = outbound["tag"].as_str() else {
+                    continue;
+                };
+                let kind = outbound["type"].as_str().unwrap_or_default();
+                if !matches!(kind, "selector" | "urltest") {
+                    continue;
+                }
+                let Some((_, gid)) = group_aliases
+                    .iter()
+                    .find(|(alias, _)| tag_matches_alias(tag, alias))
+                else {
+                    continue;
+                };
+                if let Some(live) = guard.live_choices.get(tag) {
+                    preferred.entry(gid.clone()).or_default().push(live.clone());
+                } else if let Some(default) = outbound["default"].as_str().or_else(|| {
+                    outbound["outbounds"]
+                        .as_array()
+                        .and_then(|members| members.first())
+                        .and_then(serde_json::Value::as_str)
+                }) {
+                    defaults
+                        .entry(gid.clone())
+                        .or_default()
+                        .push(default.to_string());
+                }
+            }
+
+            for balancer in config["routing"]["balancers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let Some(tag) = balancer["tag"].as_str() else {
+                    continue;
+                };
+                let Some((_, gid)) = group_aliases
+                    .iter()
+                    .find(|(alias, _)| tag_matches_alias(tag, alias))
+                else {
+                    continue;
+                };
+                if let Some(live) = guard.live_choices.get(tag) {
+                    preferred.entry(gid.clone()).or_default().push(live.clone());
+                } else if balancer["strategy"]["type"] == "random" {
+                    if let Some(selected) = balancer["selector"]
+                        .as_array()
+                        .and_then(|s| s.first())
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        defaults
+                            .entry(gid.clone())
+                            .or_default()
+                            .push(selected.to_string());
+                    }
+                }
+            }
+        }
+
+        let mut merged = defaults;
+        for (gid, tags) in preferred {
+            let entry = merged.entry(gid).or_default();
+            let existing = std::mem::take(entry);
+            *entry = tags;
+            entry.extend(existing);
+        }
+        merged
+    }
+
     /// The groups as the interface sees them.
     pub async fn group_views(&self) -> Vec<GroupView> {
         let groups = self.groups.lock().await.clone();
@@ -3876,15 +4008,49 @@ impl LuminaRuntime {
         let running = self.group_running.lock().await.clone();
         let active_group_id = self.default_group_id().await;
         let configured = self.configured_node_ids().await;
+        let graph = self.graph.lock().await.clone();
+        let live_tags = self.live_group_selections(&groups, &graph).await;
         let mut views = build_group_views(&groups, &profiles, &running, active_group_id.as_deref());
         for view in views.iter_mut() {
-            // The server the group points at has to be one the running core
-            // knows, otherwise it cannot be used until the next reconnect.
-            view.needs_reconnect = view
+            let saved_active_node_id = view
                 .servers
                 .iter()
                 .find(|server| server.active)
-                .map(|server| !configured.contains(&server.node_id))
+                .map(|server| server.node_id.clone());
+
+            if let Some(tags) = live_tags.get(&view.group.id) {
+                let matched_idx = tags.iter().find_map(|tag| {
+                    view.servers
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, server)| outbound_matches_node_id(tag, &server.node_id))
+                        .max_by_key(|(_, server)| server.node_id.len())
+                        .map(|(idx, _)| idx)
+                });
+                if let Some(active_idx) = matched_idx {
+                    for (idx, server) in view.servers.iter_mut().enumerate() {
+                        server.active = idx == active_idx;
+                    }
+                }
+            }
+
+            // The server the group points at has to be one the running core
+            // knows, otherwise it cannot be used until the next reconnect.
+            let check_node_id = if view.group.kind == GroupKind::Select {
+                saved_active_node_id.or_else(|| {
+                    view.servers
+                        .iter()
+                        .find(|server| server.active)
+                        .map(|server| server.node_id.clone())
+                })
+            } else {
+                view.servers
+                    .iter()
+                    .find(|server| server.active)
+                    .map(|server| server.node_id.clone())
+            };
+            view.needs_reconnect = check_node_id
+                .map(|node_id| !configured.contains(&node_id))
                 .unwrap_or(false);
         }
         views
@@ -3964,6 +4130,10 @@ impl LuminaRuntime {
             group.name = name;
         }
         if let Some(kind) = kind {
+            if kind != GroupKind::Select && group.kind == GroupKind::Select {
+                group.manual_override = false;
+                group.active_fingerprint = None;
+            }
             group.kind = kind;
         }
         if let Some(enabled) = enabled {
@@ -7093,6 +7263,102 @@ mod tests {
         assert!(info.allow_lan, "the proxy is open to the network");
         assert_eq!(info.listen_host, "0.0.0.0");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn automatic_recovery_group_views_reflect_live_core_selection() {
+        let dir = temp_dir("auto-group-live-view");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        let first = node("first", "First");
+        let mut second = node("second", "Second");
+        second.port = 8443;
+        *rt.profiles.lock().await = vec![profile(vec![first.clone(), second.clone()])];
+
+        let group = rt
+            .create_group("Group 6".into(), GroupKind::UrlTest, vec!["p1".into()])
+            .await
+            .unwrap();
+        let gid = group.group.id.clone();
+
+        // While disconnected with no manual preference, no server is active yet.
+        assert!(group.servers.iter().all(|server| !server.active));
+
+        let setup = rt.setup_list().await.first().cloned().unwrap();
+        let core = rt.core_for(&setup.id).await;
+        {
+            let mut state = core.lock().await;
+            state.connection.status = ConnectionStatus::Connected;
+            state.configured_nodes.insert("first".into());
+            state.configured_nodes.insert("second".into());
+            state.set_applied_config_for_test(serde_json::json!({
+                "outbounds": [{
+                    "type": "selector",
+                    "tag": group_tag(&gid),
+                    "default": "node-first",
+                    "outbounds": ["node-first", "node-second"]
+                }]
+            }));
+        }
+
+        let view = rt.group_view(&gid).await.unwrap();
+        let active: Vec<&str> = view
+            .servers
+            .iter()
+            .filter(|server| server.active)
+            .map(|server| server.node_id.as_str())
+            .collect();
+        assert_eq!(active, vec!["first"]);
+        assert!(!view.needs_reconnect);
+
+        // Once the health supervisor fails over to another member, group_views reflects it.
+        core.lock()
+            .await
+            .live_choices
+            .insert(group_tag(&gid), "node-second".into());
+        let view = rt.group_view(&gid).await.unwrap();
+        let active: Vec<&str> = view
+            .servers
+            .iter()
+            .filter(|server| server.active)
+            .map(|server| server.node_id.as_str())
+            .collect();
+        assert_eq!(active, vec!["second"]);
+        assert!(!view.needs_reconnect);
+
+        // Chained canvas nodes (`group-node-<id>`) also resolve back to the Group.
+        *rt.graph.lock().await = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "grp-node", "x": 0, "y": 0, "data": { "kind": "group", "groupId": gid, "name": "Group 6", "groupKind": "urlTest" } }
+            ],
+            "edges": []
+        })).unwrap();
+        {
+            let mut state = core.lock().await;
+            state.live_choices.clear();
+            state.set_applied_config_for_test(serde_json::json!({
+                "outbounds": [{
+                    "type": "selector",
+                    "tag": "group-node-grp-node",
+                    "default": "gm-grp-node-first",
+                    "outbounds": ["gm-grp-node-first", "gm-grp-node-second"]
+                }]
+            }));
+            state
+                .live_choices
+                .insert("group-node-grp-node".into(), "gm-grp-node-second".into());
+        }
+        let view = rt.group_view(&gid).await.unwrap();
+        let active: Vec<&str> = view
+            .servers
+            .iter()
+            .filter(|server| server.active)
+            .map(|server| server.node_id.as_str())
+            .collect();
+        assert_eq!(active, vec!["second"]);
+
+        drop(rt);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

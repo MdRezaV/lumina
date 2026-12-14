@@ -791,6 +791,7 @@ pub(crate) async fn supervise(
             .collect()
             .await;
         let mut changed = HashSet::new();
+        let mut observed_choices = Vec::new();
         for (id, group) in plan.groups.iter_mut().enumerate() {
             let active = selections
                 .get(&group.tag)
@@ -804,6 +805,9 @@ pub(crate) async fn supervise(
                 });
             if group.active != active {
                 changed.insert(group.tag.clone());
+                if let Some(member) = active {
+                    observed_choices.push((group.tag.clone(), plan.tags[member].clone()));
+                }
                 // Candidate membership excludes the active member. A cycle
                 // started under the previous selection cannot count toward
                 // the new selection's limit or defer untested standbys until
@@ -815,6 +819,12 @@ pub(crate) async fn supervise(
                 }
             }
             group.active = active;
+        }
+        if !observed_choices.is_empty() {
+            let mut state = core.lock().await;
+            for (tag, member) in observed_choices {
+                state.live_choices.insert(tag, member);
+            }
         }
         let mut path_validity = Vec::with_capacity(plan.groups.len());
         for (id, group) in plan.groups.iter().enumerate() {
