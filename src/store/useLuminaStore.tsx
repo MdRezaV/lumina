@@ -945,10 +945,27 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   // The service keeps the automatic groups healthy on its own: pick up what it
-  // did every now and then.
+  // did every now and then, and poll faster while a connected setup is still
+  // selecting an initial active server for one of its groups.
+  const hasPendingGroupSelection = useMemo(
+    () =>
+      setups.some((s) => s.status === "connected") &&
+      groups.some(
+        (g) =>
+          g.group.kind !== "select" &&
+          g.servers.length > 0 &&
+          !g.servers.some((s) => s.active)
+      ),
+    [setups, groups]
+  );
+
   useEffect(() => {
     if (!isAuthorized) return;
-    const intervalMs = settings.lowPowerMode ? 90000 : 30000;
+    const intervalMs = hasPendingGroupSelection
+      ? 3000
+      : settings.lowPowerMode
+        ? 90000
+        : 30000;
     const id = setInterval(() => {
       api
         .getGroups()
@@ -960,7 +977,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         });
     }, intervalMs);
     return () => clearInterval(id);
-  }, [isAuthorized, settings.lowPowerMode]);
+  }, [isAuthorized, settings.lowPowerMode, hasPendingGroupSelection]);
 
   useEffect(() => {
     if (connection.status !== "connected" || (!settings.autoSelect && !connection.activeGroupId)) {

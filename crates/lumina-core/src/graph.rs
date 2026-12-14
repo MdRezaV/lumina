@@ -2247,6 +2247,7 @@ struct XrayCompiler<'a> {
     settings: &'a AppSettings,
     outbounds: Vec<Value>,
     balancers: Vec<Value>,
+    chain_rules: Vec<Value>,
     balancer_tags: HashSet<String>,
     needs_observatory: bool,
     observatory_selectors: Vec<String>,
@@ -2465,18 +2466,17 @@ impl<'a> XrayCompiler<'a> {
                 });
                 let next = outgoing_traffic_edge(self.graph, node_id, "next")
                     .map(|edge| edge.target.clone());
-                let selectable = !as_balancer_member
-                    && candidates.len() > 1
-                    && next
-                        .as_deref()
-                        .is_none_or(|target| self.fixed_suffix(target));
+                let has_fixed_suffix = next
+                    .as_deref()
+                    .is_some_and(|target| self.fixed_suffix(target));
+                let selectable = !as_balancer_member && candidates.len() > 1;
                 if selectable {
                     let balancer = self.unique_tag(&format!("xgroup-{}", node.id));
                     let prefix = format!("{balancer}-member-");
                     let fixed = *kind == GroupKind::Select;
                     let selected_id = candidates[0].id.clone();
                     let mut ordered = candidates.clone();
-                    if fixed || next.is_some() {
+                    if fixed || has_fixed_suffix {
                         ordered.sort_by(|a, b| a.id.cmp(&b.id));
                     }
                     let mut selected_tag = None;
@@ -2492,10 +2492,11 @@ impl<'a> XrayCompiler<'a> {
                         if candidate.id == selected_id {
                             selected_tag = Some(tag.clone());
                         }
-                        if let Some(next) = &next {
+                        if has_fixed_suffix {
                             // Each published member is the exit of a complete
                             // chain. Its probe traverses every fixed downstream
                             // hop and the candidate entry, never a direct path.
+                            let next = next.as_deref().expect("fixed suffix implies next");
                             let entry =
                                 self.unique_tag(&format!("xhop-{}-{}", node.id, candidate.id));
                             self.outbounds.push(build_xray_node_outbound(
@@ -2554,8 +2555,26 @@ impl<'a> XrayCompiler<'a> {
                         }));
                     }
                     self.balancer_tags.insert(balancer.clone());
-                    if next.is_some() {
-                        return Ok(balancer);
+                    if let Some(next_target) = next {
+                        if has_fixed_suffix {
+                            return Ok(balancer);
+                        }
+                        // Chained before another Group or Balancer: bridge via
+                        // a loopback inbound so downstream hops dial through
+                        // this Group's live balancer selection.
+                        let loop_tag = self.unique_tag(&format!("xloop-{}", node.id));
+                        let chain_inbound = self.unique_tag(&format!("xchain-{}", node.id));
+                        self.outbounds.push(json!({
+                            "tag": loop_tag,
+                            "protocol": "loopback",
+                            "settings": { "inboundTag": chain_inbound }
+                        }));
+                        self.chain_rules.push(json!({
+                            "type": "field",
+                            "inboundTag": [chain_inbound],
+                            "balancerTag": balancer
+                        }));
+                        return self.compile_hop(&next_target, Some(&loop_tag));
                     }
                     is_balancer = true;
                     balancer
@@ -2721,6 +2740,7 @@ pub fn compile_graph_to_xray(
         settings,
         outbounds: Vec::new(),
         balancers: Vec::new(),
+        chain_rules: Vec::new(),
         balancer_tags: HashSet::new(),
         needs_observatory: false,
         observatory_selectors: Vec::new(),
@@ -2872,6 +2892,10 @@ pub fn compile_graph_to_xray(
         }
         _ => compiler.compile_hop(&target_node.id, initial_dialer)?,
     };
+
+    if !compiler.chain_rules.is_empty() {
+        route_rules.splice(1..1, compiler.chain_rules);
+    }
 
     let mut fallback_rule = json!({
         "type": "field",
@@ -4670,5 +4694,175 @@ mod tests {
         let compiled_str = compiled.0.to_string();
         assert!(compiled_str.contains("9.9.9.9"));
         assert!(compiled_str.contains("\"action\":\"reject\""));
+    }
+
+    #[test]
+    fn compiles_upstream_group_chained_to_downstream_group_in_xray() {
+        let up_a = make_node("up-a", "Up A", "up-a.example.com", 443);
+        let up_b = make_node("up-b", "Up B", "up-b.example.com", 443);
+        let down_a = make_node("down-a", "Down A", "down-a.example.com", 443);
+        let down_b = make_node("down-b", "Down B", "down-b.example.com", 443);
+
+        let profiles = vec![
+            make_profile("p-up", vec![up_a, up_b]),
+            make_profile("p-down", vec![down_a, down_b]),
+        ];
+        let setup = make_setup("s-xray");
+        let settings = AppSettings {
+            core_type: crate::models::CoreType::Xray,
+            ..Default::default()
+        };
+        let graph = RoutingGraph {
+            version: 1,
+            nodes: vec![
+                GraphNode {
+                    id: "setup1".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Setup {
+                        setup_id: setup.id.clone(),
+                        label: None,
+                        listen_host: None,
+                        mixed_port: None,
+                        http_port: None,
+                    },
+                },
+                GraphNode {
+                    id: "g-up".into(),
+                    x: 1.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Group {
+                        group_id: None,
+                        name: "Upstream".into(),
+                        group_kind: GroupKind::UrlTest,
+                        active_fingerprint: None,
+                    },
+                },
+                GraphNode {
+                    id: "g-down".into(),
+                    x: 2.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Group {
+                        group_id: None,
+                        name: "Downstream".into(),
+                        group_kind: GroupKind::UrlTest,
+                        active_fingerprint: None,
+                    },
+                },
+                GraphNode {
+                    id: "sub-up".into(),
+                    x: 1.0,
+                    y: 1.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Subscription {
+                        profile_id: "p-up".into(),
+                        selection_mode: SubscriptionSelectionMode::Auto,
+                        active_node_id: None,
+                    },
+                },
+                GraphNode {
+                    id: "sub-down".into(),
+                    x: 2.0,
+                    y: 1.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Subscription {
+                        profile_id: "p-down".into(),
+                        selection_mode: SubscriptionSelectionMode::Auto,
+                        active_node_id: None,
+                    },
+                },
+            ],
+            edges: vec![
+                GraphEdge {
+                    id: "e1".into(),
+                    source: "setup1".into(),
+                    source_handle: "out".into(),
+                    target: "g-up".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+                GraphEdge {
+                    id: "e2".into(),
+                    source: "g-up".into(),
+                    source_handle: "next".into(),
+                    target: "g-down".into(),
+                    target_handle: "in".into(),
+                    kind: GraphEdgeKind::Traffic,
+                },
+                GraphEdge {
+                    id: "e3".into(),
+                    source: "sub-up".into(),
+                    source_handle: "pool".into(),
+                    target: "g-up".into(),
+                    target_handle: "members".into(),
+                    kind: GraphEdgeKind::Member,
+                },
+                GraphEdge {
+                    id: "e4".into(),
+                    source: "sub-down".into(),
+                    source_handle: "pool".into(),
+                    target: "g-down".into(),
+                    target_handle: "members".into(),
+                    kind: GraphEdgeKind::Member,
+                },
+            ],
+        };
+
+        let (mut cfg, _) = compile_graph_to_xray(&graph, &setup, &profiles, &[], &settings)
+            .expect("compile ok")
+            .expect("some config");
+        let balancers = cfg["routing"]["balancers"].as_array().unwrap();
+        assert!(balancers.iter().any(|b| b["tag"] == "xgroup-g-up"));
+        assert!(balancers.iter().any(|b| b["tag"] == "xgroup-g-down"));
+        let outbounds = cfg["outbounds"].as_array().unwrap();
+        assert!(outbounds
+            .iter()
+            .any(|o| o["tag"] == "xloop-g-up" && o["protocol"] == "loopback"));
+        let down_members: Vec<_> = outbounds
+            .iter()
+            .filter(|o| {
+                o["tag"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("xgroup-g-down-member-"))
+            })
+            .collect();
+        assert_eq!(down_members.len(), 2);
+        for m in down_members {
+            assert_eq!(m["streamSettings"]["sockopt"]["dialerProxy"], "xloop-g-up");
+        }
+        let rules = cfg["routing"]["rules"].as_array().unwrap();
+        assert!(rules
+            .iter()
+            .any(|r| r["inboundTag"] == json!(["xchain-g-up"]) && r["balancerTag"] == "xgroup-g-up"));
+
+        // Verify HealthPlan::attach_xray includes probe rules for both upstream and downstream groups.
+        let plan = crate::health::HealthPlan::attach_xray(&mut cfg)
+            .expect("health attach")
+            .expect("some plan");
+        let _ = plan;
+        let rules = cfg["routing"]["rules"].as_array().unwrap();
+        assert_eq!(
+            rules
+                .iter()
+                .filter(|r| {
+                    r["inboundTag"] == json!(["lumina-health"])
+                        && r["outboundTag"].as_str().is_some_and(|t| t != "block")
+                })
+                .count(),
+            4
+        );
     }
 }

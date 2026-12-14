@@ -233,6 +233,38 @@ impl HealthPlan {
             .flatten()
             .filter_map(|rule| rule["balancerTag"].as_str())
             .collect();
+        let outbound_by_tag: HashMap<&str, &Value> = outbounds
+            .iter()
+            .filter_map(|out| Some((out["tag"].as_str()?, out)))
+            .collect();
+        let mut inbound_to_balancer: HashMap<&str, &str> = HashMap::new();
+        for rule in config["routing"]["rules"].as_array().into_iter().flatten() {
+            let Some(bal) = rule["balancerTag"].as_str() else {
+                continue;
+            };
+            for inbound in rule["inboundTag"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                inbound_to_balancer.insert(inbound, bal);
+            }
+        }
+        let balancer_selectors: HashMap<&str, Vec<&str>> = balancers
+            .iter()
+            .filter_map(|bal| {
+                let tag = bal["tag"].as_str()?;
+                let prefixes: Vec<_> = bal["selector"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                Some((tag, prefixes))
+            })
+            .collect();
         let mut groups = Vec::new();
         let mut tags = Vec::new();
         for balancer in balancers {
@@ -274,6 +306,36 @@ impl HealthPlan {
             {
                 continue;
             }
+            let mut deps = HashSet::new();
+            let mut visited_outbounds = HashSet::new();
+            let mut pending: Vec<&str> = members.iter().map(|(m, _)| *m).collect();
+            while let Some(cur_tag) = pending.pop() {
+                if !visited_outbounds.insert(cur_tag) {
+                    continue;
+                }
+                let Some(out) = outbound_by_tag.get(cur_tag) else {
+                    continue;
+                };
+                if out["protocol"] == "loopback" {
+                    if let Some(inbound) = out["settings"]["inboundTag"].as_str() {
+                        if let Some(&upstream_bal) = inbound_to_balancer.get(inbound) {
+                            if upstream_bal != tag {
+                                deps.insert(upstream_bal.to_string());
+                                if let Some(prefixes) = balancer_selectors.get(upstream_bal) {
+                                    for (cand_tag, _) in &outbound_by_tag {
+                                        if prefixes.iter().any(|p| cand_tag.starts_with(p)) {
+                                            pending.push(*cand_tag);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(dialer) = out["streamSettings"]["sockopt"]["dialerProxy"].as_str() {
+                    pending.push(dialer);
+                }
+            }
             let members = members
                 .into_iter()
                 .map(|(member, _)| {
@@ -286,7 +348,7 @@ impl HealthPlan {
                 tag: tag.to_string(),
                 url: url.clone(),
                 members,
-                dependencies: HashSet::new(),
+                dependencies: deps,
                 cursor: 0,
                 active: None,
                 last_switch: None,
@@ -792,6 +854,7 @@ pub(crate) async fn supervise(
             .await;
         let mut changed = HashSet::new();
         let mut observed_choices = Vec::new();
+        let mut initial_xray_choices = Vec::new();
         for (id, group) in plan.groups.iter_mut().enumerate() {
             let active = selections
                 .get(&group.tag)
@@ -807,6 +870,9 @@ pub(crate) async fn supervise(
                 changed.insert(group.tag.clone());
                 if let Some(member) = active {
                     observed_choices.push((group.tag.clone(), plan.tags[member].clone()));
+                    if group.active.is_none() && control.supports_unselected() {
+                        initial_xray_choices.push((group.tag.clone(), plan.tags[member].clone()));
+                    }
                 }
                 // Candidate membership excludes the active member. A cycle
                 // started under the previous selection cannot count toward
@@ -824,6 +890,15 @@ pub(crate) async fn supervise(
             let mut state = core.lock().await;
             for (tag, member) in observed_choices {
                 state.live_choices.insert(tag, member);
+            }
+            for (tag, member) in initial_xray_choices {
+                push_log(
+                    &mut state,
+                    Some(&events),
+                    LogLevel::Info,
+                    "health",
+                    format!("{tag} active member {member}"),
+                );
             }
         }
         let mut path_validity = Vec::with_capacity(plan.groups.len());
@@ -918,6 +993,7 @@ pub(crate) async fn supervise(
                 }
             }
         }
+        let mut any_switched = false;
         for (active, targets) in [(true, active_tests), (false, backups)] {
             let mut results = stream::iter(targets)
                 .map(|(id, member)| {
@@ -1021,6 +1097,7 @@ pub(crate) async fn supervise(
                 }
             }
             if !switched.is_empty() {
+                any_switched = true;
                 for (group, evidence) in plan.groups.iter().zip(&mut history) {
                     if !group.dependencies.is_disjoint(&switched) {
                         evidence.clear();
@@ -1105,7 +1182,7 @@ pub(crate) async fn supervise(
                 break;
             }
         }
-        if !suspect {
+        if !suspect && !any_switched {
             tokio::select! {
                 _ = tokio::time::sleep(HEALTHY_INTERVAL) => {}
                 _ = activity.notified() => {}

@@ -3901,8 +3901,9 @@ impl LuminaRuntime {
         &self,
         groups: &[ProxyGroup],
         graph: &RoutingGraph,
-    ) -> HashMap<String, Vec<String>> {
+    ) -> (HashMap<String, Vec<String>>, HashMap<String, Vec<(String, u16)>>) {
         let mut group_aliases: Vec<(String, String)> = Vec::new();
+        let mut fallback_aliases: Vec<(String, String)> = Vec::new();
         for group in groups {
             group_aliases.push((group_tag(&group.id), group.id.clone()));
             group_aliases.push((format!("bal-{}", group.id), group.id.clone()));
@@ -3915,12 +3916,14 @@ impl LuminaRuntime {
             {
                 group_aliases.push((format!("group-node-{}", node.id), gid.clone()));
                 group_aliases.push((format!("xgroup-{}", node.id), gid.clone()));
+                fallback_aliases.push((format!("x-{}", node.id), gid.clone()));
             }
         }
 
         let cores: Vec<SharedCore> = self.cores.lock().await.values().cloned().collect();
         let mut preferred: HashMap<String, Vec<String>> = HashMap::new();
         let mut defaults: HashMap<String, Vec<String>> = HashMap::new();
+        let mut fallback_endpoints: HashMap<String, Vec<(String, u16)>> = HashMap::new();
 
         for core in cores {
             let guard = core.lock().await;
@@ -3930,33 +3933,55 @@ impl LuminaRuntime {
             let Some(config) = guard.applied_config() else {
                 continue;
             };
+            let dns_hosts = config["dns"]["hosts"].as_object();
 
             for outbound in config["outbounds"].as_array().into_iter().flatten() {
                 let Some(tag) = outbound["tag"].as_str() else {
                     continue;
                 };
                 let kind = outbound["type"].as_str().unwrap_or_default();
-                if !matches!(kind, "selector" | "urltest") {
-                    continue;
-                }
-                let Some((_, gid)) = group_aliases
+                if matches!(kind, "selector" | "urltest") {
+                    let Some((_, gid)) = group_aliases
+                        .iter()
+                        .find(|(alias, _)| tag_matches_alias(tag, alias))
+                    else {
+                        continue;
+                    };
+                    if let Some(live) = guard.live_choices.get(tag) {
+                        preferred.entry(gid.clone()).or_default().push(live.clone());
+                    } else if let Some(default) = outbound["default"].as_str().or_else(|| {
+                        outbound["outbounds"]
+                            .as_array()
+                            .and_then(|members| members.first())
+                            .and_then(serde_json::Value::as_str)
+                    }) {
+                        defaults
+                            .entry(gid.clone())
+                            .or_default()
+                            .push(default.to_string());
+                    }
+                } else if let Some((_, gid)) = fallback_aliases
                     .iter()
                     .find(|(alias, _)| tag_matches_alias(tag, alias))
-                else {
-                    continue;
-                };
-                if let Some(live) = guard.live_choices.get(tag) {
-                    preferred.entry(gid.clone()).or_default().push(live.clone());
-                } else if let Some(default) = outbound["default"].as_str().or_else(|| {
-                    outbound["outbounds"]
-                        .as_array()
-                        .and_then(|members| members.first())
-                        .and_then(serde_json::Value::as_str)
-                }) {
-                    defaults
-                        .entry(gid.clone())
-                        .or_default()
-                        .push(default.to_string());
+                {
+                    let endpoint = outbound["settings"]["vnext"][0]
+                        .as_object()
+                        .or_else(|| outbound["settings"]["servers"][0].as_object())
+                        .and_then(|entry| {
+                            let raw_host = entry.get("address")?.as_str()?;
+                            let host = dns_hosts
+                                .and_then(|hosts| hosts.get(raw_host))
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or(raw_host);
+                            let port = entry.get("port")?.as_u64()? as u16;
+                            Some((host.to_string(), port))
+                        });
+                    if let Some((host, port)) = endpoint {
+                        fallback_endpoints
+                            .entry(gid.clone())
+                            .or_default()
+                            .push((host, port));
+                    }
                 }
             }
 
@@ -3998,7 +4023,7 @@ impl LuminaRuntime {
             *entry = tags;
             entry.extend(existing);
         }
-        merged
+        (merged, fallback_endpoints)
     }
 
     /// The groups as the interface sees them.
@@ -4009,7 +4034,7 @@ impl LuminaRuntime {
         let active_group_id = self.default_group_id().await;
         let configured = self.configured_node_ids().await;
         let graph = self.graph.lock().await.clone();
-        let live_tags = self.live_group_selections(&groups, &graph).await;
+        let (live_tags, fallback_endpoints) = self.live_group_selections(&groups, &graph).await;
         let mut views = build_group_views(&groups, &profiles, &running, active_group_id.as_deref());
         for view in views.iter_mut() {
             let saved_active_node_id = view
@@ -4018,19 +4043,30 @@ impl LuminaRuntime {
                 .find(|server| server.active)
                 .map(|server| server.node_id.clone());
 
-            if let Some(tags) = live_tags.get(&view.group.id) {
-                let matched_idx = tags.iter().find_map(|tag| {
+            let mut matched_idx = live_tags.get(&view.group.id).and_then(|tags| {
+                tags.iter().find_map(|tag| {
                     view.servers
                         .iter()
                         .enumerate()
                         .filter(|(_, server)| outbound_matches_node_id(tag, &server.node_id))
                         .max_by_key(|(_, server)| server.node_id.len())
                         .map(|(idx, _)| idx)
+                })
+            });
+            if matched_idx.is_none() {
+                matched_idx = fallback_endpoints.get(&view.group.id).and_then(|endpoints| {
+                    endpoints.iter().find_map(|(host, port)| {
+                        view.servers.iter().position(|server| {
+                            server.server == *host
+                                && server.port == *port
+                                && configured.contains(&server.node_id)
+                        })
+                    })
                 });
-                if let Some(active_idx) = matched_idx {
-                    for (idx, server) in view.servers.iter_mut().enumerate() {
-                        server.active = idx == active_idx;
-                    }
+            }
+            if let Some(active_idx) = matched_idx {
+                for (idx, server) in view.servers.iter_mut().enumerate() {
+                    server.active = idx == active_idx;
                 }
             }
 
@@ -7358,6 +7394,169 @@ mod tests {
             .collect();
         assert_eq!(active, vec!["second"]);
 
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn chained_groups_use_upstream_group_to_test_and_connect_on_xray() {
+        let Some(binary) = std::env::var_os("LUMINA_TEST_XRAY") else {
+            return;
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = temp_dir("xray-chained-groups");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+
+        // Direct HTTP 204 server so upstream Group 6 can pass connectivity probes through up2.
+        let probe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let probe_port = probe_listener.local_addr().unwrap().port();
+        let probe_server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = probe_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                        .await;
+                });
+            }
+        });
+
+        let (up1_port, _up1_count, up1_server) =
+            fixed_group_vless_forwarder(Arc::new(AtomicBool::new(true))).await;
+        let (up2_port, up2_count, up2_server) =
+            fixed_group_vless_forwarder(Arc::new(AtomicBool::new(false))).await;
+        let dead_down_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_down_port = dead_down_listener.local_addr().unwrap().port();
+        drop(dead_down_listener);
+        let (down2_port, down2_server) = fixed_group_vless_fixture("chained-ok").await;
+
+        let mut up1 = node("up1", "Up Dead");
+        up1.server = "127.0.0.1".into();
+        up1.port = up1_port;
+        up1.uuid_or_password = "37ec4a68-c6fa-4a16-8dad-6e1033d2bb80".into();
+        let mut up2 = up1.clone();
+        up2.id = "up2".into();
+        up2.name = "Up Alive".into();
+        up2.port = up2_port;
+
+        let mut down1 = up1.clone();
+        down1.id = "down1".into();
+        down1.name = "Down Dead".into();
+        down1.port = dead_down_port;
+        let mut down2 = up1.clone();
+        down2.id = "down2".into();
+        down2.name = "Down Alive".into();
+        down2.port = down2_port;
+
+        let mut p_up = profile(vec![up1, up2]);
+        p_up.id = "p-up".into();
+        let mut p_down = profile(vec![down1, down2]);
+        p_down.id = "p-down".into();
+        *rt.profiles.lock().await = vec![p_up, p_down];
+
+        let g_up = rt
+            .create_group("Group 6".into(), GroupKind::UrlTest, vec!["p-up".into()])
+            .await
+            .unwrap();
+        let g_down = rt
+            .create_group("Group 7".into(), GroupKind::UrlTest, vec!["p-down".into()])
+            .await
+            .unwrap();
+
+        {
+            let mut settings = rt.settings.lock().await;
+            settings.core_type = CoreType::Xray;
+            settings.proxy_mode = ProxyMode::ProxyOnly;
+            settings.connection_test_url = format!("http://127.0.0.1:{probe_port}/generate_204");
+            settings.custom_xray_path = Some(binary.to_string_lossy().into_owned());
+        }
+
+        let sockets: Vec<_> = (0..3)
+            .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+            .collect();
+        let ports: Vec<_> = sockets
+            .iter()
+            .map(|s| s.local_addr().unwrap().port())
+            .collect();
+        drop(sockets);
+        let setup = Setup {
+            id: "chained-setup".into(),
+            name: "Chained".into(),
+            default: false,
+            group_id: None,
+            mixed_port: ports[0],
+            http_port: ports[1],
+            clash_api_port: ports[2],
+            region_preset: RegionPreset::Global,
+            ..Setup::default()
+        };
+        *rt.setups.lock().await = vec![setup.clone()];
+
+        let graph: RoutingGraph = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "input", "x": 0, "y": 0, "data": { "kind": "setup", "setupId": setup.id } },
+                { "id": "g6", "x": 1, "y": 0, "data": { "kind": "group", "groupId": g_up.group.id, "name": "Group 6", "groupKind": "urlTest" } },
+                { "id": "g7", "x": 2, "y": 0, "data": { "kind": "group", "groupId": g_down.group.id, "name": "Group 7", "groupKind": "urlTest" } },
+                { "id": "s-up", "x": 1, "y": 1, "data": { "kind": "subscription", "profileId": "p-up" } },
+                { "id": "s-down", "x": 2, "y": 1, "data": { "kind": "subscription", "profileId": "p-down" } }
+            ],
+            "edges": [
+                { "id": "e1", "source": "input", "sourceHandle": "out", "target": "g6", "targetHandle": "in", "kind": "traffic" },
+                { "id": "e2", "source": "g6", "sourceHandle": "next", "target": "g7", "targetHandle": "in", "kind": "traffic" },
+                { "id": "e3", "source": "s-up", "sourceHandle": "pool", "target": "g6", "targetHandle": "members", "kind": "member" },
+                { "id": "e4", "source": "s-down", "sourceHandle": "pool", "target": "g7", "targetHandle": "members", "kind": "member" }
+            ]
+        }))
+        .unwrap();
+        *rt.graph.lock().await = graph;
+
+        rt.connect_setup(&setup.id).await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                let v_up = rt.group_view(&g_up.group.id).await.unwrap();
+                let v_down = rt.group_view(&g_down.group.id).await.unwrap();
+                let up_ok = v_up.servers.iter().any(|s| s.active && s.node_id == "up2");
+                let down_ok = v_down.servers.iter().any(|s| s.active && s.node_id == "down2");
+                if up_ok && down_ok {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        })
+        .await
+        .expect("both upstream and downstream groups should select working members");
+
+        let hits_before = up2_count.load(Ordering::Relaxed);
+        assert!(hits_before > 0, "downstream probes must traverse upstream up2");
+
+        let client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{}", ports[1])).unwrap())
+            .pool_max_idle_per_host(0)
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let body = client
+            .get(format!("http://127.0.0.1:{probe_port}/"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(body, "chained-ok");
+        assert!(
+            up2_count.load(Ordering::Relaxed) > hits_before,
+            "live traffic must pass through upstream up2"
+        );
+
+        rt.disconnect_setup(&setup.id).await.unwrap();
+        probe_server.abort();
+        up1_server.abort();
+        up2_server.abort();
+        down2_server.abort();
         drop(rt);
         let _ = std::fs::remove_dir_all(&dir);
     }

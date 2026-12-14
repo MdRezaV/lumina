@@ -9,8 +9,11 @@ use crate::models::{
 };
 
 fn is_private_host(host: &str) -> bool {
-    let h = host.trim().to_ascii_lowercase();
-    if h == "localhost" || !h.contains('.') || h.ends_with(".local") || h.ends_with(".internal") {
+    let h = host
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".local") || h.ends_with(".internal") {
         return true;
     }
     if let Ok(ip) = h.parse::<std::net::IpAddr>() {
@@ -1315,6 +1318,38 @@ mod tests {
         assert_eq!(
             proxy["streamSettings"]["sockopt"]["dialerProxy"],
             "unblocker-out"
+        );
+    }
+
+    #[test]
+    fn unencrypted_vless_with_numeric_or_cgnat_host_uses_local_dns_alias() {
+        let mut node = sample_profile().nodes[0].clone();
+        node.id = "n-num".into();
+        node.name = "Numeric Host".into();
+        node.server = "1".into();
+        node.port = 800;
+        node.tls.enabled = false;
+        node.method = Some("none".into());
+        node.flow = None;
+        node.transport.network = "ws".into();
+
+        let mut cgnat = node.clone();
+        cgnat.id = "n-cgnat".into();
+        cgnat.name = "CGNAT Host".into();
+        cgnat.server = "100.64.0.1".into();
+        cgnat.method = None;
+
+        let mut dns_hosts = BTreeMap::new();
+        let settings = AppSettings::default();
+        let ob1 = build_xray_node_outbound("t1", &node, &settings, None, &mut dns_hosts).unwrap();
+        let ob2 = build_xray_node_outbound("t2", &cgnat, &settings, None, &mut dns_hosts).unwrap();
+
+        assert_eq!(ob1["settings"]["address"], "lumina-vless-n-num");
+        assert_eq!(dns_hosts.get("lumina-vless-n-num").map(String::as_str), Some("1"));
+        assert_eq!(ob2["settings"]["address"], "lumina-vless-n-cgnat");
+        assert_eq!(
+            dns_hosts.get("lumina-vless-n-cgnat").map(String::as_str),
+            Some("100.64.0.1")
         );
     }
 }
