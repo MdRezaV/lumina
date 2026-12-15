@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use gpui::div;
 use gpui::prelude::*;
-use gpui::{App, Div, Entity, Window, px};
+use gpui::{px, App, Div, Entity, Window};
 use lumina_core::models::{CoreType, LogEntry, LogLevel, SetupView};
 use serde_json::json;
 
@@ -96,7 +96,9 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
     ));
 
     // A paused page holds the lines it had when it was paused.
-    let entries = LOCAL.with(|local| local.borrow().paused.clone()).unwrap_or(entries);
+    let entries = LOCAL
+        .with(|local| local.borrow().paused.clone())
+        .unwrap_or(entries);
     let visible = visible(&entries, &level, &search);
     let copy_text = visible
         .iter()
@@ -121,7 +123,10 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         move |_event, _window, cx| {
             cx.write_to_clipboard(copy_text.clone().into());
             copy_store.update(cx, |store, cx| {
-                store.toast("Logs copied to the clipboard".to_string(), crate::app::store::ToastKind::Success);
+                store.toast(
+                    "Logs copied to the clipboard".to_string(),
+                    crate::app::store::ToastKind::Success,
+                );
                 cx.notify();
             });
         },
@@ -135,8 +140,11 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         Some(Icon::Trash2),
         "Clear",
         move |_event, _window, cx| {
+            LOCAL.with(|local| local.borrow_mut().paused = None);
             clear_store.update(cx, |store, cx| {
+                store.logs.clear();
                 store.command::<()>("clear_logs", json!({}), cx);
+                cx.notify();
             });
         },
     ));
@@ -167,6 +175,10 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
             move |_event, _window, cx| {
                 filter_store.update(cx, |store, cx| {
                     store.page.log_level = value.to_string();
+                    if let Some(mut settings) = store.settings().cloned() {
+                        settings.log_level_filter = value.to_string();
+                        store.save_settings(settings, cx);
+                    }
                     cx.notify();
                 });
             },
@@ -205,30 +217,25 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         card = card.child(lines);
     }
 
-    div()
-        .flex()
-        .flex_col()
-        .h_full()
-        .child(header)
-        .child(
-            div()
-                .id(crate::ui::kit::next_id())
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(16.0))
-                        .w_full()
-                        .max_w(px(1152.0))
-                        .mx_auto()
-                        .child(filters)
-                        .child(card),
-                ),
-        )
+    div().flex().flex_col().h_full().child(header).child(
+        div()
+            .id(crate::ui::kit::next_id())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .w_full()
+                    .max_w(px(1152.0))
+                    .mx_auto()
+                    .child(filters)
+                    .child(card),
+            ),
+    )
 }
 
 /// The field the reader types into.
@@ -320,7 +327,11 @@ fn level_chip(
         .px(px(10.0))
         .rounded(px(8.0))
         .border_1()
-        .border_color(if selected { theme.primary } else { theme.border })
+        .border_color(if selected {
+            theme.primary
+        } else {
+            theme.border
+        })
         .bg(if selected {
             theme.primary_soft.opacity(0.5)
         } else {

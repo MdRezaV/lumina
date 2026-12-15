@@ -2,7 +2,7 @@
 
 use gpui::div;
 use gpui::prelude::*;
-use gpui::{App, Div, Entity, Window, px};
+use gpui::{px, App, Div, Entity, Window};
 use lumina_core::models::{ActiveAutoNode, NodeReliability, ProxyNode, ProxySortBy};
 use serde_json::json;
 use std::cell::RefCell;
@@ -137,7 +137,9 @@ fn search_field(
                 .min_w_0()
                 .text_size(px(14.0))
                 .child(if value.is_empty() {
-                    div().text_color(theme.muted_foreground).child(placeholder.to_string())
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(placeholder.to_string())
                 } else {
                     div().text_color(theme.foreground).child(value)
                 }),
@@ -438,11 +440,27 @@ pub fn render(store: &Entity<Store>, theme: &Theme, window: &mut Window, cx: &mu
 
     let Some(profile) = profile else {
         // Without a subscription there is nothing to show.
+        let s_add = store.clone();
         let header = page_header(
             theme,
             "Proxies",
             Some("Browse and test the servers of a profile.".to_string()),
-            None,
+            Some(
+                div().child(button_with_icon(
+                    theme,
+                    crate::ui::kit::ButtonVariant::Default,
+                    crate::ui::kit::ButtonSize::Default,
+                    Some(Icon::Plus),
+                    "Add profile",
+                    move |_, _, cx| {
+                        s_add.update(cx, |s, cx| {
+                            s.add_profile_open = true;
+                            s.add_profile_error = None;
+                            cx.notify();
+                        });
+                    },
+                )),
+            ),
         );
         return div()
             .flex()
@@ -573,42 +591,30 @@ pub fn render(store: &Entity<Store>, theme: &Theme, window: &mut Window, cx: &mu
         "Fastest",
         move |_event, _window, cx| {
             let node = fastest_node.clone();
-            fastest_store.update(cx, |store, cx| {
-                match node {
-                    Some(node) => {
-                        store.command::<serde_json::Value>(
-                            "select_proxy_node",
-                            json!({ "profileId": fastest_profile, "nodeId": node }),
-                            cx,
-                        );
-                    }
-                    None => {
-                        store.command::<serde_json::Value>(
-                            "test_all_latencies",
-                            json!({ "profileId": fastest_profile }),
-                            cx,
-                        );
-                    }
+            fastest_store.update(cx, |store, cx| match node {
+                Some(node) => {
+                    store.command::<serde_json::Value>(
+                        "select_proxy_node",
+                        json!({ "profileId": fastest_profile, "nodeId": node }),
+                        cx,
+                    );
+                }
+                None => {
+                    store.command::<serde_json::Value>(
+                        "test_all_latencies",
+                        json!({ "profileId": fastest_profile }),
+                        cx,
+                    );
                 }
             });
         },
     ));
 
     let speed_store = store.clone();
-    let speed_profile = profile_id.clone();
-    let speed_ids: Vec<String> = active.iter().map(|node| node.id.clone()).collect();
-    let speed_direction = settings
+    let running = speed
         .as_ref()
-        .map(|s| match s.speed_test_direction {
-            lumina_core::models::SpeedTestDirection::Download => "download",
-            lumina_core::models::SpeedTestDirection::Upload => "upload",
-            lumina_core::models::SpeedTestDirection::Both => "both",
-        })
-        .unwrap_or("download")
-        .to_string();
-    let speed_size = settings.as_ref().map(|s| s.speed_test_size_mb).unwrap_or(5);
-    let speed_limit = settings.as_ref().map(|s| s.speed_test_limit).unwrap_or(10);
-    let running = speed.as_ref().map(|progress| progress.running).unwrap_or(false);
+        .map(|progress| progress.running)
+        .unwrap_or(false);
     if running {
         let stop_store = store.clone();
         let (done, total) = speed
@@ -635,20 +641,10 @@ pub fn render(store: &Entity<Store>, theme: &Theme, window: &mut Window, cx: &mu
             Some(Icon::Gauge),
             "Speed test",
             move |_event, _window, cx| {
-                let ids = speed_ids.clone();
-                let direction = speed_direction.clone();
                 speed_store.update(cx, |store, cx| {
-                    store.command::<serde_json::Value>(
-                        "start_speed_test",
-                        json!({
-                            "profileId": speed_profile,
-                            "nodeIds": ids,
-                            "direction": direction,
-                            "sizeMb": speed_size,
-                            "limit": speed_limit,
-                        }),
-                        cx,
-                    );
+                    store.speed_test_scope = crate::app::store::SpeedTestScope::All;
+                    store.speed_test_modal_open = true;
+                    cx.notify();
                 });
             },
         ));
@@ -711,7 +707,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, window: &mut Window, cx: &mu
             }
         }
     }
-    counts.sort_by(|left, right| right.1.cmp(&left.1));
+    counts.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     let mut country_options = vec![SelectOption::new("all", "All countries")];
     for (code, count) in &counts {
         let name = country_name(code);
@@ -939,7 +935,12 @@ pub fn render(store: &Entity<Store>, theme: &Theme, window: &mut Window, cx: &mu
     }
 
     // --------------------------------------------- the running test
-    let mut column = div().w_full().max_w(px(PAGE_WIDTH)).flex().flex_col().gap(px(16.0));
+    let mut column = div()
+        .w_full()
+        .max_w(px(PAGE_WIDTH))
+        .flex()
+        .flex_col()
+        .gap(px(16.0));
     column = column.child(toolbar);
     if protocols.len() > 1 {
         column = column.child(chips);
@@ -1107,7 +1108,8 @@ pub fn render(store: &Entity<Store>, theme: &Theme, window: &mut Window, cx: &mu
     } else {
         let mut grid = div().grid().grid_cols(columns).gap(px(12.0));
         for node in active.iter().take(shown) {
-            let selected = !auto_select && profile.active_node_id.as_deref() == Some(node.id.as_str());
+            let selected =
+                !auto_select && profile.active_node_id.as_deref() == Some(node.id.as_str());
             let reliability = local.reliability.get(&node.id);
             grid = grid.child(server_card(
                 theme,
@@ -1137,6 +1139,11 @@ pub fn render(store: &Entity<Store>, theme: &Theme, window: &mut Window, cx: &mu
             .on_click(move |_event, _window, cx| {
                 resting_store.update(cx, |store, cx| {
                     store.page.proxy_resting = !store.page.proxy_resting;
+                    let show = store.page.proxy_resting;
+                    if let Some(mut settings) = store.settings().cloned() {
+                        settings.show_resting_proxies = show;
+                        store.save_settings(settings, cx);
+                    }
                     cx.notify();
                 });
             })
@@ -1167,8 +1174,11 @@ pub fn render(store: &Entity<Store>, theme: &Theme, window: &mut Window, cx: &mu
     // ------------------------------------------------- the ones that wait
     if hidden > 0 {
         let more_store = store.clone();
-        let more = div().flex().justify_center().pt_1().child(
-            crate::ui::kit::button(
+        let more = div()
+            .flex()
+            .justify_center()
+            .pt_1()
+            .child(crate::ui::kit::button(
                 theme,
                 crate::ui::kit::ButtonVariant::Outline,
                 crate::ui::kit::ButtonSize::Small,
@@ -1186,8 +1196,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, window: &mut Window, cx: &mu
                         } + PAGE_SIZE;
                     });
                 },
-            ),
-        );
+            ));
         column = column.child(more);
     }
 

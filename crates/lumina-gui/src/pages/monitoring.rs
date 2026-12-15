@@ -1,14 +1,14 @@
 //! The page that watches a website from the outside.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use chrono::Timelike;
 
 use gpui::div;
 use gpui::prelude::*;
-use gpui::{App, Div, Entity, Window, px};
+use gpui::{px, App, Div, Entity, Window};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -84,16 +84,16 @@ struct MonitorBucket {
 /// The state the page keeps between the frames.
 #[derive(Default)]
 struct Local {
-    /// The menu that is open.
-    open: Option<String>,
     /// The state of the monitor, and when it was read.
     snapshot: Option<(Instant, Option<MonitorSnapshot>)>,
+    /// True while a snapshot request is in flight.
+    snapshot_loading: bool,
     /// The history of the checks, and the bounds it was asked for.
     history: Option<(Instant, String, Option<MonitorHistory>)>,
-    /// When the page last asked the service.
-    asked_at: Option<Instant>,
-    /// When the last ask failed.
-    failed_at: Option<Instant>,
+    /// Key of history request currently in flight.
+    history_loading: Option<String>,
+    /// Selected timestamp bucket per setup ID for inspection.
+    selected_bucket: HashMap<String, i64>,
     /// The way the history is read.
     resolution: String,
 }
@@ -114,7 +114,9 @@ enum Tone {
 }
 
 /// Draws the page.
-pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &mut App) -> Div {
+pub fn render(store: &Entity<Store>, theme: &Theme, window: &mut Window, cx: &mut App) -> Div {
+    let narrow = window.viewport_size().width < px(1080.0);
+    let stack_cards = window.viewport_size().width < px(1160.0);
     let (setups, url, focus) = {
         let state = store.read(cx);
         (
@@ -128,7 +130,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         )
     };
 
-    // What the monitor is doing, and what it checked.
+    // What the monitor is doing, and what it checked (non-blocking cached + async refresh).
     let snapshot = ask_snapshot(store, cx);
     let resolution = LOCAL.with(|local| local.borrow().resolution.clone());
     let resolution = if resolution.is_empty() {
@@ -181,7 +183,11 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         .border_color(theme.hairline)
         .overflow_hidden();
 
-    let mut halves = div().flex().w_full();
+    let mut halves = if narrow {
+        div().flex().flex_col().w_full()
+    } else {
+        div().flex().w_full()
+    };
 
     // The left half: the website and the interval.
     let mut left = div()
@@ -191,9 +197,12 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         .flex_1()
         .min_w_0()
         .px_5()
-        .py_5()
-        .border_r_1()
-        .border_color(theme.hairline);
+        .py_5();
+    if narrow {
+        left = left.border_b_1().border_color(theme.hairline);
+    } else {
+        left = left.border_r_1().border_color(theme.hairline);
+    }
 
     left = left.child(
         div()
@@ -222,8 +231,9 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         },
     ));
 
+    let open_interval = store.read(cx).page.open_menu.as_deref() == Some("interval");
     let mut row = div().flex().flex_wrap().items_center().gap(px(10.0));
-    row = row.child(interval_field(theme, store, &snapshot));
+    row = row.child(interval_field(theme, store, &snapshot, open_interval));
 
     let config = MonitorConfig {
         url: shown_url.clone(),
@@ -285,10 +295,13 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .w(px(360.0))
-        .flex_none()
         .px_5()
         .py_5();
+    if narrow {
+        right = right.w_full();
+    } else {
+        right = right.w(px(360.0)).flex_none();
+    }
 
     let mut heading = div().flex().items_center().justify_between().gap_2();
     heading = heading.child(
@@ -435,17 +448,18 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         footer = footer.child("Loading monitoring settings…");
     }
     if let Some(failure) = &failure {
-        footer = footer.child(
-            div()
-                .text_color(theme.danger)
-                .child(failure.clone()),
-        );
+        footer = footer.child(div().text_color(theme.danger).child(failure.clone()));
     }
     card = card.child(footer);
 
     // The activity of the checks.
     let mut activity = div().flex().flex_col().gap(px(12.0)).w_full();
-    let mut activity_head = div().flex().flex_wrap().items_end().justify_between().gap_3();
+    let mut activity_head = div()
+        .flex()
+        .flex_wrap()
+        .items_end()
+        .justify_between()
+        .gap_3();
     activity_head = activity_head.child(
         div()
             .font_family(crate::theme::FONT_SANS)
@@ -472,7 +486,12 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
     activity = activity.child(activity_head);
 
     // The legend.
-    let mut legend = div().flex().flex_wrap().items_center().justify_between().gap_2();
+    let mut legend = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2();
     let mut marks = div()
         .flex()
         .flex_wrap()
@@ -523,35 +542,39 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
                 .and_then(|history| history.series.get(id))
                 .cloned()
                 .unwrap_or_default();
-            cards = cards.child(setup_card(theme, &name, &series, &edges, now));
+            cards = cards.child(setup_card(
+                store,
+                theme,
+                id,
+                &name,
+                &series,
+                &edges,
+                now,
+                stack_cards,
+            ));
         }
         activity = activity.child(cards);
     }
 
-    div()
-        .flex()
-        .flex_col()
-        .h_full()
-        .child(header)
-        .child(
-            div()
-                .id(crate::ui::kit::next_id())
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(28.0))
-                        .w_full()
-                        .max_w(px(1152.0))
-                        .mx_auto()
-                        .child(card)
-                        .child(activity),
-                ),
-        )
+    div().flex().flex_col().h_full().child(header).child(
+        div()
+            .id(crate::ui::kit::next_id())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(28.0))
+                    .w_full()
+                    .max_w(px(1152.0))
+                    .mx_auto()
+                    .child(card)
+                    .child(activity),
+            ),
+    )
 }
 
 /// The badge that says what the monitor is doing.
@@ -582,6 +605,7 @@ fn interval_field(
     theme: &Theme,
     store: &Entity<Store>,
     snapshot: &Option<MonitorSnapshot>,
+    open: bool,
 ) -> impl IntoElement {
     let intervals = [15u32, 30, 60, 120, 300];
     let options: Vec<SelectOption> = intervals
@@ -593,7 +617,6 @@ fn interval_field(
         .map(|snapshot| snapshot.config.interval)
         .unwrap_or(60);
     let label = interval_label(current);
-    let open = LOCAL.with(|local| local.borrow().open.clone()) == Some("interval".to_string());
     let interval_store = store.clone();
     let pick_store = store.clone();
     select_field(
@@ -603,8 +626,8 @@ fn interval_field(
         open,
         move |_event, _window, cx| {
             interval_store.update(cx, |store, cx| {
-                let open = store.page.open_menu.as_deref() == Some("interval");
-                store.page.open_menu = if open {
+                let is_open = store.page.open_menu.as_deref() == Some("interval");
+                store.page.open_menu = if is_open {
                     None
                 } else {
                     Some("interval".to_string())
@@ -616,6 +639,10 @@ fn interval_field(
             let seconds = value.parse::<u32>().unwrap_or(60);
             let mut config = current_config(&pick_store, cx);
             config.interval = seconds;
+            pick_store.update(cx, |store, cx| {
+                store.page.open_menu = None;
+                cx.notify();
+            });
             ask_command(pick_store.clone(), "configure", Some(config), cx);
         },
     )
@@ -646,7 +673,11 @@ fn resolution_button(
         .px(px(10.0))
         .rounded(px(8.0))
         .border_1()
-        .border_color(if selected { theme.input } else { theme.hairline })
+        .border_color(if selected {
+            theme.input
+        } else {
+            theme.hairline
+        })
         .bg(if selected {
             gpui::Hsla::from(theme.muted)
         } else {
@@ -692,12 +723,16 @@ fn empty_activity(theme: &Theme) -> Div {
 }
 
 /// One card per setup, with the history of its checks.
+#[allow(clippy::too_many_arguments)]
 fn setup_card(
+    store: &Entity<Store>,
     theme: &Theme,
+    setup_id: &str,
     name: &str,
     series: &BTreeMap<i64, MonitorBucket>,
     edges: &[i64],
     now: i64,
+    stacked: bool,
 ) -> Div {
     let mut card = card(theme).gap(px(12.0));
     card = card.child(
@@ -710,20 +745,45 @@ fn setup_card(
     );
 
     let starts: Vec<i64> = edges[..edges.len().saturating_sub(1)].to_vec();
+    let default_active = series
+        .keys()
+        .next_back()
+        .copied()
+        .unwrap_or_else(|| starts.last().copied().unwrap_or_default());
+    let active = LOCAL.with(|l| {
+        l.borrow()
+            .selected_bucket
+            .get(setup_id)
+            .copied()
+            .filter(|t| starts.contains(t))
+            .unwrap_or(default_active)
+    });
+
     let mut heat = div()
         .flex()
         .flex_wrap()
         .gap(px(6.0))
         .flex_1()
-        .min_w_0()
-        .max_w(px(570.0));
+        .min_w_0();
     for start in &starts {
-        heat = heat.child(square(theme, tone_of(series.get(start)), 16.0));
+        let ts = *start;
+        let selected_sq = ts == active;
+        let sid = setup_id.to_string();
+        let s_sq = store.clone();
+        heat = heat.child(
+            square(theme, tone_of(series.get(&ts)), 16.0)
+                .when(selected_sq, |el| el.border_color(theme.foreground))
+                .cursor_pointer()
+                .id(crate::ui::kit::next_id())
+                .on_click(move |_, _, cx| {
+                    LOCAL.with(|l| {
+                        l.borrow_mut().selected_bucket.insert(sid.clone(), ts);
+                    });
+                    s_sq.update(cx, |_, cx| cx.notify());
+                }),
+        );
     }
 
-    let active = series.keys().next_back().copied().unwrap_or_else(|| {
-        starts.last().copied().unwrap_or_default()
-    });
     let index = starts
         .iter()
         .position(|start| *start == active)
@@ -733,7 +793,11 @@ fn setup_card(
         .copied()
         .unwrap_or_else(|| active + 86_400_000);
 
-    let mut row = div().flex().gap(px(12.0)).w_full();
+    let mut row = if stacked {
+        div().flex().flex_col().gap(px(12.0)).w_full()
+    } else {
+        div().flex().items_start().gap(px(16.0)).w_full()
+    };
     row = row.child(heat);
     row = row.child(statistics(
         theme,
@@ -741,6 +805,7 @@ fn setup_card(
         end,
         series.get(&active),
         end > now,
+        stacked,
     ));
     card = card.child(row);
     card
@@ -753,17 +818,21 @@ fn statistics(
     end: i64,
     bucket: Option<&MonitorBucket>,
     recent: bool,
+    full_width: bool,
 ) -> Div {
     let mut panel = div()
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .w(px(300.0))
-        .flex_none()
         .rounded(px(8.0))
         .bg(theme.field)
         .px_3()
         .py(px(10.0));
+    if full_width {
+        panel = panel.w_full();
+    } else {
+        panel = panel.w(px(280.0)).flex_none();
+    }
 
     let mut head = div().flex().flex_wrap().justify_between().gap_x(px(16.0));
     head = head.child(
@@ -785,8 +854,10 @@ fn statistics(
 
     match bucket {
         Some(bucket) => {
-            let mut numbers = div().flex().gap(px(8.0));
-            numbers = numbers
+            let numbers = div()
+                .grid()
+                .grid_cols(2)
+                .gap(px(10.0))
                 .child(number(theme, "Success rate", success_rate(bucket)))
                 .child(number(theme, "Avg latency", average_latency(bucket)))
                 .child(number(theme, "Fastest", latency(bucket.min_latency_ms)))
@@ -926,13 +997,22 @@ fn counts_line(bucket: &MonitorBucket) -> String {
         parts.push(format!("Passed {}", thousands(bucket.success as u64)));
     }
     if bucket.http_errors > 0 {
-        parts.push(format!("HTTP errors {}", thousands(bucket.http_errors as u64)));
+        parts.push(format!(
+            "HTTP errors {}",
+            thousands(bucket.http_errors as u64)
+        ));
     }
     if bucket.unreachable > 0 {
-        parts.push(format!("Unreachable {}", thousands(bucket.unreachable as u64)));
+        parts.push(format!(
+            "Unreachable {}",
+            thousands(bucket.unreachable as u64)
+        ));
     }
     if bucket.offline > 0 {
-        parts.push(format!("Setup offline {}", thousands(bucket.offline as u64)));
+        parts.push(format!(
+            "Setup offline {}",
+            thousands(bucket.offline as u64)
+        ));
     }
     if bucket.skipped > 0 {
         parts.push(format!("Skipped {}", thousands(bucket.skipped as u64)));
@@ -975,7 +1055,7 @@ fn thousands(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::new();
     for (index, character) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(character);
@@ -1030,7 +1110,7 @@ fn edges(resolution: &str, now: i64) -> Vec<i64> {
             let count = 168;
             let local = chrono::DateTime::from_timestamp_millis(now)
                 .map(|moment| moment.with_timezone(&chrono::Local))
-                .unwrap_or_else(|| chrono::Local::now());
+                .unwrap_or_else(chrono::Local::now);
             let end = now
                 - i64::from(local.minute()) * MINUTE
                 - i64::from(local.second()) * 1000
@@ -1045,11 +1125,10 @@ fn edges(resolution: &str, now: i64) -> Vec<i64> {
             let count = 168;
             let local = chrono::DateTime::from_timestamp_millis(now)
                 .map(|moment| moment.with_timezone(&chrono::Local))
-                .unwrap_or_else(|| chrono::Local::now());
-            let end = now
-                - i64::from(local.second()) * 1000
-                - i64::from(local.timestamp_subsec_millis())
-                + step;
+                .unwrap_or_else(chrono::Local::now);
+            let end =
+                now - i64::from(local.second()) * 1000 - i64::from(local.timestamp_subsec_millis())
+                    + step;
             (0..=count)
                 .map(|index| end - (count - index) as i64 * step)
                 .collect()
@@ -1058,7 +1137,7 @@ fn edges(resolution: &str, now: i64) -> Vec<i64> {
             let start_of_day = |timestamp: i64| -> i64 {
                 let local = chrono::DateTime::from_timestamp_millis(timestamp)
                     .map(|moment| moment.with_timezone(&chrono::Local))
-                    .unwrap_or_else(|| chrono::Local::now());
+                    .unwrap_or_else(chrono::Local::now);
                 local
                     .date_naive()
                     .and_hms_opt(0, 0, 0)
@@ -1079,46 +1158,47 @@ fn edges(resolution: &str, now: i64) -> Vec<i64> {
     }
 }
 
-/// Reads what the monitor is doing.
+/// Reads what the monitor is doing without blocking the UI thread.
 fn ask_snapshot(store: &Entity<Store>, cx: &mut App) -> Option<MonitorSnapshot> {
-    let cached = LOCAL.with(|local| local.borrow().snapshot.clone());
-    if let Some((at, snapshot)) = &cached {
-        let fresh = at.elapsed() < FRESH;
-        let waiting = snapshot.is_none()
-            && LOCAL.with(|local| {
-                local
-                    .borrow()
-                    .failed_at
-                    .map(|at| at.elapsed() < Duration::from_secs(10))
-                    .unwrap_or(false)
-            });
-        if fresh || waiting {
-            return snapshot.clone();
+    let (cached, due) = LOCAL.with(|local| {
+        let mut local = local.borrow_mut();
+        let snap = local.snapshot.as_ref().and_then(|(_, s)| s.clone());
+        let stale = local
+            .snapshot
+            .as_ref()
+            .map(|(at, _)| at.elapsed() >= FRESH)
+            .unwrap_or(true);
+        let due = stale && !local.snapshot_loading;
+        if due {
+            local.snapshot_loading = true;
         }
+        (snap, due)
+    });
+
+    if due {
+        store.update(cx, |store, cx| {
+            store.fetch::<MonitorSnapshot, _>(
+                "website_monitor",
+                json!({ "action": "get" }),
+                |store, answer| {
+                    if !answer.config.url.is_empty() && store.page.monitor_url.is_empty() {
+                        store.page.monitor_url = answer.config.url.clone();
+                    }
+                    LOCAL.with(|local| {
+                        let mut local = local.borrow_mut();
+                        local.snapshot = Some((Instant::now(), Some(answer)));
+                        local.snapshot_loading = false;
+                    });
+                },
+                cx,
+            );
+        });
     }
 
-    let answer = ask::<MonitorSnapshot>(store, "website_monitor", json!({ "action": "get" }), cx);
-    if let Some(snapshot) = &answer {
-        let url = snapshot.config.url.clone();
-        if !url.is_empty() {
-            store.update(cx, |store, _cx| {
-                if store.page.monitor_url.is_empty() {
-                    store.page.monitor_url = url.clone();
-                }
-            });
-        }
-    }
-    LOCAL.with(|local| {
-        let mut local = local.borrow_mut();
-        local.snapshot = Some((Instant::now(), answer.clone()));
-        if answer.is_none() {
-            local.failed_at = Some(Instant::now());
-        }
-    });
-    answer
+    cached
 }
 
-/// Reads the checks of every setup.
+/// Reads the checks of every setup without blocking the UI thread.
 fn ask_history(
     store: &Entity<Store>,
     website: &str,
@@ -1135,31 +1215,59 @@ fn ask_history(
         edges.first().copied().unwrap_or_default(),
         edges.last().copied().unwrap_or_default()
     );
-    let cached = LOCAL.with(|local| local.borrow().history.clone());
-    if let Some((at, cached_key, history)) = &cached {
-        if cached_key == &key && at.elapsed() < FRESH {
-            return history.clone();
+    let (cached, due) = LOCAL.with(|local| {
+        let mut local = local.borrow_mut();
+        let val = local.history.as_ref().and_then(|(_, k, h)| {
+            if k == &key {
+                h.clone()
+            } else {
+                None
+            }
+        });
+        let stale = local
+            .history
+            .as_ref()
+            .map(|(at, k, _)| k != &key || at.elapsed() >= FRESH)
+            .unwrap_or(true);
+        let in_flight = local.history_loading.as_deref() == Some(key.as_str());
+        let due = stale && !in_flight;
+        if due {
+            local.history_loading = Some(key.clone());
         }
+        (val, due)
+    });
+
+    if due {
+        let website = website.to_string();
+        let edges = edges.to_vec();
+        let key_done = key.clone();
+        store.update(cx, move |store, cx| {
+            store.fetch::<MonitorHistory, _>(
+                "website_monitor",
+                json!({
+                    "action": "history",
+                    "history": { "website": website, "edges": edges }
+                }),
+                move |_store, answer| {
+                    LOCAL.with(|local| {
+                        let mut local = local.borrow_mut();
+                        local.history = Some((Instant::now(), key_done, Some(answer)));
+                        local.history_loading = None;
+                    });
+                },
+                cx,
+            );
+        });
     }
 
-    let answer = ask::<MonitorHistory>(
-        store,
-        "website_monitor",
-        json!({
-            "action": "history",
-            "history": { "website": website, "edges": edges }
-        }),
-        cx,
-    );
-    LOCAL.with(|local| {
-        local.borrow_mut().history = Some((Instant::now(), key, answer.clone()));
-    });
-    answer
+    cached
 }
 
 /// The settings the page would send to the monitor.
 fn current_config(store: &Entity<Store>, cx: &mut App) -> MonitorConfig {
-    let snapshot = LOCAL.with(|local| local.borrow().snapshot.clone()).and_then(|(_, snapshot)| snapshot);
+    let snapshot = LOCAL
+        .with(|local| local.borrow().snapshot.clone())
+        .and_then(|(_, snapshot)| snapshot);
     let typed = store.read(cx).page.monitor_url.clone();
     let url = if typed.is_empty() {
         snapshot
@@ -1182,50 +1290,23 @@ fn current_config(store: &Entity<Store>, cx: &mut App) -> MonitorConfig {
     }
 }
 
-/// Runs one command of the monitor and keeps the answer.
-fn ask_command(
-    store: Entity<Store>,
-    action: &str,
-    config: Option<MonitorConfig>,
-    cx: &mut App,
-) {
+/// Runs one command of the monitor asynchronously.
+fn ask_command(store: Entity<Store>, action: &str, config: Option<MonitorConfig>, cx: &mut App) {
     let args = match config {
         Some(config) => json!({ "action": action, "config": config }),
         None => json!({ "action": action }),
     };
-    let answer = ask::<MonitorSnapshot>(&store, "website_monitor", args, cx);
-    LOCAL.with(|local| {
-        let mut local = local.borrow_mut();
-        local.snapshot = Some((Instant::now(), answer.clone()));
-        local.history = None;
-    });
-    store.update(cx, |_store, cx| cx.notify());
-}
-
-/// Keeps the state of the monitor fresh.
-fn refresh(store: &Entity<Store>, cx: &mut App) {
-    let due = LOCAL.with(|local| {
-        let mut local = local.borrow_mut();
-        let due = local
-            .asked_at
-            .map(|at| at.elapsed() >= FRESH)
-            .unwrap_or(true);
-        if due {
-            local.asked_at = Some(Instant::now());
-        }
-        due
-    });
-    if !due {
-        return;
-    }
-
     store.update(cx, |store, cx| {
         store.fetch::<MonitorSnapshot, _>(
             "website_monitor",
-            json!({ "action": "get" }),
+            args,
             |_store, answer| {
                 LOCAL.with(|local| {
-                    local.borrow_mut().snapshot = Some((Instant::now(), Some(answer)));
+                    let mut local = local.borrow_mut();
+                    local.snapshot = Some((Instant::now(), Some(answer)));
+                    local.snapshot_loading = false;
+                    local.history = None;
+                    local.history_loading = None;
                 });
             },
             cx,
@@ -1233,47 +1314,7 @@ fn refresh(store: &Entity<Store>, cx: &mut App) {
     });
 }
 
-/// Runs one command of the service and reads the answer.
-fn ask<T: serde::de::DeserializeOwned>(
-    store: &Entity<Store>,
-    cmd: &str,
-    args: serde_json::Value,
-    cx: &mut App,
-) -> Option<T> {
-    let (url, token) = {
-        let state = store.read(cx);
-        (
-            state.server_url.clone(),
-            state.client.token().map(|token| token.to_string()),
-        )
-    };
-    let body = json!({ "cmd": cmd, "args": args });
-    let mut request = client()
-        .post(format!("{}/api/command", url))
-        .json(&body);
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    let response = request.send().ok()?;
-    let payload: serde_json::Value = response.json().ok()?;
-    if !payload
-        .get("ok")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    let data = payload.get("data")?.clone();
-    serde_json::from_value(data).ok()
-}
-
-/// The client the page asks the service with.
-fn client() -> &'static reqwest::blocking::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .unwrap_or_default()
-    })
+/// Keeps the state of the monitor fresh.
+fn refresh(store: &Entity<Store>, cx: &mut App) {
+    let _ = (store, cx);
 }

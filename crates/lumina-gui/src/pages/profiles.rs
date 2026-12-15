@@ -2,18 +2,18 @@
 
 use gpui::div;
 use gpui::prelude::*;
-use gpui::{App, Div, Entity, Window, px};
+use gpui::{px, App, ClipboardItem, Div, Entity, Window};
 use lumina_core::models::Profile;
 use serde_json::json;
 use std::cell::RefCell;
 
 use crate::app::format::{display_name, format_remaining_days};
-use crate::app::store::Store;
+use crate::app::store::{Store, ToastKind};
 use crate::theme::{Theme, FONT_MONO, RADIUS_MD, RADIUS_XL};
 use crate::ui::icons::Icon;
 use crate::ui::kit::{
-    button, button_with_icon, card, card_description, card_title, empty_state, icon,
-    icon_button, page_header, text_field, usage_meter, ButtonSize, ButtonVariant,
+    button, button_with_icon, card, card_description, card_title, empty_state, icon, icon_button,
+    next_id, qr_canvas, text_field, usage_meter, ButtonSize, ButtonVariant,
 };
 
 /// The width of the page: the body of the web interface is this wide.
@@ -38,6 +38,8 @@ struct Local {
     form: Form,
     /// The profile whose address is shown, and the address itself.
     shared: Option<(String, String)>,
+    /// Profile pending delete confirmation.
+    confirm_delete: Option<String>,
 }
 
 thread_local! {
@@ -65,6 +67,7 @@ fn field_label(theme: &Theme, text: &str) -> Div {
 }
 
 /// The form that adds a profile, or renames one.
+#[allow(clippy::too_many_arguments)]
 fn profile_form(
     theme: &Theme,
     title: &str,
@@ -203,8 +206,22 @@ fn profile_form(
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().flex().flex_col().gap_1().child(field_label(theme, name_label)).child(name_field))
-            .child(div().flex().flex_col().gap_1().child(field_label(theme, url_label)).child(url_field)),
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(field_label(theme, name_label))
+                    .child(name_field),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(field_label(theme, url_label))
+                    .child(url_field),
+            ),
     );
     form = form.child(
         div()
@@ -226,6 +243,7 @@ fn profile_form(
 }
 
 /// One subscription, drawn as a card.
+#[allow(clippy::too_many_arguments)]
 fn profile_card(
     theme: &Theme,
     profile: &Profile,
@@ -236,7 +254,7 @@ fn profile_card(
     url_value: &str,
     name_focus: &gpui::FocusHandle,
     url_focus: &gpui::FocusHandle,
-) -> Div {
+) -> gpui::Stateful<Div> {
     // The name of the profile, with the mark of the active one.
     let mut title = div()
         .id(crate::ui::kit::next_id())
@@ -395,31 +413,56 @@ fn profile_card(
 
     let delete_store = store.clone();
     let delete_id = profile.id.clone();
-    actions = actions.child(icon_button(
-        theme,
-        ButtonVariant::Ghost,
-        ButtonSize::IconSmall,
-        Icon::Trash2,
-        move |_event, _window, cx| {
-            delete_store.update(cx, |store, cx| {
-                store.command::<serde_json::Value>(
-                    "delete_profile",
-                    json!({ "profileId": delete_id }),
-                    cx,
-                );
-            });
-        },
-    ));
+    let confirm_del = LOCAL.with(|l| l.borrow().confirm_delete.as_deref() == Some(profile.id.as_str()));
+    if confirm_del {
+        let cancel_s = store.clone();
+        actions = actions
+            .child(button(
+                theme,
+                ButtonVariant::Destructive,
+                ButtonSize::ExtraSmall,
+                "Confirm",
+                move |_event, _window, cx| {
+                    LOCAL.with(|l| l.borrow_mut().confirm_delete = None);
+                    delete_store.update(cx, |store, cx| {
+                        store.command::<serde_json::Value>(
+                            "delete_profile",
+                            json!({ "profileId": delete_id }),
+                            cx,
+                        );
+                    });
+                },
+            ))
+            .child(button(
+                theme,
+                ButtonVariant::Ghost,
+                ButtonSize::ExtraSmall,
+                "No",
+                move |_, _, cx| {
+                    LOCAL.with(|l| l.borrow_mut().confirm_delete = None);
+                    cancel_s.update(cx, |_, cx| cx.notify());
+                },
+            ));
+    } else {
+        let ask_store = store.clone();
+        actions = actions.child(icon_button(
+            theme,
+            ButtonVariant::Ghost,
+            ButtonSize::IconSmall,
+            Icon::Trash2,
+            move |_event, _window, cx| {
+                LOCAL.with(|l| l.borrow_mut().confirm_delete = Some(delete_id.clone()));
+                ask_store.update(cx, |_, cx| cx.notify());
+            },
+        ));
+    }
 
     let mut row = div().flex().items_start().justify_between().gap(px(12.0));
-    row = row.child(div().flex().flex_1().min_w_0().child(address)).child(actions);
+    row = row
+        .child(div().flex().flex_1().min_w_0().child(address))
+        .child(actions);
 
-    let mut body = div()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .px_4()
-        .py(px(14.0));
+    let mut body = div().flex().flex_col().gap(px(12.0)).px_4().py(px(14.0));
     body = body.child(row);
 
     // The row that renames the profile, when the user asked for it.
@@ -457,8 +500,11 @@ fn profile_card(
     }
 
     div()
+        .id(next_id())
         .flex()
         .flex_col()
+        .min_w_0()
+        .overflow_hidden()
         .rounded(px(RADIUS_XL))
         .bg(if active {
             theme.primary.opacity(0.05)
@@ -472,11 +518,25 @@ fn profile_card(
             theme.hairline
         })
         .hover(|style| style.border_color(theme.hairline_strong))
+        .cursor_pointer()
+        .on_click({
+            let s_act = store.clone();
+            let pid_act = profile.id.clone();
+            move |_, _, cx| {
+                s_act.update(cx, |store, cx| {
+                    store.command::<serde_json::Value>(
+                        "set_active_profile",
+                        json!({ "profileId": pid_act }),
+                        cx,
+                    );
+                });
+            }
+        })
         .child(body)
 }
 
 /// Draws the page.
-pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &mut App) -> Div {
+pub fn render(store: &Entity<Store>, theme: &Theme, window: &mut Window, cx: &mut App) -> Div {
     let (profiles, active_id, page) = {
         let state = store.read(cx);
         let bootstrap = state.bootstrap.clone();
@@ -497,7 +557,6 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
 
     // ------------------------------------------------------- the header
     let add_store = store.clone();
-    let add_focus = name_focus.clone();
     let mut actions = div().flex().flex_none().items_center().gap_2();
     actions = actions.child(button_with_icon(
         theme,
@@ -505,23 +564,16 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         ButtonSize::Default,
         Some(Icon::Plus),
         "Add profile",
-        move |_event, window, cx| {
+        move |_event, _window, cx| {
             add_store.update(cx, |store, cx| {
-                store.page.profile_name.clear();
-                store.page.profile_url.clear();
-                store.page.profile_selected = None;
+                store.add_profile_open = true;
+                store.add_profile_error = None;
                 cx.notify();
             });
-            LOCAL.with(|local| {
-                let mut local = local.borrow_mut();
-                local.form = Form::Add;
-                local.shared = None;
-            });
-            window.focus(&add_focus, cx);
         },
     ));
 
-    let header = page_header(
+    let header = crate::ui::kit::page_header(
         theme,
         "Profiles",
         Some("The subscriptions and server collections Lumina draws from.".to_string()),
@@ -529,7 +581,13 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
     );
 
     // --------------------------------------------------------- the body
-    let mut column = div().w_full().max_w(px(PAGE_WIDTH)).flex().flex_col().gap(px(16.0));
+    let mut column = div()
+        .w_full()
+        .max_w(px(PAGE_WIDTH))
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(16.0));
 
     // The form that adds a profile.
     if local.form == Form::Add {
@@ -549,10 +607,30 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         ));
     }
 
-    // The address of a profile, when the user asked to see it.
+    // The address + QR of a profile, when the user asked to share it.
     if let Some((name, payload)) = local.shared.as_ref() {
+        let s_copy = store.clone();
+        let s_close = store.clone();
+        let copy_val = payload.clone();
         let mut shared = card(theme);
-        shared = shared.child(card_title(theme, format!("Share {}", display_name(name))));
+        shared = shared.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(card_title(theme, format!("Share {}", display_name(name))))
+                .child(icon_button(
+                    theme,
+                    ButtonVariant::Ghost,
+                    ButtonSize::IconSmall,
+                    Icon::X,
+                    move |_, _, cx| {
+                        LOCAL.with(|l| l.borrow_mut().shared = None);
+                        s_close.update(cx, |_, cx| cx.notify());
+                    },
+                )),
+        );
         shared = shared.child(card_description(
             theme,
             "Scan this QR code from another device to import this profile.",
@@ -562,36 +640,93 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
                 .mt_3()
                 .flex()
                 .items_center()
-                .gap_2()
-                .h(px(36.0))
-                .px_3()
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(theme.input)
-                .bg(theme.field)
-                .child(icon(Icon::Link2, 14.0, theme.muted_foreground))
+                .gap_4()
+                .child(qr_canvas(theme, payload, 152.0))
                 .child(
                     div()
+                        .flex()
+                        .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .font_family(FONT_MONO)
-                        .text_size(px(12.0))
-                        .text_color(theme.foreground)
-                        .child(payload.clone()),
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .h(px(36.0))
+                                .px_3()
+                                .rounded(px(RADIUS_MD))
+                                .border_1()
+                                .border_color(theme.input)
+                                .bg(theme.field)
+                                .child(icon(Icon::Link2, 14.0, theme.muted_foreground))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(12.0))
+                                        .text_color(theme.foreground)
+                                        .child(payload.clone()),
+                                ),
+                        )
+                        .child(div().child(button_with_icon(
+                            theme,
+                            ButtonVariant::Outline,
+                            ButtonSize::Small,
+                            Some(Icon::Copy),
+                            "Copy link",
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_val.clone()));
+                                s_copy.update(cx, |s, cx| {
+                                    s.toast_auto("Copied profile link".to_string(), ToastKind::Success, cx);
+                                });
+                            },
+                        ))),
                 ),
         );
         column = column.child(shared);
     }
 
     if profiles.is_empty() {
-        column = column.child(empty_state(
-            theme,
-            "No profiles yet",
-            "Import a subscription link, or paste VLESS, VMess, Trojan, Shadowsocks, Hysteria2 or TUIC links.",
-        ));
+        let s_add_empty = store.clone();
+        column = column.child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .child(empty_state(
+                    theme,
+                    "No profiles yet",
+                    "Import a subscription link, file, or QR code to add your first servers.",
+                ))
+                .child(button_with_icon(
+                    theme,
+                    ButtonVariant::Default,
+                    ButtonSize::Small,
+                    Some(Icon::Plus),
+                    "Add profile",
+                    move |_, _, cx| {
+                        s_add_empty.update(cx, |s, cx| {
+                            s.add_profile_open = true;
+                            s.add_profile_error = None;
+                            cx.notify();
+                        });
+                    },
+                )),
+        );
     } else {
-        let mut grid = div().grid().grid_cols(3).gap(px(12.0));
+        let cols: u16 = if window.viewport_size().width >= px(1240.0) {
+            3
+        } else if window.viewport_size().width >= px(820.0) {
+            2
+        } else {
+            1
+        };
+        let mut grid = div().grid().grid_cols(cols).gap(px(12.0));
         for profile in &profiles {
             let active = Some(profile.id.as_str()) == active_id.as_deref();
             let editing = matches!(&local.form, Form::Edit(id) if id == &profile.id);

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui::div;
 use gpui::prelude::*;
-use gpui::{App, Div, Entity, Window, px};
+use gpui::{px, App, Div, Entity, Window};
 use lumina_core::models::{
     ActiveConnection, ActiveConnectionsSnapshot, ConnectionStatus, CoreType, SetupView,
 };
@@ -16,8 +16,8 @@ use crate::app::store::Store;
 use crate::theme::{Theme, FONT_MONO};
 use crate::ui::icons::Icon;
 use crate::ui::kit::{
-    button_with_icon, card, icon, page_header, select_field, status_chip, ButtonSize, ButtonVariant,
-    SelectOption,
+    button_with_icon, card, icon, page_header, select_field, status_chip, ButtonSize,
+    ButtonVariant, SelectOption,
 };
 
 /// How often the page asks the service for new connections.
@@ -26,8 +26,6 @@ const POLL: Duration = Duration::from_millis(1500);
 /// The state the page keeps between the frames.
 #[derive(Default)]
 struct Local {
-    /// The menu that is open.
-    open: Option<String>,
     /// The setup the page is about.
     setup_id: Option<String>,
     /// Whether the page stopped asking for new connections.
@@ -38,13 +36,10 @@ struct Local {
     sort: String,
     /// When the page last asked the service.
     asked_at: Option<Instant>,
-    /// The answer of the last direct ask, the setup it belongs to and
-    /// when it came.
-    drawn: Option<(Instant, String, Option<ActiveConnectionsSnapshot>)>,
     /// The setup the answer in the store belongs to.
     store_setup: Option<String>,
-    /// When the last direct ask failed.
-    failed_at: Option<Instant>,
+    /// True after first click on Close all.
+    confirm_close_all: bool,
 }
 
 thread_local! {
@@ -53,7 +48,7 @@ thread_local! {
 
 /// Draws the page.
 pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &mut App) -> Div {
-    let (setups, stored, search, focus, status) = {
+    let (setups, stored, search, focus, status, open_menu) = {
         let state = store.read(cx);
         (
             state
@@ -65,20 +60,16 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
             state.page.connection_search.clone(),
             state.focus.connection_search.clone(),
             state.status().to_string(),
+            state.page.open_menu.clone(),
         )
     };
 
     // The setup the page is about.
     let setup_id = pick_setup(&setups);
 
-    // The snapshot the page shows: the one the store keeps, when it belongs
-    // to this setup, or a fresh ask.
+    // Non-blocking snapshot lookup + background async refresh.
     let kept = LOCAL.with(|local| local.borrow().store_setup.clone()) == Some(setup_id.clone());
-    let snapshot = match stored {
-        Some(snapshot) if kept => Some(snapshot),
-        _ => ask_snapshot(store, &setup_id, cx),
-    };
-    // Keep the answer of the service fresh.
+    let snapshot = if kept { stored } else { None };
     refresh(store, &setup_id, cx);
 
     let setup = setups.iter().find(|setup| setup.setup.id == setup_id);
@@ -88,7 +79,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         .unwrap_or(false);
 
     // The actions of the header.
-    let mut actions = div().flex().items_center().gap_2();
+    let mut actions = div().flex().flex_wrap().items_center().gap_2();
     actions = actions.child(status_chip(theme, &status));
 
     let options: Vec<SelectOption> = setups
@@ -98,7 +89,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
     let selected_label = setup
         .map(setup_label)
         .unwrap_or_else(|| "No setup".to_string());
-    let open = LOCAL.with(|local| local.borrow().open.clone()) == Some("setup".to_string());
+    let open = open_menu.as_deref() == Some("setup");
 
     let picker_store = store.clone();
     let pick_store = store.clone();
@@ -109,8 +100,8 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         open,
         move |_event, _window, cx| {
             picker_store.update(cx, |store, cx| {
-                let open = store.page.open_menu.as_deref() == Some("setup");
-                store.page.open_menu = if open {
+                let is_open = store.page.open_menu.as_deref() == Some("setup");
+                store.page.open_menu = if is_open {
                     None
                 } else {
                     Some("setup".to_string())
@@ -120,7 +111,10 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         },
         move |value, _window, cx| {
             LOCAL.with(|local| local.borrow_mut().setup_id = Some(value));
-            pick_store.update(cx, |_store, cx| cx.notify());
+            pick_store.update(cx, |store, cx| {
+                store.page.open_menu = None;
+                cx.notify();
+            });
         },
     );
     actions = actions.child(picker);
@@ -166,19 +160,38 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
 
     let close_store = store.clone();
     let close_setup = setup_id.clone();
+    let confirm_close = LOCAL.with(|l| l.borrow().confirm_close_all);
     actions = actions.child(button_with_icon(
         theme,
         ButtonVariant::Destructive,
         ButtonSize::Small,
         Some(Icon::Trash2),
-        "Close all",
+        if confirm_close {
+            "Confirm close all?"
+        } else {
+            "Close all"
+        },
         move |_event, _window, cx| {
+            let confirmed = LOCAL.with(|l| {
+                let mut l = l.borrow_mut();
+                if l.confirm_close_all {
+                    l.confirm_close_all = false;
+                    true
+                } else {
+                    l.confirm_close_all = true;
+                    false
+                }
+            });
             close_store.update(cx, |store, cx| {
-                store.command::<()>(
-                    "close_all_connections",
-                    json!({ "setupId": close_setup.clone() }),
-                    cx,
-                );
+                if confirmed {
+                    store.command::<()>(
+                        "close_all_connections",
+                        json!({ "setupId": close_setup.clone() }),
+                        cx,
+                    );
+                } else {
+                    cx.notify();
+                }
             });
         },
     ));
@@ -207,12 +220,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
 
     let mut numbers = div().flex().gap(px(12.0)).w_full();
     numbers = numbers
-        .child(number_card(
-            theme,
-            None,
-            "Active flows",
-            flows.to_string(),
-        ))
+        .child(number_card(theme, None, "Active flows", flows.to_string()))
         .child(number_card(
             theme,
             Some((Icon::ArrowDown, theme.success)),
@@ -256,7 +264,9 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
                 "Setup is disconnected",
                 &format!(
                     "Connect {} to stream active connections and traffic breakdown.",
-                    setup_name.clone().unwrap_or_else(|| "this setup".to_string())
+                    setup_name
+                        .clone()
+                        .unwrap_or_else(|| "this setup".to_string())
                 ),
             ));
         }
@@ -297,10 +307,21 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
                     },
                 ));
 
-            let mut head = div().flex().flex_wrap().items_center().justify_between().gap_3();
+            let mut head = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_3();
             head = head.child(tabs);
             if view == "live" {
-                head = head.child(live_tools(theme, store, &focus, &search));
+                head = head.child(live_tools(
+                    theme,
+                    store,
+                    &focus,
+                    &search,
+                    open_menu.as_deref() == Some("sort"),
+                ));
             }
 
             let mut content = div().flex().flex_col().gap(px(12.0)).mt_3();
@@ -314,20 +335,15 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
     }
     body = body.child(table_card);
 
-    div()
-        .flex()
-        .flex_col()
-        .h_full()
-        .child(header)
-        .child(
-            div()
-                .id(crate::ui::kit::next_id())
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_4()
-                .child(body),
-        )
+    div().flex().flex_col().h_full().child(header).child(
+        div()
+            .id(crate::ui::kit::next_id())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4()
+            .child(body),
+    )
 }
 
 /// The label of a setup in the picker.
@@ -367,10 +383,7 @@ fn pick_setup(setups: &[SetupView]) -> String {
 }
 
 /// The connections that match the text of the search.
-fn filter_connections(
-    connections: &[ActiveConnection],
-    search: &str,
-) -> Vec<ActiveConnection> {
+fn filter_connections(connections: &[ActiveConnection], search: &str) -> Vec<ActiveConnection> {
     let query = search.trim().to_lowercase();
     let mut filtered: Vec<ActiveConnection> = connections
         .iter()
@@ -396,10 +409,10 @@ fn filter_connections(
 
     let sort = LOCAL.with(|local| local.borrow().sort.clone());
     match sort.as_str() {
-        "download" => filtered.sort_by(|left, right| right.download.cmp(&left.download)),
-        "upload" => filtered.sort_by(|left, right| right.upload.cmp(&left.upload)),
-        "host" => filtered.sort_by(|left, right| left.host.cmp(&right.host)),
-        _ => filtered.sort_by(|left, right| right.start.cmp(&left.start)),
+        "download" => filtered.sort_by_key(|row| std::cmp::Reverse(row.download)),
+        "upload" => filtered.sort_by_key(|row| std::cmp::Reverse(row.upload)),
+        "host" => filtered.sort_by_key(|row| row.host.clone()),
+        _ => filtered.sort_by_key(|row| std::cmp::Reverse(row.start.clone())),
     }
     filtered
 }
@@ -426,10 +439,7 @@ fn hosts(connections: &[ActiveConnection]) -> Vec<(String, usize, u64, u64)> {
             None => rows.push((key, 1, connection.download, connection.upload)),
         }
     }
-    rows.sort_by(|left, right| {
-        (right.2 + right.3)
-            .cmp(&(left.2 + left.3))
-    });
+    rows.sort_by_key(|row| std::cmp::Reverse(row.2 + row.3));
     rows
 }
 
@@ -451,20 +461,12 @@ fn chains(connections: &[ActiveConnection]) -> Vec<(String, usize, u64, u64)> {
             None => rows.push((key, 1, connection.download, connection.upload)),
         }
     }
-    rows.sort_by(|left, right| {
-        (right.2 + right.3)
-            .cmp(&(left.2 + left.3))
-    });
+    rows.sort_by_key(|row| std::cmp::Reverse(row.2 + row.3));
     rows
 }
 
 /// One of the four numbers of the tunnel.
-fn number_card(
-    theme: &Theme,
-    mark: Option<(Icon, gpui::Rgba)>,
-    label: &str,
-    value: String,
-) -> Div {
+fn number_card(theme: &Theme, mark: Option<(Icon, gpui::Rgba)>, label: &str, value: String) -> Div {
     let mut card = card(theme);
     let mut heading = div()
         .flex()
@@ -543,7 +545,11 @@ fn chip(
         .px(px(10.0))
         .rounded(px(8.0))
         .border_1()
-        .border_color(if selected { theme.primary } else { theme.border })
+        .border_color(if selected {
+            theme.primary
+        } else {
+            theme.border
+        })
         .bg(if selected {
             theme.primary_soft
         } else {
@@ -641,6 +647,7 @@ fn live_tools(
     store: &Entity<Store>,
     focus: &gpui::FocusHandle,
     search: &str,
+    sort_open: bool,
 ) -> Div {
     let mut tools = div().flex().items_center().gap_2();
 
@@ -664,7 +671,7 @@ fn live_tools(
         .find(|option| option.value == sort)
         .map(|option| option.label.clone())
         .unwrap_or_else(|| "Newest".to_string());
-    let open = LOCAL.with(|local| local.borrow().open.clone()) == Some("sort".to_string());
+    let open = sort_open;
     let sort_store = store.clone();
     let pick_store = store.clone();
     let picker = select_field(
@@ -675,17 +682,16 @@ fn live_tools(
         move |_event, _window, cx| {
             sort_store.update(cx, |store, cx| {
                 let open = store.page.open_menu.as_deref() == Some("sort");
-                store.page.open_menu = if open {
-                    None
-                } else {
-                    Some("sort".to_string())
-                };
+                store.page.open_menu = if open { None } else { Some("sort".to_string()) };
                 cx.notify();
             });
         },
         move |value, _window, cx| {
             LOCAL.with(|local| local.borrow_mut().sort = value);
-            pick_store.update(cx, |_store, cx| cx.notify());
+            pick_store.update(cx, |store, cx| {
+                store.page.open_menu = None;
+                cx.notify();
+            });
         },
     );
     tools = tools.child(div().w(px(160.0)).child(picker));
@@ -759,21 +765,23 @@ fn live_table(
                     .child(process),
             );
         }
-        row = row.child(div().px(px(8.0)).py(px(8.0)).flex_1().min_w_0().child(destination));
-
         row = row.child(
             div()
                 .px(px(8.0))
                 .py(px(8.0))
-                .w(px(64.0))
-                .flex_none()
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(10.0))
-                        .text_color(theme.muted_foreground)
-                        .child(connection.network.to_uppercase()),
-                ),
+                .flex_1()
+                .min_w_0()
+                .child(destination),
+        );
+
+        row = row.child(
+            div().px(px(8.0)).py(px(8.0)).w(px(64.0)).flex_none().child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.0))
+                    .text_color(theme.muted_foreground)
+                    .child(connection.network.to_uppercase()),
+            ),
         );
 
         let mut rule = connection.rule.clone();
@@ -781,18 +789,13 @@ fn live_table(
             rule = format!("{} ({})", rule, connection.rule_payload);
         }
         row = row.child(
-            div()
-                .px(px(8.0))
-                .py(px(8.0))
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(theme.muted_foreground)
-                        .child(rule),
-                ),
+            div().px(px(8.0)).py(px(8.0)).flex_1().min_w_0().child(
+                div()
+                    .truncate()
+                    .text_size(px(12.0))
+                    .text_color(theme.muted_foreground)
+                    .child(rule),
+            ),
         );
 
         let mut chain = div().flex().flex_wrap().gap(px(4.0));
@@ -812,24 +815,34 @@ fn live_table(
                     .child(name.clone()),
             );
         }
-        row = row.child(div().px(px(8.0)).py(px(8.0)).flex_1().min_w_0().child(chain));
-
-        row = row.child(value_cell(theme, &format_bytes(connection.download as f64), 84.0));
-        row = row.child(value_cell(theme, &format_bytes(connection.upload as f64), 84.0));
         row = row.child(
             div()
                 .px(px(8.0))
                 .py(px(8.0))
-                .w(px(72.0))
-                .flex_none()
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(11.0))
-                        .text_color(theme.muted_foreground)
-                        .text_align(gpui::TextAlign::Right)
-                        .child(format_age(&connection.start)),
-                ),
+                .flex_1()
+                .min_w_0()
+                .child(chain),
+        );
+
+        row = row.child(value_cell(
+            theme,
+            &format_bytes(connection.download as f64),
+            84.0,
+        ));
+        row = row.child(value_cell(
+            theme,
+            &format_bytes(connection.upload as f64),
+            84.0,
+        ));
+        row = row.child(
+            div().px(px(8.0)).py(px(8.0)).w(px(72.0)).flex_none().child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.0))
+                    .text_color(theme.muted_foreground)
+                    .text_align(gpui::TextAlign::Right)
+                    .child(format_age(&connection.start)),
+            ),
         );
 
         let close_store = store.clone();
@@ -868,7 +881,12 @@ fn breakdown(theme: &Theme, connections: &[ActiveConnection]) -> Div {
     let mut tables = div().flex().gap(px(16.0)).w_full();
     tables = tables
         .child(summary_card(theme, "Top hosts", &hosts(connections), true))
-        .child(summary_card(theme, "By outbound chain", &chains(connections), false));
+        .child(summary_card(
+            theme,
+            "By outbound chain",
+            &chains(connections),
+            false,
+        ));
     tables
 }
 
@@ -892,9 +910,19 @@ fn summary_card(
             .child(title.to_string()),
     );
 
-    let mut header = div().flex().items_center().border_b_1().border_color(theme.hairline);
+    let mut header = div()
+        .flex()
+        .items_center()
+        .border_b_1()
+        .border_color(theme.hairline);
     header = header
-        .child(head_cell(theme, if mono_text { "Host" } else { "Chain" }, 0.0, true, false))
+        .child(head_cell(
+            theme,
+            if mono_text { "Host" } else { "Chain" },
+            0.0,
+            true,
+            false,
+        ))
         .child(head_cell(theme, "Flows", 72.0, false, true))
         .child(head_cell(theme, "Down", 84.0, false, true))
         .child(head_cell(theme, "Up", 84.0, false, true));
@@ -915,20 +943,19 @@ fn summary_card(
 
     let mut body = div().flex().flex_col();
     for (key, count, down, up) in rows.iter().take(30) {
-        let mut row = div().flex().items_center().border_b_1().border_color(theme.hairline);
+        let mut row = div()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.hairline);
         row = row.child(
-            div()
-                .px(px(8.0))
-                .py(px(8.0))
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(theme.foreground)
-                        .child(key.clone()),
-                ),
+            div().px(px(8.0)).py(px(8.0)).flex_1().min_w_0().child(
+                div()
+                    .truncate()
+                    .text_size(px(12.0))
+                    .text_color(theme.foreground)
+                    .child(key.clone()),
+            ),
         );
         row = row.child(value_cell(theme, &count.to_string(), 72.0));
         row = row.child(value_cell(theme, &format_bytes(*down as f64), 84.0));
@@ -1018,56 +1045,19 @@ fn format_age(start: &str) -> String {
     format!("{}h {}m", minutes / 60, minutes % 60)
 }
 
-/// Asks the service for the live connections, without waiting for the
-/// interface to be idle.
-fn ask_snapshot(
-    store: &Entity<Store>,
-    setup_id: &str,
-    cx: &mut App,
-) -> Option<ActiveConnectionsSnapshot> {
-    let cached = LOCAL.with(|local| local.borrow().drawn.clone());
-    if let Some((at, setup, snapshot)) = &cached {
-        let fresh = at.elapsed() < POLL && setup == setup_id;
-        let waiting = snapshot.is_none()
-            && LOCAL.with(|local| {
-                local
-                    .borrow()
-                    .failed_at
-                    .map(|at| at.elapsed() < Duration::from_secs(10))
-                    .unwrap_or(false)
-            });
-        if fresh || waiting {
-            return snapshot.clone();
-        }
-    }
-
-    let answer = ask::<ActiveConnectionsSnapshot>(
-        store,
-        "get_connections",
-        json!({ "setupId": setup_id }),
-        cx,
-    );
-    LOCAL.with(|local| {
-        let mut local = local.borrow_mut();
-        local.drawn = Some((Instant::now(), setup_id.to_string(), answer.clone()));
-        if answer.is_none() {
-            local.failed_at = Some(Instant::now());
-        }
-    });
-    answer
-}
-
-/// Keeps the answer of the service fresh.
+/// Keeps the answer of the service fresh without blocking UI rendering.
 fn refresh(store: &Entity<Store>, setup_id: &str, cx: &mut App) {
     if LOCAL.with(|local| local.borrow().paused) {
         return;
     }
     let due = LOCAL.with(|local| {
         let mut local = local.borrow_mut();
-        let due = local
-            .asked_at
-            .map(|at| at.elapsed() >= POLL)
-            .unwrap_or(true);
+        let switched = local.store_setup.as_deref() != Some(setup_id);
+        let due = switched
+            || local
+                .asked_at
+                .map(|at| at.elapsed() >= POLL)
+                .unwrap_or(true);
         if due {
             local.asked_at = Some(Instant::now());
         }
@@ -1089,49 +1079,4 @@ fn refresh(store: &Entity<Store>, setup_id: &str, cx: &mut App) {
             cx,
         );
     });
-}
-
-/// Runs one command of the service and reads the answer.
-fn ask<T: serde::de::DeserializeOwned>(
-    store: &Entity<Store>,
-    cmd: &str,
-    args: serde_json::Value,
-    cx: &mut App,
-) -> Option<T> {
-    let (url, token) = {
-        let state = store.read(cx);
-        (
-            state.server_url.clone(),
-            state.client.token().map(|token| token.to_string()),
-        )
-    };
-    let body = json!({ "cmd": cmd, "args": args });
-    let mut request = client()
-        .post(format!("{}/api/command", url))
-        .json(&body);
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    let response = request.send().ok()?;
-    let payload: serde_json::Value = response.json().ok()?;
-    if !payload
-        .get("ok")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    let data = payload.get("data")?.clone();
-    serde_json::from_value(data).ok()
-}
-
-/// The client the page asks the service with.
-fn client() -> &'static reqwest::blocking::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .unwrap_or_default()
-    })
 }
