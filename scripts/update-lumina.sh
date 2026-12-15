@@ -55,7 +55,7 @@ note 'building the background daemon'
 (cd "$repo_root" && cargo build --release -p luminad)
 if [[ $build_app -eq 1 ]]; then
   note 'building the desktop app'
-  (cd "$repo_root" && cargo build --release -p lumina-gui --bin lumina)
+  (cd "$repo_root" && cargo build --release -p lumina --features tauri/custom-protocol)
 fi
 
 # 3. Install over the running build. The binaries are replaced by a rename,

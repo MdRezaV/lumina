@@ -1345,10 +1345,7 @@ mod tests {
         let ob2 = build_xray_node_outbound("t2", &cgnat, &settings, None, &mut dns_hosts).unwrap();
 
         assert_eq!(ob1["settings"]["address"], "lumina-vless-n-num");
-        assert_eq!(
-            dns_hosts.get("lumina-vless-n-num").map(String::as_str),
-            Some("1")
-        );
+        assert_eq!(dns_hosts.get("lumina-vless-n-num").map(String::as_str), Some("1"));
         assert_eq!(ob2["settings"]["address"], "lumina-vless-n-cgnat");
         assert_eq!(
             dns_hosts.get("lumina-vless-n-cgnat").map(String::as_str),

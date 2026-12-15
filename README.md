@@ -142,7 +142,7 @@ with the same profile.
 | --- | --- |
 | `crates/lumina-core` | All the real logic: parsing, config generation, core supervision, routing, auth, storage, system proxy. |
 | `crates/luminad` | The daemon binary. Serves the HTTP/SSE API and can also serve the built web UI. |
-| `crates/lumina-gui` | The native desktop client (GPUI): the interface, the tray, the deep links. |
+| `src-tauri` | The Tauri shell (tray icon, service lifecycle commands). |
 | `src/` | React frontend (pages, components, store). |
 
 The UI never talks to the core directly. It talks to `luminad` over a single
@@ -238,15 +238,14 @@ install -m 755 target/release/luminad ~/.local/bin/luminad
 
 ### 2. Run the desktop app
 
-The desktop client is native: it is written in Rust against GPUI, and it draws
-the same interface as the dashboard the daemon serves.
-
 ```bash
-cargo run -p lumina-gui --bin lumina
+pnpm install
+pnpm tauri dev      # development
+pnpm tauri build    # production bundle (output in src-tauri/target/release/bundle)
 ```
 
-It can start, stop and restart `luminad` for you, and can install a systemd
-user unit so the daemon comes up automatically.
+The desktop app can start, stop and restart `luminad` for you, and can install
+a systemd user unit so the daemon comes up automatically.
 
 ### 3. Get a core
 

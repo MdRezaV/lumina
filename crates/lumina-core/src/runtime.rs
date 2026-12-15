@@ -210,9 +210,9 @@ fn tag_matches_alias(tag: &str, alias: &str) -> bool {
 fn outbound_matches_node_id(tag: &str, node_id: &str) -> bool {
     let suffix = format!("-{node_id}");
     tag.ends_with(&suffix)
-        || tag
-            .rsplit_once('-')
-            .is_some_and(|(prefix, num)| num.parse::<usize>().is_ok() && prefix.ends_with(&suffix))
+        || tag.rsplit_once('-').is_some_and(|(prefix, num)| {
+            num.parse::<usize>().is_ok() && prefix.ends_with(&suffix)
+        })
 }
 
 fn apply_chain_to_settings(settings: &mut AppSettings, chain: &ChainConfig) {
@@ -3901,10 +3901,7 @@ impl LuminaRuntime {
         &self,
         groups: &[ProxyGroup],
         graph: &RoutingGraph,
-    ) -> (
-        HashMap<String, Vec<String>>,
-        HashMap<String, Vec<(String, u16)>>,
-    ) {
+    ) -> (HashMap<String, Vec<String>>, HashMap<String, Vec<(String, u16)>>) {
         let mut group_aliases: Vec<(String, String)> = Vec::new();
         let mut fallback_aliases: Vec<(String, String)> = Vec::new();
         for group in groups {
@@ -4057,17 +4054,15 @@ impl LuminaRuntime {
                 })
             });
             if matched_idx.is_none() {
-                matched_idx = fallback_endpoints
-                    .get(&view.group.id)
-                    .and_then(|endpoints| {
-                        endpoints.iter().find_map(|(host, port)| {
-                            view.servers.iter().position(|server| {
-                                server.server == *host
-                                    && server.port == *port
-                                    && configured.contains(&server.node_id)
-                            })
+                matched_idx = fallback_endpoints.get(&view.group.id).and_then(|endpoints| {
+                    endpoints.iter().find_map(|(host, port)| {
+                        view.servers.iter().position(|server| {
+                            server.server == *host
+                                && server.port == *port
+                                && configured.contains(&server.node_id)
                         })
-                    });
+                    })
+                });
             }
             if let Some(active_idx) = matched_idx {
                 for (idx, server) in view.servers.iter_mut().enumerate() {
@@ -7524,10 +7519,7 @@ mod tests {
                 let v_up = rt.group_view(&g_up.group.id).await.unwrap();
                 let v_down = rt.group_view(&g_down.group.id).await.unwrap();
                 let up_ok = v_up.servers.iter().any(|s| s.active && s.node_id == "up2");
-                let down_ok = v_down
-                    .servers
-                    .iter()
-                    .any(|s| s.active && s.node_id == "down2");
+                let down_ok = v_down.servers.iter().any(|s| s.active && s.node_id == "down2");
                 if up_ok && down_ok {
                     break;
                 }
@@ -7538,10 +7530,7 @@ mod tests {
         .expect("both upstream and downstream groups should select working members");
 
         let hits_before = up2_count.load(Ordering::Relaxed);
-        assert!(
-            hits_before > 0,
-            "downstream probes must traverse upstream up2"
-        );
+        assert!(hits_before > 0, "downstream probes must traverse upstream up2");
 
         let client = reqwest::Client::builder()
             .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{}", ports[1])).unwrap())

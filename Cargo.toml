@@ -3,7 +3,7 @@ resolver = "2"
 members = [
     "crates/lumina-core",
     "crates/luminad",
-    "crates/lumina-gui",
+    "src-tauri",
 ]
 
 [profile.dev]
