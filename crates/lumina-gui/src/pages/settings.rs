@@ -29,15 +29,13 @@ use crate::ui::kit::{
 };
 
 /// The sections of the page, in the order they are shown.
-const SECTIONS: [(&str, &str); 10] = [
+const SECTIONS: [(&str, &str); 8] = [
     ("general", "General"),
     ("performance", "Performance & hardware"),
     ("inbound", "Inbound & listener"),
     ("connection", "Connection & routing"),
     ("dns", "DNS & TLS"),
     ("core", "Core engine"),
-    ("wifi", "Wi-Fi auto-switch"),
-    ("backup", "Backup & restore"),
     ("service", "Service & boot"),
     ("security", "Security & login"),
 ];
@@ -3827,19 +3825,36 @@ pub fn render(store: &Entity<Store>, theme: &Theme, window: &mut Window, cx: &mu
         );
     }
 
-    // The card of the section that is open.
-    let content = match section.as_str() {
-        "performance" => performance_section(store, theme, cx),
-        "inbound" => inbound_section(store, theme, cx),
-        "connection" => connection_section(store, theme, cx),
-        "dns" => dns_section(store, theme, cx),
-        "core" => core_section(store, theme, cx),
-        "wifi" => wifi_section(store, theme, cx),
-        "backup" => backup_section(store, theme, cx),
-        "service" => service_section(store, theme, cx),
-        "security" => security_section(store, theme, cx),
-        _ => general_section(store, theme, cx),
-    };
+    // Stack sections starting from the selected one so scrolling reaches everything cleanly.
+    const ORDER: [&str; 10] = [
+        "general",
+        "performance",
+        "inbound",
+        "connection",
+        "dns",
+        "core",
+        "service",
+        "security",
+        "backup",
+        "wifi",
+    ];
+    let start_idx = ORDER.iter().position(|&k| k == section.as_str()).unwrap_or(0);
+    let mut content = div().flex().flex_col().gap_6();
+    for key in &ORDER[start_idx..] {
+        let card = match *key {
+            "performance" => performance_section(store, theme, cx),
+            "inbound" => inbound_section(store, theme, cx),
+            "connection" => connection_section(store, theme, cx),
+            "dns" => dns_section(store, theme, cx),
+            "core" => core_section(store, theme, cx),
+            "service" => service_section(store, theme, cx),
+            "security" => security_section(store, theme, cx),
+            "backup" => backup_section(store, theme, cx),
+            "wifi" => wifi_section(store, theme, cx),
+            _ => general_section(store, theme, cx),
+        };
+        content = content.child(card);
+    }
 
     let actions = div()
         .flex()

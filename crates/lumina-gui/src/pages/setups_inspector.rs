@@ -6,27 +6,50 @@ use std::collections::HashMap;
 use gpui::{div, prelude::*, px, App, ClipboardItem, Context, Div, Entity, FocusHandle};
 use lumina_core::graph::{
     BalancerStrategy, GraphBranch, GraphEdge, GraphNodeData, GraphRouteRule, RoutingGraph,
-    SubscriptionSelectionMode,
 };
 use lumina_core::models::{
-    BootstrapState, GroupKind, ProxyProtocol, RegionPreset, RuleMatchType, Setup,
+    BootstrapState, GroupKind, GroupPick, ProxyProtocol, RegionPreset, RuleMatchType,
 };
 use serde_json::{json, Value};
 
 use crate::app::format::display_name;
 use crate::app::store::{Store, ToastKind};
-use crate::theme::{Theme, FONT_MONO, RADIUS_MD, RADIUS_XL};
+use crate::theme::{Theme, FONT_MONO, RADIUS_LG, RADIUS_MD, RADIUS_XL};
 use crate::ui::icons::Icon;
 use crate::ui::kit::{
-    badge, button, button_with_icon, icon_button, next_id, select_field, separator, switch,
-    text_field, BadgeVariant, ButtonSize, ButtonVariant, SelectOption,
+    badge, button, button_with_icon, button_with_id, icon, icon_button, icon_button_with_id,
+    next_id, select_field, separator, switch, text_field, BadgeVariant, ButtonSize, ButtonVariant,
+    SelectOption,
 };
 
-#[derive(Default)]
 struct InspectorLocal {
     focus: HashMap<String, FocusHandle>,
     open_select: Option<String>,
     config_json: Option<String>,
+    diag_open: bool,
+    bench_dir: String,
+    member_filter: String,
+    new_branch_name: String,
+    new_rule_match: String,
+    new_rule_target: String,
+    new_rule_value: String,
+}
+
+impl Default for InspectorLocal {
+    fn default() -> Self {
+        Self {
+            focus: HashMap::new(),
+            open_select: None,
+            config_json: None,
+            diag_open: false,
+            bench_dir: "download".to_string(),
+            member_filter: String::new(),
+            new_branch_name: String::new(),
+            new_rule_match: "domainSuffix".to_string(),
+            new_rule_target: "direct".to_string(),
+            new_rule_value: String::new(),
+        }
+    }
 }
 
 thread_local! {
@@ -56,47 +79,75 @@ pub fn render_inspector(
     on_select_node: impl Fn(String, &mut Store, &mut Context<Store>) + Clone + 'static,
     on_save_graph: SaveGraphFn,
     cx: &mut App,
-) -> Option<Div> {
+) -> Option<gpui::Stateful<Div>> {
     let node = graph.nodes.iter().find(|n| n.id == selected_id)?.clone();
     let open_select = INSPECTOR_LOCAL.with(|st| st.borrow().open_select.clone());
 
     let header_title = match &node.data {
-        GraphNodeData::Setup { label, .. } => label
+        GraphNodeData::Setup { setup_id, label, .. } => label
             .clone()
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Input Setup".to_string()),
-        GraphNodeData::Group { name, .. } => name.clone(),
-        GraphNodeData::Subscription { .. } => "Profile Pool".to_string(),
-        GraphNodeData::Server { label, .. } => label.clone().unwrap_or_else(|| "Single Server".to_string()),
-        GraphNodeData::Warp { label, .. } => label.clone().unwrap_or_else(|| "Cloudflare WARP".to_string()),
+            .or_else(|| {
+                bootstrap
+                    .setups
+                    .iter()
+                    .find(|sv| sv.setup.id == *setup_id)
+                    .map(|sv| sv.setup.name.clone())
+            })
+            .unwrap_or_else(|| "Input".to_string()),
+        GraphNodeData::Group { group_id, name, .. } => {
+            if !name.is_empty() {
+                name.clone()
+            } else {
+                group_id
+                    .as_ref()
+                    .and_then(|gid| bootstrap.groups.iter().find(|g| g.group.id == *gid))
+                    .map(|g| g.group.name.clone())
+                    .unwrap_or_else(|| "Group".to_string())
+            }
+        }
+        GraphNodeData::Subscription { profile_id, .. } => bootstrap
+            .profiles
+            .iter()
+            .find(|p| p.id == *profile_id)
+            .map(|p| display_name(&p.name))
+            .unwrap_or_else(|| "Profile".to_string()),
+        GraphNodeData::Server { label, .. } => {
+            label.clone().unwrap_or_else(|| "Single config".to_string())
+        }
+        GraphNodeData::Warp { label, .. } => {
+            label.clone().unwrap_or_else(|| "Cloudflare WARP".to_string())
+        }
         GraphNodeData::Router { label, .. } => label.clone().unwrap_or_else(|| "Router".to_string()),
-        GraphNodeData::Balancer { label, .. } => label.clone().unwrap_or_else(|| "Balancer".to_string()),
+        GraphNodeData::Balancer { label, .. } => {
+            label.clone().unwrap_or_else(|| "Balancer".to_string())
+        }
         GraphNodeData::Frame { label, .. } => label.clone(),
-        GraphNodeData::Block { label, .. } => label.clone().unwrap_or_else(|| "Sinkhole / Block".to_string()),
-        GraphNodeData::Dns { label, .. } => label.clone().unwrap_or_else(|| "DNS Resolver".to_string()),
+        GraphNodeData::Block { label, .. } => {
+            label.clone().unwrap_or_else(|| "Block".to_string())
+        }
+        GraphNodeData::Dns { label, .. } => {
+            label.clone().unwrap_or_else(|| "Custom DNS".to_string())
+        }
     };
 
     let kind_tag = match &node.data {
-        GraphNodeData::Setup { .. } => "Setup",
+        GraphNodeData::Setup { .. } => "Input endpoint",
         GraphNodeData::Group { .. } => "Group",
         GraphNodeData::Subscription { .. } => "Profile",
-        GraphNodeData::Server { .. } => "Server",
-        GraphNodeData::Warp { .. } => "WARP",
+        GraphNodeData::Server { .. } => "Single config",
+        GraphNodeData::Warp { .. } => "WARP hop",
         GraphNodeData::Router { .. } => "Router",
         GraphNodeData::Balancer { .. } => "Balancer",
         GraphNodeData::Frame { .. } => "Frame",
-        GraphNodeData::Block { .. } => "Block",
+        GraphNodeData::Block { .. } => "Sinkhole",
         GraphNodeData::Dns { .. } => "DNS",
     };
 
     let s_close = store.clone();
     let cb_close = on_close.clone();
 
-    let mut body = div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p(px(14.0));
+    let mut body = div().flex().flex_col().gap_4().p_4();
 
     // Kind-specific sections
     match &node.data {
@@ -146,7 +197,6 @@ pub fn render_inspector(
         }
         GraphNodeData::Subscription {
             profile_id,
-            selection_mode,
             ..
         } => {
             body = render_subscription_fields(
@@ -157,9 +207,9 @@ pub fn render_inspector(
                 graph,
                 &node.id,
                 profile_id,
-                *selection_mode,
                 open_select.as_deref(),
                 on_save_graph,
+                cx,
             );
         }
         GraphNodeData::Server {
@@ -309,13 +359,11 @@ pub fn render_inspector(
         store,
         theme,
         graph,
-        &node.id,
+        &node,
         on_select_node,
         on_save_graph,
     );
 
-    // Node actions footer (Detach from frame, Duplicate, Delete)
-    let mut actions_row = div().flex().flex_wrap().items_center().gap_2().pt_2();
     if node.parent_id.is_some() {
         let s_det = store.clone();
         let mut next = graph.clone();
@@ -328,10 +376,12 @@ pub fn render_inspector(
                 target.parent_id = None;
             }
         }
-        actions_row = actions_row.child(button(
+        body = body.child(button_with_id(
+            "inspector-detach",
             theme,
             ButtonVariant::Outline,
-            ButtonSize::ExtraSmall,
+            ButtonSize::Small,
+            None,
             "Detach from frame",
             move |_, _, cx| {
                 let g = next.clone();
@@ -340,60 +390,78 @@ pub fn render_inspector(
         ));
     }
 
-    if !matches!(node.data, GraphNodeData::Setup { .. }) {
-        let s_dup = store.clone();
-        let dup_node = node.clone();
-        let g_dup = graph.clone();
-        actions_row = actions_row.child(button_with_icon(
-            theme,
-            ButtonVariant::Outline,
-            ButtonSize::ExtraSmall,
-            Some(Icon::Copy),
-            "Duplicate",
-            move |_, _, cx| {
-                let mut next = g_dup.clone();
-                let mut copy = dup_node.clone();
-                copy.id = format!("{}-copy-{}", copy.id, next.nodes.len());
-                copy.x += 32.0;
-                copy.y += 32.0;
-                next.nodes.push(copy);
-                s_dup.update(cx, |s, cx| on_save_graph(s, next, false, cx));
-            },
-        ));
-    }
-
+    // Sticky footer: Duplicate | Delete
+    let s_dup = store.clone();
+    let dup_node = node.clone();
+    let g_dup = graph.clone();
     let s_del = store.clone();
     let del_id = node.id.clone();
     let g_del = graph.clone();
     let cb_after_del = on_close;
-    actions_row = actions_row.child(button_with_icon(
-        theme,
-        ButtonVariant::Destructive,
-        ButtonSize::ExtraSmall,
-        Some(Icon::Trash2),
-        "Delete node",
-        move |_, _, cx| {
-            let mut next = g_del.clone();
-            next.nodes.retain(|n| n.id != del_id);
-            next.edges
-                .retain(|e| e.source != del_id && e.target != del_id);
-            for n in &mut next.nodes {
-                if n.parent_id.as_deref() == Some(del_id.as_str()) {
-                    n.parent_id = None;
-                }
-            }
-            let cb = cb_after_del.clone();
-            s_del.update(cx, |s, cx| {
-                on_save_graph(s, next, false, cx);
-                cb(s, cx);
-            });
-        },
-    ));
 
-    body = body.child(separator(theme)).child(actions_row);
+    let footer = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .py_3()
+        .border_t_1()
+        .border_color(theme.hairline)
+        .bg(theme.card)
+        .child(
+            div().flex_1().min_w_0().child(
+                div().w_full().child(button_with_id(
+                    "inspector-dup",
+                    theme,
+                    ButtonVariant::Outline,
+                    ButtonSize::Small,
+                    Some(Icon::Copy),
+                    "Duplicate",
+                    move |_, _, cx| {
+                        let mut next = g_dup.clone();
+                        let mut copy = dup_node.clone();
+                        copy.id = format!("{}-copy-{}", copy.id, next.nodes.len());
+                        copy.x += 32.0;
+                        copy.y += 32.0;
+                        next.nodes.push(copy);
+                        s_dup.update(cx, |s, cx| on_save_graph(s, next, false, cx));
+                    },
+                )),
+            ),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                div().w_full().child(button_with_id(
+                    "inspector-del",
+                    theme,
+                    ButtonVariant::Destructive,
+                    ButtonSize::Small,
+                    Some(Icon::Trash2),
+                    "Delete",
+                    move |_, _, cx| {
+                        let mut next = g_del.clone();
+                        next.nodes.retain(|n| n.id != del_id);
+                        next.edges
+                            .retain(|e| e.source != del_id && e.target != del_id);
+                        for n in &mut next.nodes {
+                            if n.parent_id.as_deref() == Some(del_id.as_str()) {
+                                n.parent_id = None;
+                            }
+                        }
+                        let cb = cb_after_del.clone();
+                        s_del.update(cx, |s, cx| {
+                            on_save_graph(s, next, false, cx);
+                            cb(s, cx);
+                        });
+                    },
+                )),
+            ),
+        );
 
     Some(
         div()
+            .id("node-inspector-panel")
             .w(px(336.0))
             .h_full()
             .flex_none()
@@ -403,13 +471,15 @@ pub fn render_inspector(
             .bg(theme.card)
             .border_l_1()
             .border_color(theme.hairline)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .px(px(14.0))
+                    .px_4()
                     .py_3()
                     .border_b_1()
                     .border_color(theme.hairline)
@@ -420,19 +490,25 @@ pub fn render_inspector(
                             .flex_1()
                             .min_w_0()
                             .gap(px(2.0))
-                            .child(badge(theme, BadgeVariant::Neutral, kind_tag))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.muted_foreground)
+                                    .child(kind_tag),
+                            )
                             .child(
                                 div()
                                     .w_full()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(14.0))
+                                    .text_size(px(15.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(theme.foreground)
                                     .child(header_title),
                             ),
                     )
-                    .child(icon_button(
+                    .child(icon_button_with_id(
+                        "inspector-close",
                         theme,
                         ButtonVariant::Ghost,
                         ButtonSize::IconSmall,
@@ -446,10 +522,11 @@ pub fn render_inspector(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .id(next_id())
+                    .id("inspector-scroll")
                     .overflow_y_scroll()
                     .child(body),
-            ),
+            )
+            .child(footer),
     )
 }
 
@@ -581,96 +658,351 @@ fn render_connections_section(
     store: &Entity<Store>,
     theme: &Theme,
     graph: &RoutingGraph,
-    node_id: &str,
+    node: &lumina_core::graph::GraphNode,
     on_select_node: impl Fn(String, &mut Store, &mut Context<Store>) + Clone + 'static,
     on_save_graph: SaveGraphFn,
 ) -> Div {
-    let edges: Vec<&GraphEdge> = graph
-        .edges
-        .iter()
-        .filter(|e| e.source == node_id || e.target == node_id)
-        .collect();
-    body = body.child(separator(theme)).child(
-        div()
-            .text_size(px(11.0))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(theme.muted_foreground)
-            .child(format!("Connections ({})", edges.len())),
-    );
-    if edges.is_empty() {
-        return body.child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.muted_foreground)
-                .child("No wires connected yet. Drag a socket on the canvas."),
-        );
+    let node_id = node.id.as_str();
+    struct SockDoc {
+        id: String,
+        label: String,
+        member: bool,
+        desc: &'static str,
+    }
+    let (in_socks, out_socks): (Vec<SockDoc>, Vec<SockDoc>) = match &node.data {
+        GraphNodeData::Setup { .. } => (
+            vec![],
+            vec![SockDoc {
+                id: "out".into(),
+                label: "Traffic out".into(),
+                member: false,
+                desc: "Sends local SOCKS5/HTTP (or TUN) traffic into a Router, Group, Server, or WARP hop.",
+            }],
+        ),
+        GraphNodeData::Group { .. } => (
+            vec![
+                SockDoc {
+                    id: "in".into(),
+                    label: "In".into(),
+                    member: false,
+                    desc: "Traffic routed into this Group.",
+                },
+                SockDoc {
+                    id: "members".into(),
+                    label: "Members".into(),
+                    member: true,
+                    desc: "Profiles or Servers that belong to this pool.",
+                },
+            ],
+            vec![
+                SockDoc {
+                    id: "next".into(),
+                    label: "Chain".into(),
+                    member: false,
+                    desc: "Optional next proxy hop chained after the chosen Group server.",
+                },
+                SockDoc {
+                    id: "pool".into(),
+                    label: "Pool".into(),
+                    member: true,
+                    desc: "Feeds this Group as a member of another Group.",
+                },
+            ],
+        ),
+        GraphNodeData::Subscription { .. } => (
+            vec![],
+            vec![SockDoc {
+                id: "pool".into(),
+                label: "Pool".into(),
+                member: true,
+                desc: "Feeds all servers in this subscription into a Group's Members socket.",
+            }],
+        ),
+        GraphNodeData::Server { .. } | GraphNodeData::Warp { .. } => (
+            vec![SockDoc {
+                id: "in".into(),
+                label: "In".into(),
+                member: false,
+                desc: "Inbound traffic sent directly through this hop.",
+            }],
+            vec![
+                SockDoc {
+                    id: "next".into(),
+                    label: "Chain".into(),
+                    member: false,
+                    desc: "Optional next outbound hop.",
+                },
+                SockDoc {
+                    id: "pool".into(),
+                    label: "Pool".into(),
+                    member: true,
+                    desc: "Include this server inside a Group's Members pool.",
+                },
+            ],
+        ),
+        GraphNodeData::Router { branches, .. } => {
+            let mut outs = vec![
+                SockDoc {
+                    id: "default".into(),
+                    label: "Default".into(),
+                    member: false,
+                    desc: "Traffic that should go through the proxy.",
+                },
+                SockDoc {
+                    id: "direct".into(),
+                    label: "Direct".into(),
+                    member: true,
+                    desc: "Bypass traffic (or wire to custom handling).",
+                },
+            ];
+            for br in branches {
+                outs.push(SockDoc {
+                    id: format!("branch:{}", br.id),
+                    label: br.label.clone(),
+                    member: false,
+                    desc: "Custom rule branch output.",
+                });
+            }
+            (
+                vec![SockDoc {
+                    id: "in".into(),
+                    label: "In".into(),
+                    member: false,
+                    desc: "Receives traffic from an Input endpoint and evaluates region & custom rules.",
+                }],
+                outs,
+            )
+        }
+        GraphNodeData::Balancer { .. } => (
+            vec![SockDoc {
+                id: "in".into(),
+                label: "In".into(),
+                member: false,
+                desc: "Traffic entering the balancer.",
+            }],
+            vec![SockDoc {
+                id: "out".into(),
+                label: "Outputs".into(),
+                member: false,
+                desc: "Target outbounds balanced across.",
+            }],
+        ),
+        GraphNodeData::Block { .. } => (
+            vec![SockDoc {
+                id: "in".into(),
+                label: "In".into(),
+                member: false,
+                desc: "Traffic dropped or rejected here.",
+            }],
+            vec![],
+        ),
+        GraphNodeData::Dns { .. } => (
+            vec![SockDoc {
+                id: "in".into(),
+                label: "In".into(),
+                member: false,
+                desc: "DNS queries entering this resolver.",
+            }],
+            vec![SockDoc {
+                id: "out".into(),
+                label: "Out".into(),
+                member: false,
+                desc: "Downstream proxy path.",
+            }],
+        ),
+        GraphNodeData::Frame { .. } => (vec![], vec![]),
+    };
+
+    if in_socks.is_empty() && out_socks.is_empty() {
+        return body;
     }
 
-    for edge in edges {
-        let outgoing = edge.source == node_id;
-        let peer_id = if outgoing {
-            edge.target.clone()
-        } else {
-            edge.source.clone()
-        };
-        let peer_label = graph
-            .nodes
+    let render_sock_box = |sock: &SockDoc, is_out: bool| {
+        let wires: Vec<&GraphEdge> = graph
+            .edges
             .iter()
-            .find(|n| n.id == peer_id)
-            .map(|n| short_node_title(&n.data))
-            .unwrap_or_else(|| peer_id.clone());
-        let handle_info = if outgoing {
-            format!("{} -> {}", edge.source_handle, peer_label)
+            .filter(|e| {
+                if is_out {
+                    e.source == node_id && (e.source_handle == sock.id || (e.source_handle.is_empty() && sock.id == "out"))
+                } else {
+                    e.target == node_id && (e.target_handle == sock.id || (e.target_handle.is_empty() && sock.id == "in"))
+                }
+            })
+            .collect();
+        let dot_color = if sock.member {
+            theme.muted_foreground
         } else {
-            format!("{} -> {}", peer_label, edge.target_handle)
+            theme.primary_strong
         };
-        let edge_id = edge.id.clone();
-        let g_rm = graph.clone();
-        let s_rm = store.clone();
-        let s_jump = store.clone();
-        let cb_jump = on_select_node.clone();
+        let mut card = div()
+            .rounded(px(RADIUS_LG))
+            .border_1()
+            .border_color(theme.hairline)
+            .bg(theme.field)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().size(px(7.0)).rounded_full().bg(dot_color))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(sock.label.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.muted_foreground)
+                            .child(if sock.member { "Member" } else { "Traffic" }),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .line_height(px(16.0))
+                    .text_color(theme.muted_foreground)
+                    .child(sock.desc),
+            );
 
+        if !wires.is_empty() {
+            let mut chips = div().flex().flex_wrap().gap_1p5().pt_1();
+            for edge in wires {
+                let peer_id = if is_out {
+                    edge.target.clone()
+                } else {
+                    edge.source.clone()
+                };
+                let peer_label = graph
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == peer_id)
+                    .map(|n| short_node_title(&n.data))
+                    .unwrap_or_else(|| peer_id.clone());
+                let eid = edge.id.clone();
+                let s_jump = store.clone();
+                let cb_jump = on_select_node.clone();
+                let s_rm = store.clone();
+                let g_rm = graph.clone();
+                let p_jump = peer_id.clone();
+
+                chips = chips.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .rounded(px(RADIUS_MD))
+                        .border_1()
+                        .border_color(theme.hairline)
+                        .bg(theme.card)
+                        .pl_2()
+                        .pr_1()
+                        .py_0p5()
+                        .child(
+                            div()
+                                .id(next_id())
+                                .text_size(px(11.5))
+                                .text_color(theme.foreground)
+                                .cursor_pointer()
+                                .child(peer_label)
+                                .on_click(move |_, _, cx| {
+                                    let p = p_jump.clone();
+                                    let cb = cb_jump.clone();
+                                    s_jump.update(cx, |s, cx| cb(p, s, cx));
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(next_id())
+                                .cursor_pointer()
+                                .p_0p5()
+                                .rounded(px(4.0))
+                                .hover(|s| s.bg(theme.muted))
+                                .child(icon(Icon::X, 11.0, theme.muted_foreground))
+                                .on_click(move |_, _, cx| {
+                                    let mut next = g_rm.clone();
+                                    next.edges.retain(|e| e.id != eid);
+                                    s_rm.update(cx, |s, cx| on_save_graph(s, next, false, cx));
+                                }),
+                        ),
+                );
+            }
+            card = card.child(chips);
+        }
+        card
+    };
+
+    body = body.child(separator(theme)).child(
+        div()
+            .text_size(px(13.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme.foreground)
+            .child("Inputs & outputs"),
+    );
+
+    body = body.child(
+        div()
+            .text_size(px(11.5))
+            .text_color(theme.muted_foreground)
+            .child("Inputs"),
+    );
+    if in_socks.is_empty() {
         body = body.child(
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
                 .rounded(px(RADIUS_MD))
                 .border_1()
                 .border_color(theme.hairline)
-                .bg(theme.background)
-                .px_2()
-                .py_1()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(theme.foreground)
-                        .cursor_pointer()
-                        .child(handle_info)
-                        .id(next_id())
-                        .on_click(move |_, _, cx| {
-                            let peer = peer_id.clone();
-                            let cb = cb_jump.clone();
-                            s_jump.update(cx, |s, cx| cb(peer, s, cx));
-                        }),
-                )
-                .child(icon_button(
-                    theme,
-                    ButtonVariant::Ghost,
-                    ButtonSize::IconSmall,
-                    Icon::X,
-                    move |_, _, cx| {
-                        let mut next = g_rm.clone();
-                        next.edges.retain(|e| e.id != edge_id);
-                        s_rm.update(cx, |s, cx| on_save_graph(s, next, false, cx));
-                    },
-                )),
+                .bg(theme.field)
+                .px_3()
+                .py_2()
+                .text_size(px(12.0))
+                .text_color(theme.muted_foreground)
+                .child("None — this block is an entry point"),
         );
+    } else {
+        for s in &in_socks {
+            body = body.child(render_sock_box(s, false));
+        }
     }
+
+    body = body.child(
+        div()
+            .text_size(px(11.5))
+            .text_color(theme.muted_foreground)
+            .child("Outputs"),
+    );
+    if out_socks.is_empty() {
+        body = body.child(
+            div()
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(theme.hairline)
+                .bg(theme.field)
+                .px_3()
+                .py_2()
+                .text_size(px(12.0))
+                .text_color(theme.muted_foreground)
+                .child("None — sink / terminal block"),
+        );
+    } else {
+        for s in &out_socks {
+            body = body.child(render_sock_box(s, true));
+        }
+    }
+
     body
 }
 
@@ -691,7 +1023,11 @@ fn render_setup_fields(
     cx: &mut App,
 ) -> Div {
     let setup_view = bootstrap.setups.iter().find(|sv| sv.setup.id == setup_id);
-    let label_val = label.unwrap_or("").to_string();
+    let label_val = label
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| setup_view.map(|s| s.setup.name.clone()))
+        .unwrap_or_default();
     let host_val = listen_host
         .map(String::from)
         .or_else(|| setup_view.map(|s| s.setup.listen_host.clone()))
@@ -708,9 +1044,10 @@ fn render_setup_fields(
     let s_lbl = store.clone();
     let nid_lbl = node_id.to_string();
     let g_lbl = graph.clone();
+    let sup_lbl = setup_view.map(|sv| sv.setup.clone());
     body = body.child(field_group(
         theme,
-        "Display label",
+        "Input name",
         text_field(
             theme,
             &label_val,
@@ -720,10 +1057,19 @@ fn render_setup_fields(
                 let mut next = g_lbl.clone();
                 if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_lbl) {
                     if let GraphNodeData::Setup { label, .. } = &mut n.data {
-                        *label = if val.is_empty() { None } else { Some(val) };
+                        *label = if val.is_empty() { None } else { Some(val.clone()) };
                     }
                 }
-                s_lbl.update(cx, |s, cx| on_save_graph(s, next, false, cx));
+                let mut sup = sup_lbl.clone();
+                s_lbl.update(cx, |s, cx| {
+                    on_save_graph(s, next, false, cx);
+                    if let Some(mut setup) = sup.take() {
+                        if !val.trim().is_empty() {
+                            setup.name = val;
+                            s.command::<Value>("update_setup", json!({ "setup": setup }), cx);
+                        }
+                    }
+                });
             },
         ),
     ));
@@ -732,32 +1078,101 @@ fn render_setup_fields(
     let nid_host = node_id.to_string();
     let g_host = graph.clone();
     let setup_opt = setup_view.map(|sv| sv.setup.clone());
-    body = body.child(field_group(
-        theme,
-        "Listen IP",
-        text_field(
-            theme,
-            &host_val,
-            "127.0.0.1",
-            &focus_for(&format!("{node_id}:setup_host"), cx),
-            move |val, _, cx| {
-                let mut next = g_host.clone();
-                if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_host) {
+
+    let preset_ip_btn = |ip: &'static str, id: &'static str| {
+        let active = host_val.trim() == ip;
+        let s_p = store.clone();
+        let nid_p = node_id.to_string();
+        let g_p = graph.clone();
+        let sup_p = setup_view.map(|sv| sv.setup.clone());
+        div()
+            .id(id)
+            .px_1p5()
+            .py_0p5()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(if active { theme.primary } else { theme.hairline })
+            .bg(if active {
+                theme.primary.opacity(0.14)
+            } else {
+                theme.field
+            })
+            .font_family(FONT_MONO)
+            .text_size(px(10.5))
+            .text_color(if active {
+                theme.primary_strong
+            } else {
+                theme.muted_foreground
+            })
+            .cursor_pointer()
+            .child(ip)
+            .on_click(move |_, _, cx| {
+                let mut next = g_p.clone();
+                if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_p) {
                     if let GraphNodeData::Setup { listen_host, .. } = &mut n.data {
-                        *listen_host = Some(val.clone());
+                        *listen_host = Some(ip.to_string());
                     }
                 }
-                let mut sup = setup_opt.clone();
-                s_host.update(cx, |s, cx| {
+                let mut sup = sup_p.clone();
+                s_p.update(cx, |s, cx| {
                     on_save_graph(s, next, false, cx);
                     if let Some(mut setup) = sup.take() {
-                        setup.listen_host = val;
+                        setup.listen_host = ip.to_string();
                         s.command::<Value>("update_setup", json!({ "setup": setup }), cx);
                     }
                 });
-            },
-        ),
-    ));
+            })
+    };
+
+    body = body.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child("Listen IP"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(preset_ip_btn("127.0.0.1", "setup-ip-local"))
+                            .child(preset_ip_btn("0.0.0.0", "setup-ip-lan")),
+                    ),
+            )
+            .child(text_field(
+                theme,
+                &host_val,
+                "127.0.0.1",
+                &focus_for(&format!("{node_id}:setup_host"), cx),
+                move |val, _, cx| {
+                    let mut next = g_host.clone();
+                    if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_host) {
+                        if let GraphNodeData::Setup { listen_host, .. } = &mut n.data {
+                            *listen_host = Some(val.clone());
+                        }
+                    }
+                    let mut sup = setup_opt.clone();
+                    s_host.update(cx, |s, cx| {
+                        on_save_graph(s, next, false, cx);
+                        if let Some(mut setup) = sup.take() {
+                            setup.listen_host = val;
+                            s.command::<Value>("update_setup", json!({ "setup": setup }), cx);
+                        }
+                    });
+                },
+            )),
+    );
 
     let s_mix = store.clone();
     let nid_mix = node_id.to_string();
@@ -774,7 +1189,7 @@ fn render_setup_fields(
             .gap_2()
             .child(div().flex_1().min_w_0().child(field_group(
                 theme,
-                "SOCKS port",
+                "SOCKS5 / Mixed port",
                 text_field(
                     theme,
                     &mixed_val,
@@ -835,47 +1250,25 @@ fn render_setup_fields(
     if let Some(sv) = setup_view {
         let running = crate::app::format::status_str(&sv.status) == "connected";
         let sid_run = sv.setup.id.clone();
-        let sid_def = sv.setup.id.clone();
         let sid_exp = sv.setup.id.clone();
         let s_run = store.clone();
-        let s_def = store.clone();
         let s_exp = store.clone();
-        let s_auto = store.clone();
-        let setup_auto: Setup = sv.setup.clone();
 
-        body = body
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.foreground)
-                            .child("Autostart with service"),
-                    )
-                    .child(switch(theme, sv.setup.autostart, move |_, _, cx| {
-                        let mut up = setup_auto.clone();
-                        up.autostart = !up.autostart;
-                        s_auto.update(cx, |s, cx| {
-                            s.command::<Value>("update_setup", json!({ "setup": up }), cx);
-                        });
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(button_with_icon(
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div().flex_1().min_w_0().child(button_with_id(
+                        "setup-toggle-run",
                         theme,
                         if running {
-                            ButtonVariant::Outline
+                            ButtonVariant::Destructive
                         } else {
                             ButtonVariant::Default
                         },
-                        ButtonSize::ExtraSmall,
+                        ButtonSize::Small,
                         Some(if running { Icon::Square } else { Icon::Play }),
                         if running { "Stop" } else { "Start" },
                         move |_, _, cx| {
@@ -891,46 +1284,31 @@ fn render_setup_fields(
                                 );
                             });
                         },
-                    ))
-                    .when(!sv.setup.default, |r| {
-                        r.child(button(
-                            theme,
-                            ButtonVariant::Outline,
-                            ButtonSize::ExtraSmall,
-                            "Set default",
-                            move |_, _, cx| {
-                                s_def.update(cx, |s, cx| {
-                                    s.command::<Value>(
-                                        "set_default_setup",
-                                        json!({ "setupId": sid_def }),
-                                        cx,
-                                    );
-                                });
-                            },
-                        ))
-                    })
-                    .child(button_with_icon(
-                        theme,
-                        ButtonVariant::Outline,
-                        ButtonSize::ExtraSmall,
-                        Some(Icon::FileText),
-                        "Config JSON",
-                        move |_, _, cx| {
-                            s_exp.update(cx, |s, cx| {
-                                s.fetch::<String, _>(
-                                    "export_setup_config",
-                                    json!({ "setupId": sid_exp }),
-                                    |_, cfg| {
-                                        INSPECTOR_LOCAL.with(|st| {
-                                            st.borrow_mut().config_json = Some(cfg);
-                                        });
-                                    },
-                                    cx,
-                                );
-                            });
-                        },
                     )),
-            );
+                )
+                .child(button_with_id(
+                    "setup-view-config",
+                    theme,
+                    ButtonVariant::Outline,
+                    ButtonSize::Small,
+                    Some(Icon::FileText),
+                    "Config",
+                    move |_, _, cx| {
+                        s_exp.update(cx, |s, cx| {
+                            s.fetch::<String, _>(
+                                "export_setup_config",
+                                json!({ "setupId": sid_exp }),
+                                |_, cfg| {
+                                    INSPECTOR_LOCAL.with(|st| {
+                                        st.borrow_mut().config_json = Some(cfg);
+                                    });
+                                },
+                                cx,
+                            );
+                        });
+                    },
+                )),
+        );
     }
 
     body
@@ -955,6 +1333,11 @@ fn render_group_fields(
     let nid = node_id.to_string();
     let g_clone = graph.clone();
     let gid_str = group_id.map(String::from);
+
+    let (diag_open, bench_dir, member_filter) = INSPECTOR_LOCAL.with(|st| {
+        let st = st.borrow();
+        (st.diag_open, st.bench_dir.clone(), st.member_filter.clone())
+    });
 
     body = body.child(field_group(
         theme,
@@ -987,14 +1370,19 @@ fn render_group_fields(
     ));
 
     let kinds = vec![
-        SelectOption::new("urlTest", "URL Test (Fastest)"),
-        SelectOption::new("fallback", "Fallback (Order)"),
-        SelectOption::new("select", "Manual Select"),
+        SelectOption::new("urlTest", "Automatic recovery"),
+        SelectOption::new("select", "Fixed server"),
+        SelectOption::new("fallback", "Fallback"),
     ];
     let kind_label = match group_kind {
-        GroupKind::UrlTest => "URL Test (Fastest)",
-        GroupKind::Fallback => "Fallback (Order)",
-        GroupKind::Select => "Manual Select",
+        GroupKind::UrlTest => "Automatic recovery",
+        GroupKind::Select => "Fixed server",
+        GroupKind::Fallback => "Fallback",
+    };
+    let kind_help = match group_kind {
+        GroupKind::UrlTest => "Keep the current path while it carries traffic. On failure, Lumina switches to a recently verified member of this Group.",
+        GroupKind::Select => "Route all Group traffic through the chosen member server.",
+        GroupKind::Fallback => "Prefer higher-priority members and fall back on failure.",
     };
     let s_ktog = store.clone();
     let s_kpick = store.clone();
@@ -1002,86 +1390,172 @@ fn render_group_fields(
     let g_k = graph.clone();
     let gid_k = group_id.map(String::from);
 
-    body = body.child(field_group(
-        theme,
-        "Selection strategy",
-        select_field(
-            theme,
-            kind_label,
-            &kinds,
-            open_select == Some("grp_kind"),
-            move |_, _, cx| {
-                INSPECTOR_LOCAL.with(|st| {
-                    let mut st = st.borrow_mut();
-                    st.open_select = if st.open_select.as_deref() == Some("grp_kind") {
-                        None
-                    } else {
-                        Some("grp_kind".to_string())
-                    };
-                });
-                s_ktog.update(cx, |_, cx| cx.notify());
-            },
-            move |val, _, cx| {
-                INSPECTOR_LOCAL.with(|st| st.borrow_mut().open_select = None);
-                let parsed = GroupKind::from_str(&val);
-                let mut next = g_k.clone();
-                if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_k) {
-                    if let GraphNodeData::Group { group_kind, .. } = &mut n.data {
-                        *group_kind = parsed;
-                    }
-                }
-                let gid = gid_k.clone();
-                s_kpick.update(cx, |s, cx| {
-                    on_save_graph(s, next, false, cx);
-                    if let Some(id) = gid {
-                        s.command::<Value>(
-                            "update_group",
-                            json!({ "groupId": id, "kind": val }),
-                            cx,
-                        );
-                    }
-                });
-            },
-        ),
-    ));
-
-    if let Some(gv) = group_id.and_then(|gid| bootstrap.groups.iter().find(|g| g.group.id == gid)) {
-        let s_run = store.clone();
-        let gid_run = gv.group.id.clone();
-        body = body.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(badge(
+    body = body.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(field_group(
+                theme,
+                "Selection",
+                select_field(
                     theme,
-                    BadgeVariant::Neutral,
-                    format!("{} servers", gv.servers.len()),
-                ))
-                .child(button_with_icon(
-                    theme,
-                    ButtonVariant::Outline,
-                    ButtonSize::ExtraSmall,
-                    Some(Icon::RefreshCw),
-                    "Test & evaluate",
+                    kind_label,
+                    &kinds,
+                    open_select == Some("grp_kind"),
                     move |_, _, cx| {
-                        s_run.update(cx, |s, cx| {
-                            s.command::<Value>(
-                                "run_group_policy",
-                                json!({ "groupId": gid_run }),
-                                cx,
-                            );
+                        INSPECTOR_LOCAL.with(|st| {
+                            let mut st = st.borrow_mut();
+                            st.open_select = if st.open_select.as_deref() == Some("grp_kind") {
+                                None
+                            } else {
+                                Some("grp_kind".to_string())
+                            };
+                        });
+                        s_ktog.update(cx, |_, cx| cx.notify());
+                    },
+                    move |val, _, cx| {
+                        INSPECTOR_LOCAL.with(|st| st.borrow_mut().open_select = None);
+                        let parsed = GroupKind::from_str(&val);
+                        let mut next = g_k.clone();
+                        if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_k) {
+                            if let GraphNodeData::Group { group_kind, .. } = &mut n.data {
+                                *group_kind = parsed;
+                            }
+                        }
+                        let gid = gid_k.clone();
+                        s_kpick.update(cx, |s, cx| {
+                            on_save_graph(s, next, false, cx);
+                            if let Some(id) = gid {
+                                s.command::<Value>(
+                                    "update_group",
+                                    json!({ "groupId": id, "kind": val }),
+                                    cx,
+                                );
+                            }
                         });
                     },
-                )),
-        );
+                ),
+            ))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .line_height(px(16.0))
+                    .text_color(theme.muted_foreground)
+                    .child(kind_help),
+            ),
+    );
 
-        for srv in gv.servers.iter().take(12) {
-            let active = gv.group.active_fingerprint.as_deref() == Some(srv.fingerprint.as_str());
-            let s_pick = store.clone();
+    if let Some(gv) = group_id.and_then(|gid| bootstrap.groups.iter().find(|g| g.group.id == gid)) {
+        if group_kind == GroupKind::UrlTest {
+            let pick_opts = vec![
+                SelectOption::new("latency", "Low latency"),
+                SelectOption::new("speed", "Download speed"),
+                SelectOption::new("uploadSpeed", "Upload speed"),
+            ];
+            let pick_lbl = match gv.group.auto.pick {
+                GroupPick::Latency => "Low latency",
+                GroupPick::Speed => "Download speed",
+                GroupPick::UploadSpeed => "Upload speed",
+            };
+            let s_ptog = store.clone();
+            let s_ppick = store.clone();
             let gid_p = gv.group.id.clone();
-            let fp_p = srv.fingerprint.clone();
+            let policy_p = gv.group.auto.clone();
+
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(field_group(
+                        theme,
+                        "Recovery preference",
+                        select_field(
+                            theme,
+                            pick_lbl,
+                            &pick_opts,
+                            open_select == Some("grp_pick"),
+                            move |_, _, cx| {
+                                INSPECTOR_LOCAL.with(|st| {
+                                    let mut st = st.borrow_mut();
+                                    st.open_select =
+                                        if st.open_select.as_deref() == Some("grp_pick") {
+                                            None
+                                        } else {
+                                            Some("grp_pick".to_string())
+                                        };
+                                });
+                                s_ptog.update(cx, |_, cx| cx.notify());
+                            },
+                            move |val, _, cx| {
+                                INSPECTOR_LOCAL.with(|st| st.borrow_mut().open_select = None);
+                                let mut pol = policy_p.clone();
+                                pol.pick = match val.as_str() {
+                                    "speed" => GroupPick::Speed,
+                                    "uploadSpeed" => GroupPick::UploadSpeed,
+                                    _ => GroupPick::Latency,
+                                };
+                                if matches!(pol.pick, GroupPick::Speed | GroupPick::UploadSpeed) {
+                                    pol.speed_test_enabled = true;
+                                }
+                                s_ppick.update(cx, |s, cx| {
+                                    s.command::<Value>(
+                                        "save_group_policy",
+                                        json!({ "groupId": gid_p, "policy": pol }),
+                                        cx,
+                                    );
+                                });
+                            },
+                        ),
+                    ))
+                    .when(
+                        matches!(gv.group.auto.pick, GroupPick::Speed | GroupPick::UploadSpeed),
+                        |col| {
+                            let s_iv = store.clone();
+                            let gid_iv = gv.group.id.clone();
+                            let pol_iv = gv.group.auto.clone();
+                            let hours_str = gv.group.auto.speed_test_interval_hours.to_string();
+                            col.child(field_group(
+                                theme,
+                                "Speed test interval (hours)",
+                                text_field(
+                                    theme,
+                                    &hours_str,
+                                    "6",
+                                    &focus_for(&format!("{node_id}:grp_spd_iv"), cx),
+                                    move |val, _, cx| {
+                                        let Ok(h) = val.trim().parse::<u32>() else {
+                                            return;
+                                        };
+                                        let mut pol = pol_iv.clone();
+                                        pol.speed_test_interval_hours = h.max(1);
+                                        pol.speed_test_enabled = true;
+                                        s_iv.update(cx, |s, cx| {
+                                            s.command::<Value>(
+                                                "save_group_policy",
+                                                json!({ "groupId": gid_iv, "policy": pol }),
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                ),
+                            ))
+                        },
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(px(16.0))
+                            .text_color(theme.muted_foreground)
+                            .child("Recovery verifies connectivity first. Speed preferences use periodic Setup path tests where the complete path can be tested, and use latency when speed results are unavailable."),
+                    ),
+            );
+        }
+
+        if let Some(summary) = gv.group.last_summary.as_ref().filter(|s| !s.is_empty()) {
+            let gid_c = gv.group.id.clone();
+            let s_c = store.clone();
             body = body.child(
                 div()
                     .flex()
@@ -1090,14 +1564,338 @@ fn render_group_fields(
                     .gap_2()
                     .rounded(px(RADIUS_MD))
                     .border_1()
+                    .border_color(theme.hairline)
+                    .bg(theme.field)
+                    .px_3()
+                    .py_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .text_color(theme.muted_foreground)
+                            .child(summary.clone()),
+                    )
+                    .when(gv.running, |r| {
+                        r.child(button_with_id(
+                            "grp-cancel",
+                            theme,
+                            ButtonVariant::Destructive,
+                            ButtonSize::ExtraSmall,
+                            None,
+                            "Cancel",
+                            move |_, _, cx| {
+                                s_c.update(cx, |s, cx| {
+                                    s.command::<Value>(
+                                        "cancel_group_policy",
+                                        json!({ "groupId": gid_c }),
+                                        cx,
+                                    );
+                                });
+                            },
+                        ))
+                    }),
+            );
+        }
+
+        // Collapsible Diagnostics and benchmark
+        let s_dtog = store.clone();
+        let s_lat = store.clone();
+        let gid_lat = gv.group.id.clone();
+        let s_btog = store.clone();
+        let s_bpick = store.clone();
+        let s_brun = store.clone();
+        let gid_brun = gv.group.id.clone();
+        let dir_opts = vec![
+            SelectOption::new("download", "Download"),
+            SelectOption::new("upload", "Upload"),
+            SelectOption::new("both", "Both"),
+        ];
+        let dir_lbl = match bench_dir.as_str() {
+            "upload" => "Upload",
+            "both" => "Both",
+            _ => "Download",
+        };
+        let bench_dir_run = bench_dir.clone();
+
+        let mut diag_box = div()
+            .rounded(px(RADIUS_LG))
+            .border_1()
+            .border_color(theme.hairline)
+            .bg(theme.field)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(
+                div()
+                    .id("grp-diag-toggle")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .child(icon(
+                        if diag_open {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        },
+                        13.0,
+                        theme.muted_foreground,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child("Diagnostics and benchmark"),
+                    )
+                    .on_click(move |_, _, cx| {
+                        INSPECTOR_LOCAL.with(|st| {
+                            let mut st = st.borrow_mut();
+                            st.diag_open = !st.diag_open;
+                        });
+                        s_dtog.update(cx, |_, cx| cx.notify());
+                    }),
+            );
+
+        if diag_open {
+            diag_box = diag_box
+                .child(button_with_id(
+                    "grp-measure-latency",
+                    theme,
+                    ButtonVariant::Outline,
+                    ButtonSize::Small,
+                    Some(Icon::RefreshCw),
+                    "Measure latency",
+                    move |_, _, cx| {
+                        s_lat.update(cx, |s, cx| {
+                            s.command::<Value>(
+                                "run_group_policy",
+                                json!({ "groupId": gid_lat }),
+                                cx,
+                            );
+                        });
+                    },
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(field_group(
+                            theme,
+                            "Benchmark direction",
+                            select_field(
+                                theme,
+                                dir_lbl,
+                                &dir_opts,
+                                open_select == Some("grp_bench_dir"),
+                                move |_, _, cx| {
+                                    INSPECTOR_LOCAL.with(|st| {
+                                        let mut st = st.borrow_mut();
+                                        st.open_select =
+                                            if st.open_select.as_deref() == Some("grp_bench_dir") {
+                                                None
+                                            } else {
+                                                Some("grp_bench_dir".to_string())
+                                            };
+                                    });
+                                    s_btog.update(cx, |_, cx| cx.notify());
+                                },
+                                move |val, _, cx| {
+                                    INSPECTOR_LOCAL.with(|st| {
+                                        let mut st = st.borrow_mut();
+                                        st.open_select = None;
+                                        st.bench_dir = val;
+                                    });
+                                    s_bpick.update(cx, |_, cx| cx.notify());
+                                },
+                            ),
+                        )))
+                        .child(button_with_id(
+                            "grp-run-bench",
+                            theme,
+                            ButtonVariant::Secondary,
+                            ButtonSize::Small,
+                            Some(Icon::Zap),
+                            "Run benchmark",
+                            move |_, _, cx| {
+                                s_brun.update(cx, |s, cx| {
+                                    s.command::<Value>(
+                                        "start_group_speed_test",
+                                        json!({
+                                            "groupId": gid_brun,
+                                            "direction": bench_dir_run,
+                                            "sizeMb": 5,
+                                            "limit": 10,
+                                        }),
+                                        cx,
+                                    );
+                                });
+                            },
+                        )),
+                );
+        }
+        body = body.child(diag_box);
+
+        // Subscription updates for profiles feeding this group
+        if !gv.group.profile_ids.is_empty() {
+            body = body.child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .child("Subscription updates"),
+            );
+            for pid in &gv.group.profile_ids {
+                if let Some(prof) = bootstrap.profiles.iter().find(|p| &p.id == pid) {
+                    let key = format!("grp_prof_upd_{}", prof.id);
+                    let opts = vec![
+                        SelectOption::new("0", "Off"),
+                        SelectOption::new("1", "1h"),
+                        SelectOption::new("6", "6h"),
+                        SelectOption::new("12", "12h"),
+                        SelectOption::new("24", "24h"),
+                    ];
+                    let lbl = if prof.auto_update_hours == 0 {
+                        "Off".to_string()
+                    } else {
+                        format!("{}h", prof.auto_update_hours)
+                    };
+                    let s_pt = store.clone();
+                    let s_pp = store.clone();
+                    let k1 = key.clone();
+                    let p_id = prof.id.clone();
+                    let p_name = prof.name.clone();
+                    let p_url = prof.url.clone();
+
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .rounded(px(RADIUS_MD))
+                            .border_1()
+                            .border_color(theme.hairline)
+                            .bg(theme.field)
+                            .px_3()
+                            .py_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.foreground)
+                                    .child(display_name(&prof.name)),
+                            )
+                            .child(div().w(px(92.0)).child(select_field(
+                                theme,
+                                &lbl,
+                                &opts,
+                                open_select == Some(key.as_str()),
+                                move |_, _, cx| {
+                                    INSPECTOR_LOCAL.with(|st| {
+                                        let mut st = st.borrow_mut();
+                                        st.open_select =
+                                            if st.open_select.as_deref() == Some(k1.as_str()) {
+                                                None
+                                            } else {
+                                                Some(k1.clone())
+                                            };
+                                    });
+                                    s_pt.update(cx, |_, cx| cx.notify());
+                                },
+                                move |val, _, cx| {
+                                    INSPECTOR_LOCAL.with(|st| st.borrow_mut().open_select = None);
+                                    let hrs = val.parse::<u32>().unwrap_or(0);
+                                    s_pp.update(cx, |s, cx| {
+                                        s.command::<Value>(
+                                            "update_profile_meta",
+                                            json!({
+                                                "profileId": p_id,
+                                                "name": p_name,
+                                                "url": p_url,
+                                                "autoUpdateHours": hrs,
+                                            }),
+                                            cx,
+                                        );
+                                    });
+                                },
+                            ))),
+                    );
+                }
+            }
+        }
+
+        // Members (N) filter + list
+        let s_flt = store.clone();
+        let needle = member_filter.trim().to_lowercase();
+        let filtered: Vec<_> = gv
+            .servers
+            .iter()
+            .filter(|srv| {
+                needle.is_empty()
+                    || srv.name.to_lowercase().contains(&needle)
+                    || srv.server.to_lowercase().contains(&needle)
+            })
+            .collect();
+
+        body = body
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child(format!("Members ({})", gv.servers.len())),
+                    ),
+            )
+            .child(text_field(
+                theme,
+                &member_filter,
+                "Filter members…",
+                &focus_for(&format!("{node_id}:grp_flt"), cx),
+                move |val, _, cx| {
+                    INSPECTOR_LOCAL.with(|st| st.borrow_mut().member_filter = val);
+                    s_flt.update(cx, |_, cx| cx.notify());
+                },
+            ));
+
+        for (idx, srv) in filtered.into_iter().take(18).enumerate() {
+            let active =
+                srv.active || gv.group.active_fingerprint.as_deref() == Some(srv.fingerprint.as_str());
+            let s_pick = store.clone();
+            let gid_pick = gv.group.id.clone();
+            let fp_pick = srv.fingerprint.clone();
+            let metric_txt = srv
+                .speed_mbps
+                .map(|sp| format!("↓{sp:.1}M"))
+                .or_else(|| srv.latency_ms.map(|m| format!("{m}ms")))
+                .unwrap_or_else(|| "—".to_string());
+            body = body.child(
+                div()
+                    .id(gpui::ElementId::Name(format!("grp-srv-{idx}").into()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .rounded(px(RADIUS_MD))
+                    .border_1()
                     .border_color(if active { theme.primary } else { theme.hairline })
                     .bg(if active {
-                        theme.primary_soft.opacity(0.35)
+                        theme.primary.opacity(0.12)
                     } else {
-                        theme.background
+                        theme.field
                     })
-                    .px_2()
-                    .py_1()
+                    .px_3()
+                    .py_1p5()
                     .cursor_pointer()
                     .child(
                         div()
@@ -1113,25 +1911,82 @@ fn render_group_fields(
                             .flex_none()
                             .font_family(FONT_MONO)
                             .text_size(px(11.0))
-                            .text_color(theme.muted_foreground)
-                            .child(
-                                srv.latency_ms
-                                    .map(|m| format!("{m}ms"))
-                                    .unwrap_or_else(|| "-".to_string()),
-                            ),
+                            .text_color(if active {
+                                theme.primary_strong
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(metric_txt),
                     )
-                    .id(next_id())
                     .on_click(move |_, _, cx| {
                         s_pick.update(cx, |s, cx| {
                             s.command::<Value>(
                                 "select_group_member",
-                                json!({ "groupId": gid_p, "fingerprint": fp_p }),
+                                json!({ "groupId": gid_pick, "fingerprint": fp_pick }),
                                 cx,
                             );
                         });
                     }),
             );
         }
+    } else if !bootstrap.groups.is_empty() {
+        let g_opts: Vec<SelectOption> = bootstrap
+            .groups
+            .iter()
+            .map(|g| SelectOption::new(&g.group.id, format!("{} ({})", g.group.name, g.servers.len())))
+            .collect();
+        let s_atog = store.clone();
+        let s_apick = store.clone();
+        let nid_a = node_id.to_string();
+        let g_a = graph.clone();
+        let groups_snap: Vec<(String, String, GroupKind)> = bootstrap
+            .groups
+            .iter()
+            .map(|g| (g.group.id.clone(), g.group.name.clone(), g.group.kind.clone()))
+            .collect();
+
+        body = body.child(field_group(
+            theme,
+            "Attach saved Group",
+            select_field(
+                theme,
+                "Choose a Group…",
+                &g_opts,
+                open_select == Some("grp_attach"),
+                move |_, _, cx| {
+                    INSPECTOR_LOCAL.with(|st| {
+                        let mut st = st.borrow_mut();
+                        st.open_select = if st.open_select.as_deref() == Some("grp_attach") {
+                            None
+                        } else {
+                            Some("grp_attach".to_string())
+                        };
+                    });
+                    s_atog.update(cx, |_, cx| cx.notify());
+                },
+                move |val, _, cx| {
+                    INSPECTOR_LOCAL.with(|st| st.borrow_mut().open_select = None);
+                    let mut next = g_a.clone();
+                    let found = groups_snap.iter().find(|(id, _, _)| id == &val);
+                    if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_a) {
+                        if let GraphNodeData::Group {
+                            group_id,
+                            name,
+                            group_kind,
+                            ..
+                        } = &mut n.data
+                        {
+                            *group_id = Some(val.clone());
+                            if let Some((_, gname, gkind)) = found {
+                                *name = gname.clone();
+                                *group_kind = gkind.clone();
+                            }
+                        }
+                    }
+                    s_apick.update(cx, |s, cx| on_save_graph(s, next, false, cx));
+                },
+            ),
+        ));
     }
 
     body
@@ -1146,126 +2001,156 @@ fn render_subscription_fields(
     graph: &RoutingGraph,
     node_id: &str,
     profile_id: &str,
-    selection_mode: SubscriptionSelectionMode,
     open_select: Option<&str>,
     on_save_graph: SaveGraphFn,
+    cx: &mut App,
 ) -> Div {
     let profile_opts: Vec<SelectOption> = bootstrap
         .profiles
         .iter()
         .map(|p| SelectOption::new(&p.id, format!("{} ({})", display_name(&p.name), p.nodes.len())))
         .collect();
-    let prof_label = bootstrap
-        .profiles
-        .iter()
-        .find(|p| p.id == profile_id)
-        .map(|p| display_name(&p.name))
+    let prof_obj = bootstrap.profiles.iter().find(|p| p.id == profile_id);
+    let prof_label = prof_obj
+        .map(|p| format!("{} ({})", display_name(&p.name), p.nodes.len()))
         .unwrap_or_else(|| "Select profile...".to_string());
 
     let s_pt = store.clone();
     let s_pp = store.clone();
+    let s_ref = store.clone();
     let nid_p = node_id.to_string();
     let g_p = graph.clone();
-
-    body = body.child(field_group(
-        theme,
-        "Subscription / profile",
-        select_field(
-            theme,
-            &prof_label,
-            &profile_opts,
-            open_select == Some("sub_prof"),
-            move |_, _, cx| {
-                INSPECTOR_LOCAL.with(|st| {
-                    let mut st = st.borrow_mut();
-                    st.open_select = if st.open_select.as_deref() == Some("sub_prof") {
-                        None
-                    } else {
-                        Some("sub_prof".to_string())
-                    };
-                });
-                s_pt.update(cx, |_, cx| cx.notify());
-            },
-            move |val, _, cx| {
-                INSPECTOR_LOCAL.with(|st| st.borrow_mut().open_select = None);
-                let mut next = g_p.clone();
-                if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_p) {
-                    if let GraphNodeData::Subscription { profile_id, .. } = &mut n.data {
-                        *profile_id = val;
-                    }
-                }
-                s_pp.update(cx, |s, cx| on_save_graph(s, next, false, cx));
-            },
-        ),
-    ));
-
-    let mode_opts = vec![
-        SelectOption::new("auto", "Auto pool (pass all nodes)"),
-        SelectOption::new("active", "Active node only"),
-    ];
-    let mode_lbl = match selection_mode {
-        SubscriptionSelectionMode::Auto => "Auto pool (pass all nodes)",
-        SubscriptionSelectionMode::Active => "Active node only",
-    };
-    let s_mt = store.clone();
-    let s_mp = store.clone();
-    let nid_m = node_id.to_string();
-    let g_m = graph.clone();
-
-    body = body.child(field_group(
-        theme,
-        "Selection mode",
-        select_field(
-            theme,
-            mode_lbl,
-            &mode_opts,
-            open_select == Some("sub_mode"),
-            move |_, _, cx| {
-                INSPECTOR_LOCAL.with(|st| {
-                    let mut st = st.borrow_mut();
-                    st.open_select = if st.open_select.as_deref() == Some("sub_mode") {
-                        None
-                    } else {
-                        Some("sub_mode".to_string())
-                    };
-                });
-                s_mt.update(cx, |_, cx| cx.notify());
-            },
-            move |val, _, cx| {
-                INSPECTOR_LOCAL.with(|st| st.borrow_mut().open_select = None);
-                let mut next = g_m.clone();
-                if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_m) {
-                    if let GraphNodeData::Subscription { selection_mode, .. } = &mut n.data {
-                        *selection_mode = if val == "active" {
-                            SubscriptionSelectionMode::Active
-                        } else {
-                            SubscriptionSelectionMode::Auto
-                        };
-                    }
-                }
-                s_mp.update(cx, |s, cx| on_save_graph(s, next, false, cx));
-            },
-        ),
-    ));
-
     let pid_ref = profile_id.to_string();
-    let s_ref = store.clone();
-    if !pid_ref.is_empty() {
-        body = body.child(button_with_icon(
+
+    body = body.child(field_group(
+        theme,
+        "Profile",
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().min_w_0().child(select_field(
+                theme,
+                &prof_label,
+                &profile_opts,
+                open_select == Some("sub_prof"),
+                move |_, _, cx| {
+                    INSPECTOR_LOCAL.with(|st| {
+                        let mut st = st.borrow_mut();
+                        st.open_select = if st.open_select.as_deref() == Some("sub_prof") {
+                            None
+                        } else {
+                            Some("sub_prof".to_string())
+                        };
+                    });
+                    s_pt.update(cx, |_, cx| cx.notify());
+                },
+                move |val, _, cx| {
+                    INSPECTOR_LOCAL.with(|st| st.borrow_mut().open_select = None);
+                    let mut next = g_p.clone();
+                    if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_p) {
+                        if let GraphNodeData::Subscription { profile_id, .. } = &mut n.data {
+                            *profile_id = val;
+                        }
+                    }
+                    s_pp.update(cx, |s, cx| on_save_graph(s, next, false, cx));
+                },
+            )))
+            .when(!pid_ref.is_empty(), |row| {
+                row.child(icon_button_with_id(
+                    "sub-refresh",
+                    theme,
+                    ButtonVariant::Outline,
+                    ButtonSize::IconSmall,
+                    Icon::RefreshCw,
+                    move |_, _, cx| {
+                        s_ref.update(cx, |s, cx| {
+                            s.command::<Value>(
+                                "update_profile",
+                                json!({ "profileId": pid_ref }),
+                                cx,
+                            );
+                        });
+                    },
+                ))
+            }),
+    ));
+
+    if let Some(prof) = prof_obj {
+        let count = prof.nodes.len();
+        body = body.child(
+            div()
+                .rounded(px(RADIUS_LG))
+                .border_1()
+                .border_color(theme.hairline)
+                .bg(theme.field)
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .child("Server pool"),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(12.5))
+                                .text_color(theme.foreground)
+                                .child(format!(
+                                    "{count} {}",
+                                    if count == 1 { "config" } else { "configs" }
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .line_height(px(16.0))
+                        .text_color(theme.muted_foreground)
+                        .child("Connect this node's Pool socket to a Group's Members socket to route, test, and auto-select servers."),
+                ),
+        );
+
+        let hrs_str = prof.auto_update_hours.to_string();
+        let s_hrs = store.clone();
+        let pid_u = prof.id.clone();
+        let pname_u = prof.name.clone();
+        let purl_u = prof.url.clone();
+        body = body.child(field_group(
             theme,
-            ButtonVariant::Outline,
-            ButtonSize::ExtraSmall,
-            Some(Icon::RotateCw),
-            "Refresh subscription",
-            move |_, _, cx| {
-                s_ref.update(cx, |s, cx| {
-                    s.command::<Value>(
-                        "update_profile_subscription",
-                        json!({ "profileId": pid_ref }),
-                        cx,
-                    );
-                });
-            },
+            "Auto-update interval (h, 0 = off)",
+            text_field(
+                theme,
+                &hrs_str,
+                "12",
+                &focus_for(&format!("{node_id}:sub_hrs"), cx),
+                move |val, _, cx| {
+                    let Ok(hrs) = val.trim().parse::<u32>() else {
+                        return;
+                    };
+                    s_hrs.update(cx, |s, cx| {
+                        s.command::<Value>(
+                            "update_profile_meta",
+                            json!({
+                                "profileId": pid_u,
+                                "name": pname_u,
+                                "url": purl_u,
+                                "autoUpdateHours": hrs,
+                            }),
+                            cx,
+                        );
+                    });
+                },
+            ),
         ));
     }
 
@@ -1596,7 +2481,7 @@ fn render_router_fields(
     theme: &Theme,
     graph: &RoutingGraph,
     node_id: &str,
-    label: Option<&str>,
+    _label: Option<&str>,
     region_preset: RegionPreset,
     bypass_lan: bool,
     rules: &[GraphRouteRule],
@@ -1605,29 +2490,6 @@ fn render_router_fields(
     on_save_graph: SaveGraphFn,
     cx: &mut App,
 ) -> Div {
-    let s_lbl = store.clone();
-    let nid = node_id.to_string();
-    let g_l = graph.clone();
-    body = body.child(field_group(
-        theme,
-        "Label",
-        text_field(
-            theme,
-            label.unwrap_or(""),
-            "Router",
-            &focus_for(&format!("{node_id}:rtr_lbl"), cx),
-            move |val, _, cx| {
-                let mut next = g_l.clone();
-                if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid) {
-                    if let GraphNodeData::Router { label, .. } = &mut n.data {
-                        *label = if val.is_empty() { None } else { Some(val) };
-                    }
-                }
-                s_lbl.update(cx, |s, cx| on_save_graph(s, next, false, cx));
-            },
-        ),
-    ));
-
     let presets = vec![
         SelectOption::new("bypassLan", "Bypass LAN"),
         SelectOption::new("global", "Global proxy"),
@@ -1696,9 +2558,10 @@ fn render_router_fields(
             .justify_between()
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.foreground)
-                    .child("Bypass LAN"),
+                    .child("Bypass private LAN IPs"),
             )
             .child(switch(theme, bypass_lan, move |_, _, cx| {
                 let mut next = g_lan.clone();
@@ -1711,43 +2574,70 @@ fn render_router_fields(
             })),
     );
 
-    // Custom branches
+    // Split output branches
+    let (new_br_name, new_r_match, new_r_target, new_r_val) = INSPECTOR_LOCAL.with(|st| {
+        let st = st.borrow();
+        (
+            st.new_branch_name.clone(),
+            st.new_rule_match.clone(),
+            st.new_rule_target.clone(),
+            st.new_rule_value.clone(),
+        )
+    });
+    let s_br_in = store.clone();
     let s_add_br = store.clone();
     let nid_br = node_id.to_string();
     let g_br = graph.clone();
-    body = body.child(separator(theme)).child(
+
+    body = body.child(field_group(
+        theme,
+        "Split output branches",
         div()
             .flex()
             .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.muted_foreground)
-                    .child(format!("Custom output branches ({})", branches.len())),
-            )
-            .child(button_with_icon(
+            .gap_2()
+            .child(div().flex_1().min_w_0().child(text_field(
+                theme,
+                &new_br_name,
+                "e.g. AI / Streaming",
+                &focus_for(&format!("{node_id}:new_br"), cx),
+                move |val, _, cx| {
+                    INSPECTOR_LOCAL.with(|st| st.borrow_mut().new_branch_name = val);
+                    s_br_in.update(cx, |_, cx| cx.notify());
+                },
+            )))
+            .child(icon_button_with_id(
+                "rtr-add-br",
                 theme,
                 ButtonVariant::Outline,
-                ButtonSize::ExtraSmall,
-                Some(Icon::Plus),
-                "Branch",
+                ButtonSize::IconSmall,
+                Icon::Plus,
                 move |_, _, cx| {
+                    let typed = INSPECTOR_LOCAL.with(|st| {
+                        let mut st = st.borrow_mut();
+                        let s = st.new_branch_name.trim().to_string();
+                        st.new_branch_name.clear();
+                        s
+                    });
                     let mut next = g_br.clone();
                     if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_br) {
                         if let GraphNodeData::Router { branches, .. } = &mut n.data {
                             let idx = branches.len() + 1;
+                            let lbl = if typed.is_empty() {
+                                format!("Branch {idx}")
+                            } else {
+                                typed
+                            };
                             branches.push(GraphBranch {
                                 id: format!("branch{idx}"),
-                                label: format!("Branch {idx}"),
+                                label: lbl,
                             });
                         }
                     }
                     s_add_br.update(cx, |s, cx| on_save_graph(s, next, false, cx));
                 },
             )),
-    );
+    ));
 
     for (idx, br) in branches.iter().enumerate() {
         let s_rb = store.clone();
@@ -1801,51 +2691,167 @@ fn render_router_fields(
         );
     }
 
-    // Inline rules
+    // Routing rules builder + list
+    let match_opts = vec![
+        SelectOption::new("domainSuffix", "Domain suffix"),
+        SelectOption::new("domainExact", "Domain exact"),
+        SelectOption::new("domainKeyword", "Domain keyword"),
+        SelectOption::new("ipCidr", "IP CIDR"),
+        SelectOption::new("port", "Port"),
+    ];
+    let match_lbl = match new_r_match.as_str() {
+        "domainExact" => "Domain exact",
+        "domainKeyword" => "Domain keyword",
+        "ipCidr" => "IP CIDR",
+        "port" => "Port",
+        _ => "Domain suffix",
+    };
+
+    let mut target_opts = vec![
+        SelectOption::new("direct", "Direct"),
+        SelectOption::new("default", "Default"),
+        SelectOption::new("block", "Block"),
+    ];
+    for br in branches {
+        target_opts.push(SelectOption::new(format!("branch:{}", br.id), &br.label));
+    }
+    let target_lbl = target_opts
+        .iter()
+        .find(|o| o.value == new_r_target)
+        .map(|o| o.label.clone())
+        .unwrap_or_else(|| "Direct".to_string());
+
+    let s_mt = store.clone();
+    let s_mp = store.clone();
+    let s_tt = store.clone();
+    let s_tp = store.clone();
+    let s_vi = store.clone();
     let s_add_ru = store.clone();
     let nid_ru = node_id.to_string();
     let g_ru = graph.clone();
-    let first_target = branches
-        .first()
-        .map(|b| b.id.clone())
-        .unwrap_or_else(|| "direct".to_string());
 
-    body = body.child(separator(theme)).child(
+    body = body.child(field_group(
+        theme,
+        "Routing rules",
         div()
             .flex()
-            .items_center()
-            .justify_between()
+            .flex_col()
+            .gap_2()
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.muted_foreground)
-                    .child(format!("Inline rules ({})", rules.len())),
-            )
-            .child(button_with_icon(
-                theme,
-                ButtonVariant::Outline,
-                ButtonSize::ExtraSmall,
-                Some(Icon::Plus),
-                "Rule",
-                move |_, _, cx| {
-                    let mut next = g_ru.clone();
-                    if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_ru) {
-                        if let GraphNodeData::Router { rules, .. } = &mut n.data {
-                            rules.push(GraphRouteRule {
-                                id: format!("r-{}", rules.len() + 1),
-                                enabled: true,
-                                match_type: RuleMatchType::DomainSuffix,
-                                value: "example.com".to_string(),
-                                target: first_target.clone(),
-                                note: None,
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(select_field(
+                        theme,
+                        match_lbl,
+                        &match_opts,
+                        open_select == Some("rtr_new_match"),
+                        move |_, _, cx| {
+                            INSPECTOR_LOCAL.with(|st| {
+                                let mut st = st.borrow_mut();
+                                st.open_select =
+                                    if st.open_select.as_deref() == Some("rtr_new_match") {
+                                        None
+                                    } else {
+                                        Some("rtr_new_match".to_string())
+                                    };
                             });
-                        }
-                    }
-                    s_add_ru.update(cx, |s, cx| on_save_graph(s, next, false, cx));
-                },
-            )),
-    );
+                            s_mt.update(cx, |_, cx| cx.notify());
+                        },
+                        move |val, _, cx| {
+                            INSPECTOR_LOCAL.with(|st| {
+                                let mut st = st.borrow_mut();
+                                st.open_select = None;
+                                st.new_rule_match = val;
+                            });
+                            s_mp.update(cx, |_, cx| cx.notify());
+                        },
+                    )))
+                    .child(div().w(px(116.0)).child(select_field(
+                        theme,
+                        &target_lbl,
+                        &target_opts,
+                        open_select == Some("rtr_new_target"),
+                        move |_, _, cx| {
+                            INSPECTOR_LOCAL.with(|st| {
+                                let mut st = st.borrow_mut();
+                                st.open_select =
+                                    if st.open_select.as_deref() == Some("rtr_new_target") {
+                                        None
+                                    } else {
+                                        Some("rtr_new_target".to_string())
+                                    };
+                            });
+                            s_tt.update(cx, |_, cx| cx.notify());
+                        },
+                        move |val, _, cx| {
+                            INSPECTOR_LOCAL.with(|st| {
+                                let mut st = st.borrow_mut();
+                                st.open_select = None;
+                                st.new_rule_target = val;
+                            });
+                            s_tp.update(cx, |_, cx| cx.notify());
+                        },
+                    ))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(text_field(
+                        theme,
+                        &new_r_val,
+                        "openai.com",
+                        &focus_for(&format!("{node_id}:new_rule_val"), cx),
+                        move |val, _, cx| {
+                            INSPECTOR_LOCAL.with(|st| st.borrow_mut().new_rule_value = val);
+                            s_vi.update(cx, |_, cx| cx.notify());
+                        },
+                    )))
+                    .child(button_with_id(
+                        "rtr-add-rule",
+                        theme,
+                        ButtonVariant::Outline,
+                        ButtonSize::Small,
+                        None,
+                        "Add",
+                        move |_, _, cx| {
+                            let (mt_s, tgt, pat) = INSPECTOR_LOCAL.with(|st| {
+                                let mut st = st.borrow_mut();
+                                let v = st.new_rule_value.trim().to_string();
+                                st.new_rule_value.clear();
+                                (st.new_rule_match.clone(), st.new_rule_target.clone(), v)
+                            });
+                            if pat.is_empty() {
+                                return;
+                            }
+                            let mt = match mt_s.as_str() {
+                                "domainExact" => RuleMatchType::Domain,
+                                "domainKeyword" => RuleMatchType::DomainKeyword,
+                                "ipCidr" => RuleMatchType::IpCidr,
+                                "port" => RuleMatchType::Port,
+                                _ => RuleMatchType::DomainSuffix,
+                            };
+                            let mut next = g_ru.clone();
+                            if let Some(n) = next.nodes.iter_mut().find(|n| n.id == nid_ru) {
+                                if let GraphNodeData::Router { rules, .. } = &mut n.data {
+                                    rules.push(GraphRouteRule {
+                                        id: format!("r-{}", rules.len() + 1),
+                                        enabled: true,
+                                        match_type: mt,
+                                        value: pat,
+                                        target: tgt,
+                                        note: None,
+                                    });
+                                }
+                            }
+                            s_add_ru.update(cx, |s, cx| on_save_graph(s, next, false, cx));
+                        },
+                    )),
+            ),
+    ));
 
     for (idx, rule) in rules.iter().enumerate() {
         let s_rv = store.clone();
@@ -1859,8 +2865,17 @@ fn render_router_fields(
             div()
                 .flex()
                 .items_center()
-                .gap_1()
-                .child(badge(theme, BadgeVariant::Neutral, rule.target.clone()))
+                .gap_1p5()
+                .child(
+                    div()
+                        .rounded(px(4.0))
+                        .bg(theme.muted)
+                        .px_1p5()
+                        .py_0p5()
+                        .text_size(px(11.0))
+                        .text_color(theme.muted_foreground)
+                        .child(rule.target.clone()),
+                )
                 .child(div().flex_1().min_w_0().child(text_field(
                     theme,
                     &rule.value,

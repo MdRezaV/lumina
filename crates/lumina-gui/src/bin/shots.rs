@@ -103,5 +103,65 @@ fn main() -> anyhow::Result<()> {
         println!("wrote {}", path);
     }
 
+    // Extra Setups visual states: zoomed out 60%, each inspector type, and auto-layout
+    store.update(&mut cx, |store, cx| store.set_tab(NavTab::Setups, cx));
+    let capture = |cx: &mut HeadlessAppContext, filename: &str| -> anyhow::Result<()> {
+        cx.update_window(window.clone().into(), |_, window, _| window.refresh())
+            .ok();
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(window.clone().into())?;
+        let path = format!("{}/{}.png", folder, filename);
+        image.save(&path)?;
+        println!("wrote {}", path);
+        Ok(())
+    };
+
+    lumina_gui::pages::setups::set_zoom_for_test(0.60);
+    capture(&mut cx, "setups-zoom60")?;
+
+    lumina_gui::pages::setups::set_zoom_for_test(1.0);
+    let node_picks: Vec<(String, String)> = store
+        .read_with(&cx, |s, _| {
+            let mut out = Vec::new();
+            if let Some(bs) = &s.bootstrap {
+                for (tag, pred) in [
+                    (
+                        "setups-node-setup",
+                        (|d: &lumina_core::graph::GraphNodeData| {
+                            matches!(d, lumina_core::graph::GraphNodeData::Setup { .. })
+                        }) as fn(&lumina_core::graph::GraphNodeData) -> bool,
+                    ),
+                    ("setups-node-router", |d| {
+                        matches!(d, lumina_core::graph::GraphNodeData::Router { .. })
+                    }),
+                    ("setups-node-group", |d| {
+                        matches!(d, lumina_core::graph::GraphNodeData::Group { .. })
+                    }),
+                    ("setups-node-profile", |d| {
+                        matches!(d, lumina_core::graph::GraphNodeData::Subscription { .. })
+                    }),
+                ] {
+                    if let Some(n) = bs.graph.nodes.iter().find(|n| pred(&n.data)) {
+                        out.push((tag.to_string(), n.id.clone()));
+                    }
+                }
+            }
+            out
+        });
+
+    for (tag, nid) in node_picks {
+        lumina_gui::pages::setups::select_node_for_test(Some(nid));
+        capture(&mut cx, &tag)?;
+    }
+
+    lumina_gui::pages::setups::select_node_for_test(None);
+    store.update(&mut cx, |s, cx| {
+        if let Some(bs) = &mut s.bootstrap {
+            bs.graph = lumina_gui::pages::setups::run_auto_layout(&bs.graph);
+        }
+        cx.notify();
+    });
+    capture(&mut cx, "setups-autolayout")?;
+
     Ok(())
 }

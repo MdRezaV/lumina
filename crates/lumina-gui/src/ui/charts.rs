@@ -214,6 +214,17 @@ pub fn throughput_chart(theme: &Theme, down: &[f64], up: &[f64], height: f32) ->
                 }
             }
 
+            let mut down_series = down_series;
+            if down_series.len() < 2 {
+                let v = down_series.first().copied().unwrap_or(0.0);
+                down_series = vec![v, v];
+            }
+            let mut up_series = up_series;
+            if up_series.len() < 2 {
+                let v = up_series.first().copied().unwrap_or(0.0);
+                up_series = vec![v, v];
+            }
+
             let peak = down_series
                 .iter()
                 .chain(up_series.iter())
@@ -221,9 +232,6 @@ pub fn throughput_chart(theme: &Theme, down: &[f64], up: &[f64], height: f32) ->
                 .fold(1024.0_f64, f64::max);
 
             let points = |series: &[f64]| -> Vec<gpui::Point<Pixels>> {
-                if series.is_empty() {
-                    return Vec::new();
-                }
                 let step = if series.len() > 1 {
                     width / (series.len() - 1) as f32
                 } else {
@@ -241,6 +249,23 @@ pub fn throughput_chart(theme: &Theme, down: &[f64], up: &[f64], height: f32) ->
                     .collect()
             };
 
+            let paint_trace = |pts: &[gpui::Point<Pixels>], width_px: f32, color: gpui::Rgba, dashed: bool, window: &mut gpui::Window| {
+                if pts.len() < 2 {
+                    return;
+                }
+                let mut builder = PathBuilder::stroke(px(width_px));
+                if dashed {
+                    builder = builder.dash_array(&[px(3.0), px(3.0)]);
+                }
+                builder.move_to(pts[0]);
+                for &pt in &pts[1..] {
+                    builder.line_to(pt);
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, hsla(color));
+                }
+            };
+
             let down_points = points(&down_series);
             let up_points = points(&up_series);
 
@@ -254,21 +279,13 @@ pub fn throughput_chart(theme: &Theme, down: &[f64], up: &[f64], height: f32) ->
                 if let Ok(path) = area_path.build() {
                     window.paint_path(path, hsla(primary.opacity(0.1)));
                 }
-
-                let mut line = PathBuilder::stroke(px(1.75));
-                line.add_polygon(&down_points, false);
-                if let Ok(path) = line.build() {
-                    window.paint_path(path, hsla(primary));
-                }
+                paint_trace(&down_points, 2.0, primary, false, window);
             }
 
             if up_points.len() > 1 {
-                let mut line = PathBuilder::stroke(px(1.25)).dash_array(&[px(3.0), px(3.0)]);
-                line.add_polygon(&up_points, false);
-                if let Ok(path) = line.build() {
-                    window.paint_path(path, hsla(muted));
-                }
+                paint_trace(&up_points, 1.25, muted, true, window);
             }
         },
-    ))
+    )
+    .size_full())
 }

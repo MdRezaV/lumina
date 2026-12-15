@@ -759,30 +759,60 @@ fn setup_card(
             .unwrap_or(default_active)
     });
 
-    let mut heat = div()
+    let mut heat_wrap = div()
         .flex()
-        .flex_wrap()
+        .flex_col()
         .gap(px(6.0))
         .flex_1()
         .min_w_0();
-    for start in &starts {
-        let ts = *start;
-        let selected_sq = ts == active;
-        let sid = setup_id.to_string();
-        let s_sq = store.clone();
-        heat = heat.child(
-            square(theme, tone_of(series.get(&ts)), 16.0)
-                .when(selected_sq, |el| el.border_color(theme.foreground))
-                .cursor_pointer()
-                .id(crate::ui::kit::next_id())
-                .on_click(move |_, _, cx| {
-                    LOCAL.with(|l| {
-                        l.borrow_mut().selected_bucket.insert(sid.clone(), ts);
-                    });
-                    s_sq.update(cx, |_, cx| cx.notify());
-                }),
+
+    if let (Some(&first_ts), Some(&last_ts)) = (starts.first(), starts.last()) {
+        let short_date = |ts: i64| -> String {
+            chrono::DateTime::from_timestamp_millis(ts)
+                .map(|m| {
+                    m.with_timezone(&chrono::Local)
+                        .format("%b %d")
+                        .to_string()
+                        .replace(" 0", " ")
+                })
+                .unwrap_or_else(|| "-".to_string())
+        };
+        heat_wrap = heat_wrap.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(11.0))
+                .text_color(theme.muted_foreground)
+                .child(short_date(first_ts))
+                .child(short_date(last_ts)),
         );
     }
+
+    let step = 7usize;
+    let mut cols_row = div().flex().items_start().gap(px(5.0)).w_full();
+    for chunk in starts.chunks(step) {
+        let mut col = div().flex().flex_col().gap(px(5.0));
+        for &ts in chunk {
+            let selected_sq = ts == active;
+            let sid = setup_id.to_string();
+            let s_sq = store.clone();
+            col = col.child(
+                square(theme, tone_of(series.get(&ts)), 15.0)
+                    .when(selected_sq, |el| el.border_color(theme.foreground))
+                    .cursor_pointer()
+                    .id(crate::ui::kit::next_id())
+                    .on_click(move |_, _, cx| {
+                        LOCAL.with(|l| {
+                            l.borrow_mut().selected_bucket.insert(sid.clone(), ts);
+                        });
+                        s_sq.update(cx, |_, cx| cx.notify());
+                    }),
+            );
+        }
+        cols_row = cols_row.child(col);
+    }
+    let heat = heat_wrap.child(cols_row);
 
     let index = starts
         .iter()
@@ -831,7 +861,7 @@ fn statistics(
     if full_width {
         panel = panel.w_full();
     } else {
-        panel = panel.w(px(280.0)).flex_none();
+        panel = panel.w(px(400.0)).flex_none();
     }
 
     let mut head = div().flex().flex_wrap().justify_between().gap_x(px(16.0));
@@ -856,7 +886,7 @@ fn statistics(
         Some(bucket) => {
             let numbers = div()
                 .grid()
-                .grid_cols(2)
+                .grid_cols(if full_width { 2 } else { 4 })
                 .gap(px(10.0))
                 .child(number(theme, "Success rate", success_rate(bucket)))
                 .child(number(theme, "Avg latency", average_latency(bucket)))
@@ -909,6 +939,7 @@ fn number(theme: &Theme, label: &str, value: String) -> Div {
             div()
                 .font_family(FONT_MONO)
                 .text_size(px(14.0))
+                .whitespace_nowrap()
                 .text_color(theme.foreground)
                 .child(value),
         )

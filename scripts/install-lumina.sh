@@ -141,8 +141,8 @@ if [[ $build -eq 1 ]]; then
   (cd "$repo_root" && pnpm run build)
 
   if [[ $server_only -eq 0 ]]; then
-    note 'building the desktop app (cargo build --release -p lumina)'
-    (cd "$repo_root" && cargo build --release -p lumina --features tauri/custom-protocol)
+    note 'building the desktop app (cargo build --release -p lumina-gui)'
+    (cd "$repo_root" && cargo build --release -p lumina-gui --bin lumina)
   fi
 
   note 'building the background daemon (cargo build --release -p luminad)'
@@ -225,11 +225,11 @@ esac"
 if [[ $server_only -eq 0 ]]; then
   # Install desktop icons
   declare -A icon_sources=(
-    [32x32]="$repo_root/src-tauri/icons/32x32.png"
-    [64x64]="$repo_root/src-tauri/icons/64x64.png"
-    [128x128]="$repo_root/src-tauri/icons/128x128.png"
-    [256x256]="$repo_root/src-tauri/icons/128x128@2x.png"
-    [512x512]="$repo_root/src-tauri/icons/icon.png"
+    [32x32]="$repo_root/assets/icons/32x32.png"
+    [64x64]="$repo_root/assets/icons/64x64.png"
+    [128x128]="$repo_root/assets/icons/128x128.png"
+    [256x256]="$repo_root/assets/icons/128x128@2x.png"
+    [512x512]="$repo_root/assets/icons/icon.png"
   )
   for size in 32x32 64x64 128x128 256x256 512x512; do
     src_icon=${icon_sources[$size]}
@@ -256,6 +256,7 @@ Exec="$bin_dir/lumina"
 Icon=lumina
 Terminal=false
 Categories=Network;Utility;
+MimeType=x-scheme-handler/lumina;x-scheme-handler/sing-box;
 StartupWMClass=lumina
 StartupNotify=true
 EOF

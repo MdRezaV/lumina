@@ -18,6 +18,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// apart when they are drawn.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Resets the per-frame automatic control identity counter so persistent
+/// buttons keep identical IDs across background ticks and repaints.
+pub fn reset_ids() {
+    NEXT_ID.store(1, Ordering::Relaxed);
+}
+
 /// The next identity of a control.
 pub fn next_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
@@ -122,6 +128,27 @@ pub fn button_with_icon(
     label: impl Into<String>,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    button_with_id(
+        next_id(),
+        theme,
+        variant,
+        size,
+        mark,
+        label,
+        on_click,
+    )
+}
+
+/// A button with an explicit deterministic element ID.
+pub fn button_with_id(
+    id: impl Into<gpui::ElementId>,
+    theme: &Theme,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    mark: Option<Icon>,
+    label: impl Into<String>,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
     let label = label.into();
     let mut element = div()
         .flex()
@@ -188,7 +215,7 @@ pub fn button_with_icon(
         element = element.child(icon(mark, mark_size, color));
     }
 
-    element.id(next_id()).child(label).on_click(on_click)
+    element.id(id).child(label).on_click(on_click)
 }
 
 /// A button that holds only a mark.
@@ -200,6 +227,18 @@ pub fn icon_button(
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     button_with_icon(theme, variant, size, Some(mark), "", on_click)
+}
+
+/// A button that holds only a mark with an explicit deterministic element ID.
+pub fn icon_button_with_id(
+    id: impl Into<gpui::ElementId>,
+    theme: &Theme,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    mark: Icon,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    button_with_id(id, theme, variant, size, Some(mark), "", on_click)
 }
 
 /// A card: the panel every block of content sits in.

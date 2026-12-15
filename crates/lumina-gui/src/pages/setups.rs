@@ -19,19 +19,19 @@ use lumina_core::models::{
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-use crate::app::format::{display_name, format_speed, protocol_label};
+use crate::app::format::{display_name, protocol_label};
 use crate::app::store::{Store, ToastKind};
 use crate::pages::setups_inspector::{render_config_modal, render_inspector};
 use crate::theme::{Theme, FONT_MONO, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL};
 use crate::ui::icons::Icon;
 use crate::ui::kit::{
-    badge, button, button_with_icon, empty_state, icon, icon_button, next_id, BadgeVariant,
-    ButtonSize, ButtonVariant,
+    button_with_icon, button_with_id, empty_state, icon, icon_button_with_id, next_id,
+    BadgeVariant, ButtonSize, ButtonVariant,
 };
 
-const CARD_W: f32 = 232.0;
-const HEAD_H: f32 = 52.0;
-const ROW_H: f32 = 28.0;
+const CARD_W: f32 = 272.0;
+const HEAD_H: f32 = 56.0;
+const ROW_H: f32 = 30.0;
 const GRID_STEP: f32 = 20.0;
 const SNAP_GRID: f64 = 16.0;
 
@@ -92,6 +92,7 @@ struct CanvasLocal {
     history_future: Vec<RoutingGraph>,
     live_overlay: bool,
     show_minimap: bool,
+    locked: bool,
     open_menu: Option<String>,
     context_screen: (f32, f32),
     context_world: (f64, f64),
@@ -115,7 +116,8 @@ impl Default for CanvasLocal {
             history_past: Vec::new(),
             history_future: Vec::new(),
             live_overlay: true,
-            show_minimap: true,
+            show_minimap: false,
+            locked: false,
             open_menu: None,
             context_screen: (120.0, 120.0),
             context_world: (120.0, 120.0),
@@ -207,6 +209,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         can_redo,
         live_overlay,
         show_minimap,
+        locked,
         open_menu,
         context_screen,
         context_world,
@@ -227,6 +230,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
             !c.history_future.is_empty(),
             c.live_overlay,
             c.show_minimap,
+            c.locked,
             c.open_menu.clone(),
             c.context_screen,
             c.context_world,
@@ -310,6 +314,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
     let wiring = wiring_of(&graph);
 
     // Top toolbar
+    let _ = traffic;
     let (mark, word, tone) = if errors > 0 {
         (Icon::AlertCircle, format!("{errors} error(s)"), theme.danger)
     } else if warnings > 0 {
@@ -319,7 +324,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
             theme.warning,
         )
     } else {
-        (Icon::ShieldCheck, "Graph valid".to_string(), theme.success)
+        (Icon::CheckCircle2, "Valid".to_string(), theme.success)
     };
 
     let mut tools = div()
@@ -328,8 +333,8 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         .flex_wrap()
         .items_center()
         .gap_2()
-        .px_4()
-        .py_2()
+        .px_6()
+        .py_3()
         .border_b_1()
         .border_color(theme.hairline)
         .bg(theme.canvas);
@@ -337,25 +342,22 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
     let s_prob = store.clone();
     tools = tools.child(
         div()
-            .id("graph-problems-btn")
+            .id("toolbar-problems")
             .flex()
             .flex_none()
             .items_center()
             .gap(px(6.0))
             .h(px(32.0))
-            .px_3()
+            .px_2p5()
             .rounded(px(RADIUS_MD))
-            .bg(theme.panel)
-            .border_1()
-            .border_color(theme.hairline)
             .cursor_pointer()
-            .hover(|s| s.border_color(theme.hairline_strong))
-            .child(icon(mark, 14.0, tone))
+            .hover(|s| s.bg(theme.muted.opacity(0.6)))
+            .child(icon(mark, 15.0, tone))
             .child(
                 div()
                     .text_size(px(12.5))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.foreground)
+                    .text_color(tone)
                     .child(word),
             )
             .on_click(move |_, _, cx| {
@@ -364,8 +366,65 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
             }),
     );
 
+    let s_inp = store.clone();
+    tools = tools.child(button_with_id(
+        "toolbar-add-input",
+        theme,
+        ButtonVariant::Outline,
+        ButtonSize::Small,
+        Some(Icon::Plus),
+        "Input",
+        move |_, _, cx| {
+            CANVAS.with(|c| c.borrow_mut().open_menu = None);
+            let existing = s_inp
+                .read(cx)
+                .bootstrap
+                .as_ref()
+                .map(|b| b.setups.len())
+                .unwrap_or(0);
+            let base = 12442 + (existing as u16) * 2;
+            run::<Setup, _>(
+                &s_inp,
+                "create_setup",
+                json!({
+                    "name": format!("Input {}", existing + 1),
+                    "mixedPort": base,
+                    "httpPort": base + 1,
+                }),
+                move |store, setup, cx| {
+                    let mut graph = store
+                        .bootstrap
+                        .as_ref()
+                        .map(|b| b.graph.clone())
+                        .unwrap_or_default();
+                    let (x, y) = free_spot(&graph);
+                    let nid = unique_id("setup");
+                    graph.nodes.push(GraphNode {
+                        id: nid.clone(),
+                        x,
+                        y,
+                        width: None,
+                        height: None,
+                        parent_id: None,
+                        data: GraphNodeData::Setup {
+                            setup_id: setup.id.clone(),
+                            label: Some(setup.name),
+                            listen_host: Some(setup.listen_host),
+                            mixed_port: Some(setup.mixed_port),
+                            http_port: Some(setup.http_port),
+                        },
+                    });
+                    CANVAS.with(|c| c.borrow_mut().selected_node_id = Some(nid));
+                    commit_graph(store, graph, false, cx);
+                },
+                cx,
+            );
+        },
+    ));
+
     let s_add = store.clone();
     tools = tools.child(split_button(
+        "toolbar-add-node",
         theme,
         Icon::Plus,
         "Add node",
@@ -378,8 +437,9 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
 
     let s_tpl = store.clone();
     tools = tools.child(split_button(
+        "toolbar-templates",
         theme,
-        Icon::Workflow,
+        Icon::Sparkles,
         "Templates",
         Icon::ChevronDown,
         move |_, _, cx| {
@@ -389,60 +449,25 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
     ));
 
     let s_more = store.clone();
-    tools = tools.child(split_button(
+    tools = tools.child(icon_button_with_id(
+        "toolbar-more",
         theme,
+        ButtonVariant::Outline,
+        ButtonSize::IconSmall,
         Icon::MoreHorizontal,
-        "More",
-        Icon::ChevronDown,
         move |_, _, cx| {
             toggle_menu("more");
             s_more.update(cx, |_, cx| cx.notify());
         },
     ));
 
-    let running_count = setups
-        .iter()
-        .filter(|s| s.status == ConnectionStatus::Connected)
-        .count();
-    let s_apply = store.clone();
-    let g_apply = graph.clone();
-
-    tools = tools
-        .child(div().flex_1())
-        .when(live_overlay && traffic.down_speed + traffic.up_speed > 0, |row| {
-            row.child(badge(
-                theme,
-                BadgeVariant::Success,
-                format!(
-                    "Live ↓ {} · ↑ {}",
-                    format_speed(traffic.down_speed as f64),
-                    format_speed(traffic.up_speed as f64)
-                ),
-            ))
-        })
-        .child(badge(
-            theme,
-            if running_count > 0 {
-                BadgeVariant::Success
-            } else {
-                BadgeVariant::Neutral
-            },
-            format!("{running_count}/{} setups active", setups.len()),
-        ))
-        .child(button_with_icon(
-            theme,
-            ButtonVariant::Default,
-            ButtonSize::Small,
-            Some(Icon::Check),
-            "Apply & Save",
-            move |_, _, cx| {
-                let g = g_apply.clone();
-                s_apply.update(cx, |s, cx| {
-                    save_graph_raw(s, g, true, cx);
-                    s.toast_auto("Graph saved & applied".to_string(), ToastKind::Success, cx);
-                });
-            },
-        ));
+    tools = tools.child(
+        div()
+            .pl_1()
+            .text_size(px(12.0))
+            .text_color(theme.muted_foreground)
+            .child("All saved"),
+    );
 
     // Socket world centers for both wire drawing and mouse drop hit-testing
     let socket_positions = compute_socket_world_centers(&graph, &shapes, &world_places, &hidden_nodes);
@@ -942,7 +967,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
             .top(px(sy))
             .w(px(sw))
             .h(px(sh))
-            .rounded(px(RADIUS_XL))
+            .rounded(px(12.0 * zoom))
             .border_1()
             .border_color(border)
             .bg(fill)
@@ -955,9 +980,9 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
-                    .px(px(12.0 * zoom.clamp(0.75, 1.15)))
-                    .py(px(8.0 * zoom.clamp(0.75, 1.15)))
+                    .gap(px(8.0 * zoom))
+                    .px(px(12.0 * zoom))
+                    .py(px(8.0 * zoom))
                     .border_b_1()
                     .border_color(border.opacity(0.5))
                     .cursor_grab()
@@ -965,12 +990,12 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(px(8.0 * zoom))
                             .min_w_0()
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(12.5 * zoom.clamp(0.8, 1.2)))
+                                    .text_size(px(12.5 * zoom))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(theme.foreground)
                                     .child(label.clone()),
@@ -980,18 +1005,26 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
                                     div()
                                         .truncate()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(10.5 * zoom.clamp(0.8, 1.15)))
+                                        .text_size(px(10.5 * zoom))
                                         .text_color(theme.muted_foreground)
                                         .child(n),
                                 )
                             })
-                            .child(badge(
-                                theme,
-                                BadgeVariant::Neutral,
-                                format!("{child_count}"),
-                            )),
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .rounded(px(6.0 * zoom))
+                                    .bg(theme.muted)
+                                    .px(px(7.0 * zoom))
+                                    .py(px(2.0 * zoom))
+                                    .text_size(px(11.0 * zoom))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{child_count}")),
+                            ),
                     )
-                    .child(icon_button(
+                    .child(icon_button_with_id(
+                        gpui::ElementId::Name(format!("frame-col-{}", node.id).into()),
                         theme,
                         ButtonVariant::Ghost,
                         ButtonSize::IconSmall,
@@ -1011,11 +1044,15 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
                             s_col.update(cx, |s, cx| commit_graph(s, next, false, cx));
                         },
                     ))
-                    .id(next_id())
+                    .id(gpui::ElementId::Name(format!("frame-drag-{}", node.id).into()))
                     .on_mouse_down(gpui::MouseButton::Left, move |event, _, cx| {
                         cx.stop_propagation();
                         CANVAS.with(|c| {
                             let mut c = c.borrow_mut();
+                            if c.locked {
+                                c.selected_node_id = Some(nid_drag.clone());
+                                return;
+                            }
                             c.drag = DragAction::Node {
                                 id: nid_drag.clone(),
                                 start_mx: f32::from(event.position.x),
@@ -1029,7 +1066,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
                     }),
             );
 
-        if !*collapsed {
+        if !*collapsed && selected && !locked {
             frame_el = frame_el.child(
                 div()
                     .flex()
@@ -1041,7 +1078,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
                             .rounded(px(3.0))
                             .bg(theme.hairline_strong)
                             .cursor_nwse_resize()
-                            .id(next_id())
+                            .id(gpui::ElementId::Name(format!("frame-res-{}", node.id).into()))
                             .on_mouse_down(gpui::MouseButton::Left, move |event, _, cx| {
                                 cx.stop_propagation();
                                 CANVAS.with(|c| {
@@ -1150,7 +1187,16 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         }
     }
 
-    // MiniMap + Bottom tools
+    // Bottom-left zoom & lock controls
+    stage = stage.child(bottom_left_controls(
+        store,
+        theme,
+        &graph,
+        &shapes,
+        locked,
+    ));
+
+    // MiniMap + Bottom-right tools
     if show_minimap && !graph.nodes.is_empty() {
         stage = stage.child(minimap_overlay(
             store,
@@ -1183,26 +1229,27 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
         let menu = match kind.as_str() {
             "problems" => problems_menu(store, theme, &problems, &world_places)
                 .absolute()
-                .left(px(14.0))
+                .left(px(24.0))
                 .top(px(8.0)),
             "add" => add_node_menu(store, theme, None)
                 .absolute()
-                .left(px(164.0))
+                .left(px(192.0))
                 .top(px(8.0)),
             "templates" => templates_menu(store, theme, &profiles, &groups)
                 .absolute()
-                .left(px(300.0))
+                .left(px(312.0))
                 .top(px(8.0)),
             "more" => more_menu(store, theme, &graph)
                 .absolute()
-                .left(px(440.0))
+                .left(px(436.0))
                 .top(px(8.0)),
             "context" => context_menu(store, theme, &graph, &shapes, context_world)
                 .absolute()
                 .left(px(context_screen.0.max(8.0)))
                 .top(px(context_screen.1.max(8.0))),
             _ => div(),
-        };
+        }
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
         stage = stage.child(menu);
     }
 
@@ -1248,7 +1295,7 @@ pub fn render(store: &Entity<Store>, theme: &Theme, _window: &mut Window, cx: &m
             theme,
             "Setups",
             Some(
-                "Drag nodes, wire sockets, resize frames, zoom with scroll wheel, and configure each node."
+                "Wire input endpoints to profiles, groups, routers, and multi-hop chains."
                     .to_string(),
             ),
             None,
@@ -1398,12 +1445,12 @@ fn fit_bounds(
 
     let span_w = (max_x - min_x).max(160.0);
     let span_h = (max_y - min_y).max(120.0);
-    let pad_x = 64.0;
-    let pad_top = 28.0;
-    let pad_bottom = 148.0;
+    let pad_x = 48.0;
+    let pad_top = 24.0;
+    let pad_bottom = 84.0;
     let zoom = ((vp_w - pad_x) / span_w)
         .min((vp_h - pad_top - pad_bottom) / span_h)
-        .clamp(0.42, 1.05);
+        .clamp(0.45, 1.05);
     c.zoom = zoom;
     c.pan_x = (vp_w - span_w * zoom) * 0.5 - min_x * zoom;
     c.pan_y = pad_top + ((vp_h - pad_top - pad_bottom) - span_h * zoom) * 0.5 - min_y * zoom;
@@ -1428,7 +1475,7 @@ fn compute_socket_world_centers(
             continue;
         };
         for (i, row) in shape.rows.iter().enumerate() {
-            let sy = ny + HEAD_H + shape.body_h + i as f32 * ROW_H + ROW_H * 0.5;
+            let sy = ny + HEAD_H + shape.body_h + 4.0 + i as f32 * ROW_H + ROW_H * 0.5;
             if let Some(left) = &row.left {
                 map.insert((node.id.clone(), left.id.clone(), false), (nx, sy));
             }
@@ -1717,24 +1764,29 @@ fn wires_layer(
 
                 let selected = selected_edge_id.as_deref() == Some(edge.id.as_str());
                 let is_live = live.contains(&edge.source) && live.contains(&edge.target);
+                let is_member = edge.kind == GraphEdgeKind::Member;
                 let color: Hsla = if selected {
                     theme.warning.into()
-                } else if is_live {
-                    theme.success.into()
-                } else if edge.kind == GraphEdgeKind::Member {
+                } else if is_member {
                     theme.muted_foreground.opacity(0.65).into()
+                } else if is_live {
+                    theme.primary_strong.into()
                 } else {
                     theme.primary_strong.opacity(0.85).into()
                 };
                 let width = if selected {
-                    3.2
-                } else if edge.kind == GraphEdgeKind::Member {
-                    1.6
+                    3.0
+                } else if is_member {
+                    1.5
                 } else {
-                    2.2
-                } * zoom.clamp(0.75, 1.25);
+                    2.0
+                } * zoom;
 
                 let mut stroke = PathBuilder::stroke(px(width));
+                if is_member {
+                    let dash = (4.0 * zoom).max(1.5);
+                    stroke = stroke.dash_array(&[px(dash), px(dash)]);
+                }
                 stroke.move_to(start);
                 stroke.cubic_bezier_to(end, c1, c2);
                 if let Ok(path) = stroke.build() {
@@ -1746,6 +1798,7 @@ fn wires_layer(
                 from_node,
                 from_handle,
                 from_is_out,
+                is_member,
                 cur_wx,
                 cur_wy,
                 ..
@@ -1761,7 +1814,11 @@ fn wires_layer(
                         (*cur_wx, *cur_wy, fx, fy)
                     };
                     let bend = ((tx - sx).abs() * 0.5).clamp(40.0, 140.0);
-                    let mut stroke = PathBuilder::stroke(px(2.4));
+                    let mut stroke = PathBuilder::stroke(px(2.0 * zoom));
+                    if *is_member {
+                        let dash = (4.0 * zoom).max(1.5);
+                        stroke = stroke.dash_array(&[px(dash), px(dash)]);
+                    }
                     stroke.move_to(to_screen(sx, sy));
                     stroke.cubic_bezier_to(
                         to_screen(tx, ty),
@@ -1769,7 +1826,12 @@ fn wires_layer(
                         to_screen(tx - bend, ty),
                     );
                     if let Ok(path) = stroke.build() {
-                        window.paint_path(path, Hsla::from(theme.primary_strong));
+                        let col = if *is_member {
+                            theme.muted_foreground.opacity(0.75)
+                        } else {
+                            theme.primary_strong
+                        };
+                        window.paint_path(path, Hsla::from(col));
                     }
                 }
             }
@@ -1913,7 +1975,7 @@ fn shape_of(
                 "Input endpoint".to_string(),
                 title,
                 NodeBadge::Status(st),
-                102.0,
+                108.0,
             )
         }
         GraphNodeData::Group {
@@ -1934,14 +1996,14 @@ fn shape_of(
             let kind_lbl = match group_kind {
                 GroupKind::Select => "Fixed server",
                 GroupKind::Fallback => "Fallback",
-                GroupKind::UrlTest => "Fastest",
+                GroupKind::UrlTest => "Automatic recovery",
             };
             (
                 Icon::Users,
                 "Group".to_string(),
                 title,
                 NodeBadge::Pill(BadgeVariant::Neutral, kind_lbl.to_string()),
-                50.0,
+                56.0,
             )
         }
         GraphNodeData::Subscription { profile_id, .. } => {
@@ -1949,11 +2011,7 @@ fn shape_of(
             let title = profile
                 .map(|p| display_name(&p.name))
                 .unwrap_or_else(|| "Select profile".to_string());
-            let bh = if profile.map(|p| p.url.is_some()).unwrap_or(false) {
-                58.0
-            } else {
-                38.0
-            };
+            let bh = if profile.is_some() { 58.0 } else { 38.0 };
             (
                 Icon::FolderSync,
                 "Profile".to_string(),
@@ -2049,13 +2107,18 @@ fn shape_of(
         ),
     };
     let rows = socket_rows(node);
+    let footer_h = if rows.is_empty() {
+        0.0
+    } else {
+        8.0 + rows.len() as f32 * ROW_H
+    };
     Shape {
         mark,
         role,
         title,
         badge,
         body_h,
-        height: HEAD_H + body_h + rows.len() as f32 * ROW_H,
+        height: HEAD_H + body_h + footer_h,
         rows,
     }
 }
@@ -2085,16 +2148,25 @@ fn strategy_word(strategy: BalancerStrategy) -> String {
 struct Wiring {
     incoming: HashSet<(String, String)>,
     outgoing: HashSet<(String, String)>,
+    member_sources: HashMap<String, usize>,
 }
 
 fn wiring_of(graph: &RoutingGraph) -> Wiring {
     let mut incoming = HashSet::new();
     let mut outgoing = HashSet::new();
+    let mut member_sources: HashMap<String, usize> = HashMap::new();
     for e in &graph.edges {
         outgoing.insert((e.source.clone(), e.source_handle.clone()));
         incoming.insert((e.target.clone(), e.target_handle.clone()));
+        if e.kind == GraphEdgeKind::Member {
+            *member_sources.entry(e.target.clone()).or_insert(0) += 1;
+        }
     }
-    Wiring { incoming, outgoing }
+    Wiring {
+        incoming,
+        outgoing,
+        member_sources,
+    }
 }
 
 fn live_nodes(graph: &RoutingGraph, setups: &[SetupView]) -> HashSet<String> {
@@ -2147,13 +2219,13 @@ fn node_card(
     is_live: bool,
     err_state: Option<bool>,
 ) -> gpui::Stateful<Div> {
+    let _ = is_live;
     let z = zoom;
     let w = CARD_W * z;
     let h = shape.height * z;
     let head_h = HEAD_H * z;
     let body_h = shape.body_h * z;
     let row_h = ROW_H * z;
-    let font_s = z.clamp(0.72, 1.25);
 
     let border = if selected {
         theme.primary_strong
@@ -2161,30 +2233,41 @@ fn node_card(
         theme.danger
     } else if err_state == Some(false) {
         theme.warning
-    } else if is_live {
-        theme.success
     } else {
         theme.hairline_strong
     };
 
     let nid_drag = node.id.clone();
     let s_drag = store.clone();
+    let is_setup = matches!(node.data, GraphNodeData::Setup { .. });
+
+    let (icon_bg, icon_border, icon_fg) = if is_setup {
+        (
+            theme.primary.opacity(0.10),
+            theme.primary.opacity(0.28),
+            theme.primary_strong,
+        )
+    } else {
+        (
+            theme.muted.opacity(0.60),
+            theme.hairline,
+            theme.muted_foreground,
+        )
+    };
 
     let header = div()
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(6.0 * z))
+        .gap(px(8.0 * z))
         .h(px(head_h))
-        .px(px(10.0 * z))
-        .border_b_1()
-        .border_color(theme.hairline)
+        .px(px(16.0 * z))
         .cursor_grab()
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0 * z))
+                .gap(px(10.0 * z))
                 .flex_1()
                 .min_w_0()
                 .child(
@@ -2193,10 +2276,12 @@ fn node_card(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(26.0 * z))
-                        .rounded(px(7.0 * z))
-                        .bg(theme.primary_soft)
-                        .child(icon(shape.mark, 14.0 * font_s, theme.primary_strong)),
+                        .size(px(32.0 * z))
+                        .rounded(px(8.0 * z))
+                        .border_1()
+                        .border_color(icon_border)
+                        .bg(icon_bg)
+                        .child(icon(shape.mark, 16.0 * z, icon_fg)),
                 )
                 .child(
                     div()
@@ -2207,108 +2292,93 @@ fn node_card(
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(9.5 * font_s))
-                                .text_color(theme.muted_foreground)
-                                .child(shape.role.clone()),
+                                .text_size(px(13.0 * z))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .child(shape.title.clone()),
                         )
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(12.0 * font_s))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(theme.foreground)
-                                .child(shape.title.clone()),
+                                .text_size(px(11.0 * z))
+                                .text_color(theme.muted_foreground)
+                                .child(shape.role.clone()),
                         ),
                 ),
         )
         .child(match &shape.badge {
             NodeBadge::None => div(),
             NodeBadge::Status(st) => {
-                let col = theme.status_color(st);
+                let connected = st == "connected";
+                let col = if connected {
+                    theme.success
+                } else {
+                    theme.muted_foreground
+                };
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(5.0 * z))
                     .rounded_full()
-                    .bg(col.opacity(0.14))
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .text_size(px(9.5 * font_s))
+                    .border_1()
+                    .border_color(if connected {
+                        col.opacity(0.32)
+                    } else {
+                        theme.hairline
+                    })
+                    .bg(if connected {
+                        col.opacity(0.14)
+                    } else {
+                        theme.muted.opacity(0.45)
+                    })
+                    .px(px(8.0 * z))
+                    .py(px(2.5 * z))
+                    .text_size(px(11.0 * z))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(col)
-                    .child(div().size(px(5.0)).rounded_full().bg(col))
+                    .child(div().size(px(5.5 * z)).rounded_full().bg(col))
                     .child(crate::app::format::status_label(st))
             }
-            NodeBadge::Pill(variant, text) => badge(theme, *variant, text.clone()),
+            NodeBadge::Pill(_variant, text) => div()
+                .flex_none()
+                .rounded(px(6.0 * z))
+                .bg(theme.muted)
+                .px(px(8.0 * z))
+                .py(px(2.5 * z))
+                .text_size(px(11.0 * z))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground)
+                .child(text.clone()),
         });
 
-    let summary = node_body_summary(store, theme, node, setups, profiles, groups, warp_ready, z, font_s)
-        .h(px(body_h))
-        .px(px(10.0 * z))
-        .py(px(4.0 * z))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .overflow_hidden();
+    let member_sources = wiring.member_sources.get(&node.id).copied().unwrap_or(0);
+    let summary = node_body_summary(
+        store,
+        theme,
+        node,
+        setups,
+        profiles,
+        groups,
+        warp_ready,
+        member_sources,
+        z,
+    )
+    .h(px(body_h))
+    .px(px(16.0 * z))
+    .pb(px(10.0 * z))
+    .flex()
+    .flex_col()
+    .justify_center()
+    .overflow_hidden();
 
-    let mut rows_col = div().flex().flex_col();
-    for row in &shape.rows {
-        let mut r = div()
-            .relative()
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(px(row_h))
-            .px(px(10.0 * z))
-            .border_t_1()
-            .border_color(theme.hairline);
-
-        if let Some(left) = &row.left {
-            let wired = wiring.incoming.contains(&(node.id.clone(), left.id.clone()));
-            let hovered = hover_socket == Some(&(node.id.clone(), left.id.clone()));
-            r = r.child(socket_chip(
-                store,
-                theme,
-                &node.id,
-                left,
-                false,
-                wired,
-                hovered,
-                font_s,
-            ));
-        } else {
-            r = r.child(div());
-        }
-
-        if let Some(right) = &row.right {
-            let wired = wiring.outgoing.contains(&(node.id.clone(), right.id.clone()));
-            let hovered = hover_socket == Some(&(node.id.clone(), right.id.clone()));
-            r = r.child(socket_chip(
-                store,
-                theme,
-                &node.id,
-                right,
-                true,
-                wired,
-                hovered,
-                font_s,
-            ));
-        }
-
-        rows_col = rows_col.child(r);
-    }
-
-    let orig_rx = node.x;
-    let orig_ry = node.y;
-    let _ = (world_x, world_y);
-
-    div()
+    let mut card = div()
         .absolute()
         .left(px(screen_x))
         .top(px(screen_y))
         .w(px(w))
         .h(px(h))
-        .rounded(px(RADIUS_LG))
+        .rounded(px(12.0 * z))
         .border_1()
         .border_color(border)
         .bg(theme.card)
@@ -2317,14 +2387,78 @@ fn node_card(
         .flex()
         .flex_col()
         .child(header)
-        .child(summary)
-        .child(rows_col)
-        .id(next_id())
+        .child(summary);
+
+    if !shape.rows.is_empty() {
+        let mut rows_col = div()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(theme.hairline)
+            .bg(theme.muted.opacity(0.25))
+            .py(px(4.0 * z));
+        for row in &shape.rows {
+            let mut r = div()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(row_h))
+                .px(px(12.0 * z));
+
+            if let Some(left) = &row.left {
+                let wired = wiring.incoming.contains(&(node.id.clone(), left.id.clone()));
+                let hovered = hover_socket == Some(&(node.id.clone(), left.id.clone()));
+                r = r.child(socket_chip(
+                    store,
+                    theme,
+                    &node.id,
+                    left,
+                    false,
+                    wired,
+                    hovered,
+                    z,
+                ));
+            } else {
+                r = r.child(div());
+            }
+
+            if let Some(right) = &row.right {
+                let wired = wiring.outgoing.contains(&(node.id.clone(), right.id.clone()));
+                let hovered = hover_socket == Some(&(node.id.clone(), right.id.clone()));
+                r = r.child(socket_chip(
+                    store,
+                    theme,
+                    &node.id,
+                    right,
+                    true,
+                    wired,
+                    hovered,
+                    z,
+                ));
+            }
+
+            rows_col = rows_col.child(r);
+        }
+        card = card.child(rows_col);
+    }
+
+    let orig_rx = node.x;
+    let orig_ry = node.y;
+    let _ = (world_x, world_y);
+
+    card.id(gpui::ElementId::Name(format!("node-{}", node.id).into()))
         .on_mouse_down(gpui::MouseButton::Left, move |event, _, cx| {
             cx.stop_propagation();
             CANVAS.with(|c| {
                 let mut c = c.borrow_mut();
                 c.open_menu = None;
+                if c.locked {
+                    c.selected_node_id = Some(nid_drag.clone());
+                    c.selected_edge_id = None;
+                    c.drag = DragAction::None;
+                    return;
+                }
                 c.drag = DragAction::Node {
                     id: nid_drag.clone(),
                     start_mx: f32::from(event.position.x),
@@ -2347,19 +2481,16 @@ fn socket_chip(
     is_output: bool,
     wired: bool,
     hovered: bool,
-    font_s: f32,
+    z: f32,
 ) -> gpui::Stateful<Div> {
-    let base_color = if socket.member {
-        theme.muted_foreground
-    } else {
-        theme.primary_strong
-    };
     let dot_bg = if hovered {
         theme.warning
     } else if wired {
         theme.success
+    } else if socket.member {
+        theme.hairline_strong
     } else {
-        base_color
+        theme.primary_strong
     };
 
     let nid = node_id.to_string();
@@ -2369,101 +2500,130 @@ fn socket_chip(
 
     let dot = div()
         .flex_none()
-        .size(px(if hovered { 12.0 } else { 9.0 }))
+        .size(px((if hovered { 9.5 } else { 7.5 }) * z))
         .rounded_full()
-        .border_2()
+        .border_1()
         .border_color(if hovered { theme.foreground } else { theme.card })
         .bg(dot_bg);
 
     let lbl = div()
         .truncate()
-        .text_size(px(10.5 * font_s))
+        .text_size(px(11.0 * z))
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(if wired { theme.foreground } else { base_color })
+        .text_color(if socket.member {
+            theme.muted_foreground
+        } else {
+            theme.primary_strong
+        })
         .child(socket.label.clone());
+
+    let status_dot = wired.then(|| {
+        div()
+            .flex_none()
+            .size(px(5.0 * z))
+            .rounded_full()
+            .bg(theme.success)
+    });
 
     let mut row = div()
         .flex()
         .items_center()
-        .gap(px(5.0))
-        .px(px(4.0))
-        .py(px(2.0))
-        .rounded(px(4.0))
+        .gap(px(5.0 * z))
+        .px(px(4.0 * z))
+        .py(px(2.0 * z))
+        .rounded(px(4.0 * z))
         .hover(|s| s.bg(theme.accent))
         .cursor_pointer();
     if is_output {
-        row = row.child(lbl).child(dot);
+        if let Some(sd) = status_dot {
+            row = row.child(lbl).child(sd).child(dot);
+        } else {
+            row = row.child(lbl).child(dot);
+        }
+    } else if let Some(sd) = status_dot {
+        row = row.child(dot).child(lbl).child(sd);
     } else {
         row = row.child(dot).child(lbl);
     }
 
-    row.id(next_id())
-        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-            cx.stop_propagation();
-            let maybe_complete = CANVAS.with(|c| {
-                let c = c.borrow();
-                if let DragAction::Wire {
-                    from_node,
-                    from_handle,
-                    from_is_out,
-                    ..
-                } = &c.drag
-                {
-                    if *from_is_out != is_output && from_node != &nid {
-                        return Some((from_node.clone(), from_handle.clone(), *from_is_out));
-                    }
+    row.id(gpui::ElementId::Name(
+        format!(
+            "sock-{}-{}-{}",
+            node_id,
+            socket.id,
+            if is_output { "out" } else { "in" }
+        )
+        .into(),
+    ))
+    .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+        cx.stop_propagation();
+        if CANVAS.with(|c| c.borrow().locked) {
+            return;
+        }
+        let maybe_complete = CANVAS.with(|c| {
+            let c = c.borrow();
+            if let DragAction::Wire {
+                from_node,
+                from_handle,
+                from_is_out,
+                ..
+            } = &c.drag
+            {
+                if *from_is_out != is_output && from_node != &nid {
+                    return Some((from_node.clone(), from_handle.clone(), *from_is_out));
                 }
-                None
-            });
-
-            if let Some((from_node, from_handle, from_is_out)) = maybe_complete {
-                let (src, sh, dst, dh) = if from_is_out {
-                    (from_node, from_handle, nid.clone(), hid.clone())
-                } else {
-                    (nid.clone(), hid.clone(), from_node, from_handle)
-                };
-                s_sock.update(cx, |s, cx| {
-                    let Some(bs) = &s.bootstrap else { return };
-                    if is_valid_connection(&bs.graph, &src, &sh, &dst, &dh) {
-                        let mut next = bs.graph.clone();
-                        let kind = if sh == "pool" || dh == "members" {
-                            GraphEdgeKind::Member
-                        } else {
-                            GraphEdgeKind::Traffic
-                        };
-                        next.edges.push(GraphEdge {
-                            id: unique_id("e"),
-                            source: src,
-                            source_handle: sh,
-                            target: dst,
-                            target_handle: dh,
-                            kind,
-                        });
-                        CANVAS.with(|c| {
-                            let mut c = c.borrow_mut();
-                            c.drag = DragAction::None;
-                            c.hover_socket = None;
-                        });
-                        commit_graph(s, next, false, cx);
-                    }
-                });
-                return;
             }
+            None
+        });
 
-            CANVAS.with(|c| {
-                let mut c = c.borrow_mut();
-                c.drag = DragAction::Wire {
-                    from_node: nid.clone(),
-                    from_handle: hid.clone(),
-                    from_is_out: is_output,
-                    is_member: is_mem,
-                    cur_wx: 0.0,
-                    cur_wy: 0.0,
-                    is_drag: false,
-                };
+        if let Some((from_node, from_handle, from_is_out)) = maybe_complete {
+            let (src, sh, dst, dh) = if from_is_out {
+                (from_node, from_handle, nid.clone(), hid.clone())
+            } else {
+                (nid.clone(), hid.clone(), from_node, from_handle)
+            };
+            s_sock.update(cx, |s, cx| {
+                let Some(bs) = &s.bootstrap else { return };
+                if is_valid_connection(&bs.graph, &src, &sh, &dst, &dh) {
+                    let mut next = bs.graph.clone();
+                    let kind = if sh == "pool" || dh == "members" {
+                        GraphEdgeKind::Member
+                    } else {
+                        GraphEdgeKind::Traffic
+                    };
+                    next.edges.push(GraphEdge {
+                        id: unique_id("e"),
+                        source: src,
+                        source_handle: sh,
+                        target: dst,
+                        target_handle: dh,
+                        kind,
+                    });
+                    CANVAS.with(|c| {
+                        let mut c = c.borrow_mut();
+                        c.drag = DragAction::None;
+                        c.hover_socket = None;
+                    });
+                    commit_graph(s, next, false, cx);
+                }
             });
-            s_sock.update(cx, |_, cx| cx.notify());
-        })
+            return;
+        }
+
+        CANVAS.with(|c| {
+            let mut c = c.borrow_mut();
+            c.drag = DragAction::Wire {
+                from_node: nid.clone(),
+                from_handle: hid.clone(),
+                from_is_out: is_output,
+                is_member: is_mem,
+                cur_wx: 0.0,
+                cur_wy: 0.0,
+                is_drag: false,
+            };
+        });
+        s_sock.update(cx, |_, cx| cx.notify());
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2475,9 +2635,10 @@ fn node_body_summary(
     profiles: &[Profile],
     groups: &[GroupView],
     warp_ready: bool,
-    zoom: f32,
-    font_s: f32,
+    member_sources: usize,
+    z: f32,
 ) -> Div {
+    let _ = base_color_unused();
     match &node.data {
         GraphNodeData::Setup {
             setup_id,
@@ -2502,65 +2663,116 @@ fn node_body_summary(
                 .unwrap_or(false);
             let sid = setup_id.clone();
             let s_tog = store.clone();
-            let btn_h = (22.0 * zoom).clamp(14.0, 26.0);
+            let s_copy = store.clone();
+            let copy_ep = format!("{host}:{mp}");
 
             div()
-                .gap(px((2.5 * zoom).max(1.0)))
+                .gap(px(6.0 * z))
                 .child(
                     div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(10.0 * font_s))
-                        .text_color(theme.foreground)
-                        .truncate()
-                        .child(format!("SOCKS {host}:{mp}")),
-                )
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(10.0 * font_s))
-                        .text_color(theme.muted_foreground)
-                        .truncate()
-                        .child(format!("HTTP {host}:{hp}")),
-                )
-                .child(
-                    div()
-                        .pt(px((2.0 * zoom).max(1.0)))
+                        .rounded(px(8.0 * z))
+                        .border_1()
+                        .border_color(theme.hairline)
+                        .bg(theme.field)
+                        .p(px(10.0 * z))
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
+                        .flex_col()
+                        .gap(px(4.0 * z))
                         .child(
                             div()
-                                .id(next_id())
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0 * z))
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.5 * z))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(theme.foreground)
+                                        .truncate()
+                                        .child(host.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .id(gpui::ElementId::Name(
+                                            format!("setup-copy-{}", node.id).into(),
+                                        ))
+                                        .cursor_pointer()
+                                        .p(px(2.0 * z))
+                                        .rounded(px(4.0 * z))
+                                        .hover(|s| s.bg(theme.muted))
+                                        .child(icon(Icon::Copy, 12.0 * z, theme.muted_foreground))
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_ep.clone(),
+                                            ));
+                                            s_copy.update(cx, |s, cx| {
+                                                s.toast_auto(
+                                                    "Copied endpoint".to_string(),
+                                                    ToastKind::Success,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(10.5 * z))
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(format!("SOCKS :{mp}   HTTP :{hp}")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .child(
+                            div()
+                                .id(gpui::ElementId::Name(
+                                    format!("setup-toggle-{}", node.id).into(),
+                                ))
                                 .flex()
                                 .flex_none()
                                 .items_center()
-                                .gap(px(4.0 * zoom))
-                                .h(px(btn_h))
-                                .px(px((8.0 * zoom).max(5.0)))
-                                .rounded(px(RADIUS_SM))
+                                .gap(px(5.0 * z))
+                                .h(px(26.0 * z))
+                                .px(px(10.0 * z))
+                                .rounded(px(6.0 * z))
                                 .border_1()
-                                .border_color(if running { theme.border } else { theme.primary })
-                                .bg(if running {
-                                    theme.background
+                                .border_color(if running {
+                                    theme.danger.opacity(0.32)
                                 } else {
-                                    theme.primary
+                                    theme.hairline
                                 })
-                                .text_size(px((10.5 * zoom).clamp(8.5, 12.0)))
+                                .bg(if running {
+                                    theme.danger.opacity(0.12)
+                                } else {
+                                    theme.secondary
+                                })
+                                .text_size(px(11.5 * z))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(if running {
-                                    theme.foreground
+                                    theme.danger
                                 } else {
-                                    theme.primary_foreground
+                                    theme.secondary_foreground
                                 })
                                 .cursor_pointer()
                                 .child(icon(
                                     if running { Icon::Square } else { Icon::Play },
-                                    (11.0 * zoom).clamp(8.0, 12.0),
+                                    10.5 * z,
                                     if running {
-                                        theme.foreground
+                                        theme.danger
                                     } else {
-                                        theme.primary_foreground
+                                        theme.secondary_foreground
                                     },
                                 ))
                                 .child(if running { "Stop" } else { "Start" })
@@ -2581,41 +2793,182 @@ fn node_body_summary(
                                         );
                                     });
                                 }),
-                        )
-                        .when_some(sv.filter(|s| s.setup.default), |r, _| {
-                            r.child(badge(theme, BadgeVariant::Primary, "Default"))
-                        }),
+                        ),
                 )
         }
-        GraphNodeData::Group { group_id, .. } => {
+        GraphNodeData::Group {
+            group_id,
+            group_kind,
+            active_fingerprint,
+            ..
+        } => {
             let view = group_id
                 .as_ref()
                 .and_then(|id| groups.iter().find(|g| &g.group.id == id));
-            let text = match view {
-                Some(v) => format!("{} member servers", v.servers.len()),
-                None => "Unbound group (wire Pool -> Members)".to_string(),
+            let active_srv = view.and_then(|v| {
+                v.servers.iter().find(|s| s.active).or_else(|| {
+                    active_fingerprint
+                        .as_ref()
+                        .and_then(|fp| v.servers.iter().find(|s| &s.fingerprint == fp))
+                })
+            });
+            let line1_left = match active_srv {
+                Some(s) => display_name(&s.name),
+                None => match (view, group_kind) {
+                    (Some(v), _) if v.running => "Selecting active server…".to_string(),
+                    (Some(_), GroupKind::UrlTest) => "Auto-select on connect".to_string(),
+                    (Some(_), _) => "No active server".to_string(),
+                    (None, _) => "Wire a Profile into Members".to_string(),
+                },
             };
-            div().child(
-                div()
-                    .text_size(px(11.0 * font_s))
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(text),
-            )
+            let metric = active_srv.and_then(|s| {
+                s.speed_mbps
+                    .map(|sp| format!("↓{sp:.1}M"))
+                    .or_else(|| s.latency_ms.map(|ms| format!("{ms}ms")))
+            });
+            let line2 = if member_sources > 0 {
+                let unit = if member_sources == 1 {
+                    "source"
+                } else {
+                    "sources"
+                };
+                format!("{member_sources} connected {unit}")
+            } else {
+                "No connected sources".to_string()
+            };
+
+            div()
+                .gap(px(4.0 * z))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0 * z))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.0 * z))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .child(line1_left),
+                        )
+                        .when_some(metric, |row, m| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.0 * z))
+                                    .text_color(theme.success)
+                                    .child(m),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0 * z))
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(line2),
+                )
         }
         GraphNodeData::Subscription { profile_id, .. } => {
             let prof = profiles.iter().find(|p| &p.id == profile_id);
-            let sub = match prof {
-                Some(p) => format!("{} servers loaded", p.nodes.len()),
-                None => "Pick a profile in Inspector".to_string(),
-            };
-            div().child(
-                div()
-                    .text_size(px(11.0 * font_s))
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(sub),
-            )
+            match prof {
+                Some(p) => {
+                    let count = p.nodes.len();
+                    let sub_text = if p.auto_update_hours > 0 {
+                        format!("Auto-update every {}h", p.auto_update_hours)
+                    } else {
+                        "Manual update · feed into a Group".to_string()
+                    };
+                    let hours = p.auto_update_hours;
+                    let pid = p.id.clone();
+                    let s_ref = store.clone();
+                    div()
+                        .gap(px(4.0 * z))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0 * z))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0 * z))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(theme.foreground)
+                                        .truncate()
+                                        .child(format!(
+                                            "{count} {}",
+                                            if count == 1 { "config" } else { "configs" }
+                                        )),
+                                )
+                                .when(p.url.is_some(), |row| {
+                                    row.child(
+                                        div()
+                                            .id(gpui::ElementId::Name(
+                                                format!("prof-upd-{}", node.id).into(),
+                                            ))
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0 * z))
+                                            .rounded(px(6.0 * z))
+                                            .border_1()
+                                            .border_color(theme.hairline)
+                                            .bg(theme.muted.opacity(0.55))
+                                            .px(px(6.0 * z))
+                                            .py(px(2.0 * z))
+                                            .text_size(px(11.0 * z))
+                                            .font_family(FONT_MONO)
+                                            .text_color(theme.muted_foreground)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(theme.accent))
+                                            .child(icon(
+                                                Icon::RefreshCw,
+                                                10.0 * z,
+                                                theme.muted_foreground,
+                                            ))
+                                            .child(if hours > 0 {
+                                                format!("{hours}h")
+                                            } else {
+                                                "Off".to_string()
+                                            })
+                                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                s_ref.update(cx, |s, cx| {
+                                                    s.command::<Value>(
+                                                        "update_profile",
+                                                        json!({ "profileId": pid }),
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0 * z))
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(sub_text),
+                        )
+                }
+                None => div().child(
+                    div()
+                        .text_size(px(11.0 * z))
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child("Pick a profile in Inspector"),
+                ),
+            }
         }
         GraphNodeData::Server {
             profile_id,
@@ -2641,7 +2994,7 @@ fn node_body_summary(
             div().child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(10.5 * font_s))
+                    .text_size(px(11.0 * z))
                     .text_color(theme.muted_foreground)
                     .truncate()
                     .child(txt),
@@ -2660,23 +3013,25 @@ fn node_body_summary(
             div().child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(10.5 * font_s))
+                    .text_size(px(11.0 * z))
                     .text_color(theme.muted_foreground)
                     .truncate()
                     .child(ep),
             )
         }
-        GraphNodeData::Router { rules, branches, .. } => div().child(
-            div()
-                .text_size(px(11.0 * font_s))
-                .text_color(theme.muted_foreground)
-                .truncate()
-                .child(format!(
-                    "{} rule(s) · {} branch(es)",
-                    rules.len(),
-                    branches.len()
-                )),
-        ),
+        GraphNodeData::Router { rules, .. } => {
+            let enabled = rules.iter().filter(|r| r.enabled).count();
+            div().child(
+                div()
+                    .text_size(px(11.5 * z))
+                    .text_color(theme.muted_foreground)
+                    .truncate()
+                    .child(format!(
+                        "{enabled} active {}",
+                        if enabled == 1 { "rule" } else { "rules" }
+                    )),
+            )
+        }
         GraphNodeData::Balancer {
             interval_secs,
             tolerance_ms,
@@ -2684,7 +3039,7 @@ fn node_body_summary(
         } => div().child(
             div()
                 .font_family(FONT_MONO)
-                .text_size(px(10.5 * font_s))
+                .text_size(px(11.0 * z))
                 .text_color(theme.muted_foreground)
                 .truncate()
                 .child(format!(
@@ -2695,7 +3050,7 @@ fn node_body_summary(
         ),
         GraphNodeData::Block { response, .. } => div().child(
             div()
-                .text_size(px(11.0 * font_s))
+                .text_size(px(11.5 * z))
                 .text_color(theme.muted_foreground)
                 .truncate()
                 .child(format!(
@@ -2707,10 +3062,10 @@ fn node_body_summary(
             remote_dns,
             direct_dns,
             ..
-        } => div().gap(px(2.0)).child(
+        } => div().gap(px(2.0 * z)).child(
             div()
                 .font_family(FONT_MONO)
-                .text_size(px(10.0 * font_s))
+                .text_size(px(10.5 * z))
                 .text_color(theme.muted_foreground)
                 .truncate()
                 .child(format!(
@@ -2722,6 +3077,9 @@ fn node_body_summary(
         GraphNodeData::Frame { .. } => div(),
     }
 }
+
+#[inline]
+const fn base_color_unused() {}
 
 #[allow(clippy::too_many_arguments)]
 fn minimap_overlay(
@@ -2831,131 +3189,66 @@ fn minimap_overlay(
     );
 
     let s_jump = store.clone();
-    box_el.id(next_id()).on_mouse_down(gpui::MouseButton::Left, move |event, _, cx| {
-        cx.stop_propagation();
-        let (vp_x, vp_y, vp_w, vp_h) = CANVAS.with(|c| c.borrow().viewport);
-        let mm_left = vp_x + 14.0;
-        let mm_top = vp_y + vp_h - 16.0 - h;
-        let rx = f32::from(event.position.x) - mm_left;
-        let ry = f32::from(event.position.y) - mm_top;
-        let target_wx = min_x + rx / scale;
-        let target_wy = min_y + ry / scale;
-        CANVAS.with(|c| {
-            let mut c = c.borrow_mut();
-            c.pan_x = vp_w * 0.5 - target_wx * c.zoom;
-            c.pan_y = vp_h * 0.5 - target_wy * c.zoom;
-        });
-        s_jump.update(cx, |_, cx| cx.notify());
-    })
+    box_el
+        .left(px(62.0))
+        .id("canvas-minimap")
+        .on_mouse_down(gpui::MouseButton::Left, move |event, _, cx| {
+            cx.stop_propagation();
+            let (vp_x, vp_y, vp_w, vp_h) = CANVAS.with(|c| c.borrow().viewport);
+            let mm_left = vp_x + 62.0;
+            let mm_top = vp_y + vp_h - 16.0 - h;
+            let rx = f32::from(event.position.x) - mm_left;
+            let ry = f32::from(event.position.y) - mm_top;
+            let target_wx = min_x + rx / scale;
+            let target_wy = min_y + ry / scale;
+            CANVAS.with(|c| {
+                let mut c = c.borrow_mut();
+                c.pan_x = vp_w * 0.5 - target_wx * c.zoom;
+                c.pan_y = vp_h * 0.5 - target_wy * c.zoom;
+            });
+            s_jump.update(cx, |_, cx| cx.notify());
+        })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn bottom_tools(
+fn bottom_left_controls(
     store: &Entity<Store>,
     theme: &Theme,
     graph: &RoutingGraph,
     shapes: &HashMap<String, Shape>,
-    zoom: f32,
-    can_undo: bool,
-    can_redo: bool,
-    live_overlay: bool,
-    show_minimap: bool,
-    confirm_reset: bool,
-) -> Div {
-    let mut pill = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap_1()
-        .p_1()
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(theme.hairline_strong)
-        .bg(theme.card)
-        .shadow_md();
-
-    let s_undo = store.clone();
-    pill = pill.child(icon_button(
-        theme,
-        if can_undo {
-            ButtonVariant::Ghost
-        } else {
-            ButtonVariant::Ghost
-        },
-        ButtonSize::IconSmall,
-        Icon::ChevronLeft,
-        move |_, _, cx| {
-            if can_undo {
-                undo_graph(&s_undo, cx);
-            }
-        },
-    ));
-
-    let s_redo = store.clone();
-    pill = pill.child(icon_button(
-        theme,
-        ButtonVariant::Ghost,
-        ButtonSize::IconSmall,
-        Icon::ChevronRight,
-        move |_, _, cx| {
-            if can_redo {
-                redo_graph(&s_redo, cx);
-            }
-        },
-    ));
-
-    // Zoom controls
-    let s_zout = store.clone();
-    let s_z100 = store.clone();
+    locked: bool,
+) -> gpui::Stateful<Div> {
     let s_zin = store.clone();
+    let s_zout = store.clone();
     let s_fit = store.clone();
+    let s_lock = store.clone();
     let g_fit = graph.clone();
     let shapes_fit: HashMap<String, (f32, f32)> = shapes
         .iter()
         .map(|(k, v)| (k.clone(), (CARD_W, v.height)))
         .collect();
 
-    pill = pill
-        .child(button(
+    div()
+        .id("canvas-controls-pill")
+        .absolute()
+        .left(px(16.0))
+        .bottom(px(16.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(2.0))
+        .p_1()
+        .rounded(px(RADIUS_LG))
+        .border_1()
+        .border_color(theme.hairline_strong)
+        .bg(theme.card)
+        .shadow_md()
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(icon_button_with_id(
+            "canvas-zoom-in",
             theme,
             ButtonVariant::Ghost,
-            ButtonSize::ExtraSmall,
-            "-",
-            move |_, _, cx| {
-                CANVAS.with(|c| {
-                    let mut c = c.borrow_mut();
-                    c.zoom = (c.zoom - 0.15).clamp(0.45, 1.6);
-                });
-                s_zout.update(cx, |_, cx| cx.notify());
-            },
-        ))
-        .child(
-            div()
-                .id(next_id())
-                .px_2()
-                .h(px(28.0))
-                .flex()
-                .items_center()
-                .rounded(px(RADIUS_SM))
-                .font_family(FONT_MONO)
-                .text_size(px(11.0))
-                .text_color(theme.muted_foreground)
-                .hover(|s| s.bg(theme.accent))
-                .cursor_pointer()
-                .child(format!("{}%", (zoom * 100.0).round() as i32))
-                .on_click(move |_, _, cx| {
-                    CANVAS.with(|c| {
-                        let mut c = c.borrow_mut();
-                        c.zoom = 1.0;
-                    });
-                    s_z100.update(cx, |_, cx| cx.notify());
-                }),
-        )
-        .child(button(
-            theme,
-            ButtonVariant::Ghost,
-            ButtonSize::ExtraSmall,
-            "+",
+            ButtonSize::IconSmall,
+            Icon::Plus,
             move |_, _, cx| {
                 CANVAS.with(|c| {
                     let mut c = c.borrow_mut();
@@ -2964,17 +3257,31 @@ fn bottom_tools(
                 s_zin.update(cx, |_, cx| cx.notify());
             },
         ))
-        .child(button(
+        .child(icon_button_with_id(
+            "canvas-zoom-out",
             theme,
-            ButtonVariant::Outline,
-            ButtonSize::ExtraSmall,
-            "Fit",
+            ButtonVariant::Ghost,
+            ButtonSize::IconSmall,
+            Icon::Minus,
+            move |_, _, cx| {
+                CANVAS.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.zoom = (c.zoom - 0.15).clamp(0.45, 1.6);
+                });
+                s_zout.update(cx, |_, cx| cx.notify());
+            },
+        ))
+        .child(icon_button_with_id(
+            "canvas-fit-view",
+            theme,
+            ButtonVariant::Ghost,
+            ButtonSize::IconSmall,
+            Icon::Maximize2,
             move |_, _, cx| {
                 CANVAS.with(|c| {
                     let mut c = c.borrow_mut();
                     let vp_w = c.viewport.2.max(640.0);
                     let vp_h = c.viewport.3.max(420.0);
-                    // Recompute fit using lightweight size map
                     let mut min_x = f32::INFINITY;
                     let mut min_y = f32::INFINITY;
                     let mut max_x = f32::NEG_INFINITY;
@@ -3007,27 +3314,131 @@ fn bottom_tools(
                 });
                 s_fit.update(cx, |_, cx| cx.notify());
             },
-        ));
+        ))
+        .child(icon_button_with_id(
+            "canvas-lock-toggle",
+            theme,
+            if locked {
+                ButtonVariant::Secondary
+            } else {
+                ButtonVariant::Ghost
+            },
+            ButtonSize::IconSmall,
+            if locked { Icon::Unlock } else { Icon::Lock },
+            move |_, _, cx| {
+                CANVAS.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.locked = !c.locked;
+                });
+                s_lock.update(cx, |_, cx| cx.notify());
+            },
+        ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bottom_tools(
+    store: &Entity<Store>,
+    theme: &Theme,
+    _graph: &RoutingGraph,
+    _shapes: &HashMap<String, Shape>,
+    zoom: f32,
+    can_undo: bool,
+    can_redo: bool,
+    live_overlay: bool,
+    show_minimap: bool,
+    confirm_reset: bool,
+) -> gpui::Stateful<Div> {
+    let mut pill = div()
+        .id("canvas-bottom-tools")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1()
+        .p_1()
+        .rounded(px(RADIUS_XL))
+        .border_1()
+        .border_color(theme.hairline_strong)
+        .bg(theme.card)
+        .shadow_md()
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    let s_undo = store.clone();
+    pill = pill.child(icon_button_with_id(
+        "canvas-undo",
+        theme,
+        ButtonVariant::Ghost,
+        ButtonSize::IconSmall,
+        Icon::Undo2,
+        move |_, _, cx| {
+            if can_undo {
+                undo_graph(&s_undo, cx);
+            }
+        },
+    ));
+
+    let s_redo = store.clone();
+    pill = pill.child(icon_button_with_id(
+        "canvas-redo",
+        theme,
+        ButtonVariant::Ghost,
+        ButtonSize::IconSmall,
+        Icon::Redo2,
+        move |_, _, cx| {
+            if can_redo {
+                redo_graph(&s_redo, cx);
+            }
+        },
+    ));
+
+    let s_z100 = store.clone();
+    pill = pill.child(
+        div()
+            .id("canvas-zoom-reset")
+            .px_2()
+            .h(px(28.0))
+            .flex()
+            .items_center()
+            .rounded(px(RADIUS_SM))
+            .font_family(FONT_MONO)
+            .text_size(px(12.0))
+            .text_color(theme.muted_foreground)
+            .hover(|s| s.bg(theme.accent))
+            .cursor_pointer()
+            .child(format!("{}%", (zoom * 100.0).round() as i32))
+            .on_click(move |_, _, cx| {
+                CANVAS.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.zoom = 1.0;
+                });
+                s_z100.update(cx, |_, cx| cx.notify());
+            }),
+    );
 
     // Auto-layout
     let s_lay = store.clone();
-    let g_lay = graph.clone();
-    pill = pill.child(button_with_icon(
+    pill = pill.child(button_with_id(
+        "canvas-auto-layout",
         theme,
-        ButtonVariant::Outline,
-        ButtonSize::ExtraSmall,
-        Some(Icon::Waypoints),
+        ButtonVariant::Ghost,
+        ButtonSize::Small,
+        Some(Icon::LayoutGrid),
         "Auto-layout",
         move |_, _, cx| {
-            let next = auto_layout(&g_lay);
-            CANVAS.with(|c| c.borrow_mut().initialized_fit = false);
-            s_lay.update(cx, |s, cx| commit_graph(s, next, false, cx));
+            s_lay.update(cx, |s, cx| {
+                let Some(cur) = s.bootstrap.as_ref().map(|b| b.graph.clone()) else {
+                    return;
+                };
+                let next = auto_layout(&cur);
+                CANVAS.with(|c| c.borrow_mut().initialized_fit = false);
+                commit_graph(s, next, false, cx);
+            });
         },
     ));
 
     // Live overlay toggle
     let s_live = store.clone();
-    pill = pill.child(icon_button(
+    pill = pill.child(icon_button_with_id(
+        "canvas-live-toggle",
         theme,
         if live_overlay {
             ButtonVariant::Secondary
@@ -3047,7 +3458,8 @@ fn bottom_tools(
 
     // MiniMap toggle
     let s_mm = store.clone();
-    pill = pill.child(icon_button(
+    pill = pill.child(icon_button_with_id(
+        "canvas-minimap-toggle",
         theme,
         if show_minimap {
             ButtonVariant::Secondary
@@ -3055,7 +3467,7 @@ fn bottom_tools(
             ButtonVariant::Ghost
         },
         ButtonSize::IconSmall,
-        Icon::Monitor,
+        Icon::Map,
         move |_, _, cx| {
             CANVAS.with(|c| {
                 let mut c = c.borrow_mut();
@@ -3065,31 +3477,20 @@ fn bottom_tools(
         },
     ));
 
-    // Refresh
-    let s_ref = store.clone();
-    pill = pill.child(icon_button(
-        theme,
-        ButtonVariant::Ghost,
-        ButtonSize::IconSmall,
-        Icon::RefreshCw,
-        move |_, _, cx| {
-            s_ref.update(cx, |s, cx| s.refresh(cx));
-        },
-    ));
-
     // Two-click Reset guard
     let s_rst = store.clone();
-    pill = pill.child(button_with_icon(
+    pill = pill.child(button_with_id(
+        "canvas-reset",
         theme,
         if confirm_reset {
             ButtonVariant::Destructive
         } else {
-            ButtonVariant::Outline
+            ButtonVariant::Ghost
         },
-        ButtonSize::ExtraSmall,
+        ButtonSize::Small,
         Some(Icon::RotateCw),
         if confirm_reset {
-            "Confirm reset?"
+            "Confirm?"
         } else {
             "Reset"
         },
@@ -3122,6 +3523,7 @@ fn bottom_tools(
 }
 
 fn split_button(
+    id: impl Into<gpui::ElementId>,
     theme: &Theme,
     mark: Icon,
     label: &str,
@@ -3129,7 +3531,7 @@ fn split_button(
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<Div> {
     div()
-        .id(next_id())
+        .id(id)
         .flex()
         .flex_none()
         .items_center()
@@ -3807,58 +4209,483 @@ where
 }
 
 /// Sugiyama-style topological layout respecting frames and member pools.
-fn auto_layout(graph: &RoutingGraph) -> RoutingGraph {
-    let mut next = graph.clone();
-    // Detach frames temporarily or lay out non-frame nodes, then resize enclosing frames!
-    let mut depth: HashMap<String, usize> = HashMap::new();
-    for _ in 0..=graph.nodes.len() {
-        let mut changed = false;
-        for edge in &graph.edges {
-            if edge.kind == GraphEdgeKind::Traffic {
-                let d = depth.get(&edge.source).copied().unwrap_or(0) + 1;
-                if depth.get(&edge.target).copied().unwrap_or(0) < d {
-                    depth.insert(edge.target.clone(), d);
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    // Member source nodes sit right below or one step after their target group
-    for edge in &graph.edges {
-        if edge.kind == GraphEdgeKind::Member {
-            let td = depth.get(&edge.target).copied().unwrap_or(1);
-            depth.entry(edge.source.clone()).or_insert(td);
-        }
-    }
+fn layout_node_size(node: &GraphNode) -> (f64, f64) {
+    let rows = socket_rows(node).len() as f64;
+    let footer = if rows > 0.0 {
+        8.0 + rows * ROW_H as f64
+    } else {
+        0.0
+    };
+    let body = match &node.data {
+        GraphNodeData::Setup { .. } => 108.0,
+        GraphNodeData::Group { .. } => 56.0,
+        GraphNodeData::Subscription { .. } => 58.0,
+        GraphNodeData::Server { .. } => 42.0,
+        GraphNodeData::Warp { .. } => 42.0,
+        GraphNodeData::Router { .. } => 42.0,
+        GraphNodeData::Balancer { .. } => 44.0,
+        GraphNodeData::Block { .. } => 44.0,
+        GraphNodeData::Dns { .. } => 50.0,
+        GraphNodeData::Frame { .. } => 34.0,
+    };
+    (CARD_W as f64, HEAD_H as f64 + body + footer)
+}
 
-    let mut rows: HashMap<usize, usize> = HashMap::new();
-    let mut non_frame: Vec<GraphNode> = next
+fn handle_rank(handle: &str) -> usize {
+    if handle == "direct" {
+        0
+    } else if handle == "default" {
+        1
+    } else if handle.starts_with("branch:") {
+        2
+    } else {
+        1
+    }
+}
+
+/// Sugiyama-style DAG layout matching `src/components/canvas/layout.ts`.
+fn auto_layout(graph: &RoutingGraph) -> RoutingGraph {
+    const COL_GAP: f64 = 112.0;
+    const ROW_GAP: f64 = 48.0;
+    const COMPONENT_GAP: f64 = 96.0;
+    const START_X: f64 = 64.0;
+    const START_Y: f64 = 64.0;
+    const FRAME_PAD_X: f64 = 32.0;
+    const FRAME_PAD_TOP: f64 = 56.0;
+    const FRAME_PAD_BOTTOM: f64 = 32.0;
+
+    let mut next = graph.clone();
+    let frame_origins: HashMap<String, (f64, f64)> = next
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.data, GraphNodeData::Frame { .. }))
+        .map(|n| (n.id.clone(), (n.x, n.y)))
+        .collect();
+
+    let non_frame: Vec<GraphNode> = next
         .nodes
         .iter()
         .filter(|n| !matches!(n.data, GraphNodeData::Frame { .. }))
         .cloned()
         .collect();
-    non_frame.sort_by(|a, b| {
-        let da = depth.get(&a.id).copied().unwrap_or(0);
-        let db = depth.get(&b.id).copied().unwrap_or(0);
-        da.cmp(&db)
-            .then_with(|| a.y.partial_cmp(&b.y).unwrap_or(std::cmp::Ordering::Equal))
+    if non_frame.is_empty() {
+        return next;
+    }
+
+    let node_by_id: HashMap<String, &GraphNode> =
+        non_frame.iter().map(|n| (n.id.clone(), n)).collect();
+    let orig_world: HashMap<String, (f64, f64)> = non_frame
+        .iter()
+        .map(|n| {
+            let (fx, fy) = n
+                .parent_id
+                .as_ref()
+                .and_then(|pid| frame_origins.get(pid).copied())
+                .unwrap_or((0.0, 0.0));
+            (n.id.clone(), (n.x + fx, n.y + fy))
+        })
+        .collect();
+
+    // Valid directed edges between non-frame nodes.
+    let mut valid_edges: Vec<&GraphEdge> = next
+        .edges
+        .iter()
+        .filter(|e| {
+            e.source != e.target
+                && node_by_id.contains_key(&e.source)
+                && node_by_id.contains_key(&e.target)
+        })
+        .collect();
+    valid_edges.sort_by(|a, b| {
+        handle_rank(&a.source_handle)
+            .cmp(&handle_rank(&b.source_handle))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    // Build undirected adjacency for weakly connected components.
+    let mut undir: HashMap<String, Vec<String>> = HashMap::new();
+    for n in &non_frame {
+        undir.insert(n.id.clone(), Vec::new());
+    }
+    for e in &valid_edges {
+        undir.entry(e.source.clone()).or_default().push(e.target.clone());
+        undir.entry(e.target.clone()).or_default().push(e.source.clone());
+    }
+
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut components: Vec<Vec<String>> = Vec::new();
+    for n in &non_frame {
+        if visited.contains(&n.id) {
+            continue;
+        }
+        let mut comp = Vec::new();
+        let mut q = vec![n.id.clone()];
+        visited.insert(n.id.clone());
+        while let Some(u) = q.pop() {
+            comp.push(u.clone());
+            if let Some(nbrs) = undir.get(&u) {
+                for v in nbrs {
+                    if visited.insert(v.clone()) {
+                        q.push(v.clone());
+                    }
+                }
+            }
+        }
+        components.push(comp);
+    }
+
+    let mut singletons: Vec<String> = Vec::new();
+    let mut connected_comps: Vec<Vec<String>> = Vec::new();
+    for comp in components {
+        if comp.len() == 1
+            && !matches!(
+                node_by_id.get(&comp[0]).map(|n| &n.data),
+                Some(GraphNodeData::Setup { .. })
+            )
+        {
+            singletons.push(comp[0].clone());
+        } else {
+            connected_comps.push(comp);
+        }
+    }
+
+    connected_comps.sort_by(|a, b| {
+        let has_setup = |c: &[String]| {
+            c.iter().any(|id| {
+                matches!(
+                    node_by_id.get(id).map(|n| &n.data),
+                    Some(GraphNodeData::Setup { .. })
+                )
+            })
+        };
+        has_setup(b)
+            .cmp(&has_setup(a))
+            .then_with(|| {
+                let min_yx = |c: &[String]| {
+                    let y = c
+                        .iter()
+                        .map(|id| orig_world.get(id).map(|p| p.1).unwrap_or(0.0))
+                        .fold(f64::INFINITY, f64::min);
+                    let x = c
+                        .iter()
+                        .map(|id| orig_world.get(id).map(|p| p.0).unwrap_or(0.0))
+                        .fold(f64::INFINITY, f64::min);
+                    (y, x)
+                };
+                let (ay, ax) = min_yx(a);
+                let (by, bx) = min_yx(b);
+                ay.partial_cmp(&by)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| ax.partial_cmp(&bx).unwrap_or(std::cmp::Ordering::Equal))
+            })
     });
 
     let mut world_pos: HashMap<String, (f64, f64)> = HashMap::new();
-    for n in &non_frame {
-        let lvl = depth.get(&n.id).copied().unwrap_or(0);
-        let row = rows.entry(lvl).or_insert(0);
-        let wx = lvl as f64 * 320.0 + 64.0;
-        let wy = *row as f64 * 230.0 + 64.0;
-        *row += 1;
-        world_pos.insert(n.id.clone(), (wx, wy));
+    let mut cursor_y = START_Y;
+
+    for comp in connected_comps {
+        let comp_set: HashSet<String> = comp.iter().cloned().collect();
+        let comp_edges: Vec<&GraphEdge> = valid_edges
+            .iter()
+            .copied()
+            .filter(|e| comp_set.contains(&e.source) && comp_set.contains(&e.target))
+            .collect();
+
+        // Cycle-safe DFS breaking back edges.
+        let mut dag_out: HashMap<String, Vec<String>> = HashMap::new();
+        let mut dag_in: HashMap<String, Vec<String>> = HashMap::new();
+        let mut raw_out: HashMap<String, Vec<&GraphEdge>> = HashMap::new();
+        for id in &comp {
+            dag_out.insert(id.clone(), Vec::new());
+            dag_in.insert(id.clone(), Vec::new());
+            raw_out.insert(id.clone(), Vec::new());
+        }
+        for e in &comp_edges {
+            raw_out.entry(e.source.clone()).or_default().push(e);
+        }
+
+        let mut roots = comp.clone();
+        roots.sort_by(|a, b| {
+            let rank = |id: &str| -> u8 {
+                if matches!(
+                    node_by_id.get(id).map(|n| &n.data),
+                    Some(GraphNodeData::Setup { .. })
+                ) {
+                    0
+                } else {
+                    1
+                }
+            };
+            rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+        });
+
+        let mut color: HashMap<String, u8> = HashMap::new(); // 0=unvisited, 1=visiting, 2=done
+        fn dfs_dag(
+            u: &str,
+            raw_out: &HashMap<String, Vec<&GraphEdge>>,
+            color: &mut HashMap<String, u8>,
+            dag_out: &mut HashMap<String, Vec<String>>,
+            dag_in: &mut HashMap<String, Vec<String>>,
+        ) {
+            color.insert(u.to_string(), 1);
+            if let Some(edges) = raw_out.get(u) {
+                for e in edges {
+                    let v = &e.target;
+                    let c = color.get(v).copied().unwrap_or(0);
+                    if c == 1 {
+                        // Reverse back-edge to keep DAG acyclic.
+                        dag_out.entry(v.clone()).or_default().push(u.to_string());
+                        dag_in.entry(u.to_string()).or_default().push(v.clone());
+                    } else {
+                        dag_out.entry(u.to_string()).or_default().push(v.clone());
+                        dag_in.entry(v.clone()).or_default().push(u.to_string());
+                        if c == 0 {
+                            dfs_dag(v, raw_out, color, dag_out, dag_in);
+                        }
+                    }
+                }
+            }
+            color.insert(u.to_string(), 2);
+        }
+
+        for r in &roots {
+            if color.get(r).copied().unwrap_or(0) == 0 {
+                dfs_dag(r, &raw_out, &mut color, &mut dag_out, &mut dag_in);
+            }
+        }
+
+        // Longest-path layer assignment (Kahn topological order).
+        let mut indeg: HashMap<String, usize> = comp
+            .iter()
+            .map(|id| (id.clone(), dag_in.get(id).map(|v| v.len()).unwrap_or(0)))
+            .collect();
+        let mut layer: HashMap<String, usize> =
+            comp.iter().map(|id| (id.clone(), 0usize)).collect();
+        let mut q: std::collections::VecDeque<String> = indeg
+            .iter()
+            .filter_map(|(id, &d)| if d == 0 { Some(id.clone()) } else { None })
+            .collect();
+        while let Some(u) = q.pop_front() {
+            let lu = layer.get(&u).copied().unwrap_or(0);
+            if let Some(nbrs) = dag_out.get(&u) {
+                for v in nbrs {
+                    let cur = layer.entry(v.clone()).or_insert(0);
+                    if *cur < lu + 1 {
+                        *cur = lu + 1;
+                    }
+                    if let Some(d) = indeg.get_mut(v) {
+                        *d = d.saturating_sub(1);
+                        if *d == 0 {
+                            q.push_back(v.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right-pull compaction for source-only non-setup nodes (e.g. Profile feeding Group).
+        for id in &comp {
+            let is_setup = matches!(
+                node_by_id.get(id).map(|n| &n.data),
+                Some(GraphNodeData::Setup { .. })
+            );
+            let has_in = dag_in.get(id).map(|v| !v.is_empty()).unwrap_or(false);
+            let outs = dag_out.get(id).cloned().unwrap_or_default();
+            if !is_setup && !has_in && !outs.is_empty() {
+                let min_target = outs
+                    .iter()
+                    .filter_map(|t| layer.get(t).copied())
+                    .min()
+                    .unwrap_or(1);
+                layer.insert(id.clone(), min_target.saturating_sub(1));
+            }
+        }
+
+        let max_layer = layer.values().copied().max().unwrap_or(0);
+        let mut columns: Vec<Vec<String>> = vec![Vec::new(); max_layer + 1];
+        for id in &comp {
+            let l = layer.get(id).copied().unwrap_or(0);
+            columns[l].push(id.clone());
+        }
+        for col in &mut columns {
+            col.sort_by(|a, b| {
+                let ya = orig_world.get(a).map(|p| p.1).unwrap_or(0.0);
+                let yb = orig_world.get(b).map(|p| p.1).unwrap_or(0.0);
+                ya.partial_cmp(&yb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.cmp(b))
+            });
+        }
+
+        // 4 alternating barycenter sweeps to reduce crossings.
+        for sweep in 0..4 {
+            let mut pos_in_col: HashMap<String, usize> = HashMap::new();
+            for col in &columns {
+                for (i, id) in col.iter().enumerate() {
+                    pos_in_col.insert(id.clone(), i);
+                }
+            }
+            let forward = sweep % 2 == 0;
+            let range: Vec<usize> = if forward {
+                (1..columns.len()).collect()
+            } else {
+                (0..columns.len().saturating_sub(1)).rev().collect()
+            };
+            for c_idx in range {
+                let nbr_col = if forward { c_idx - 1 } else { c_idx + 1 };
+                let mut scores: HashMap<String, f64> = HashMap::new();
+                for (cur_pos, id) in columns[c_idx].iter().enumerate() {
+                    let nbrs = if forward {
+                        dag_in.get(id)
+                    } else {
+                        dag_out.get(id)
+                    };
+                    let mut sum = 0.0;
+                    let mut cnt = 0usize;
+                    if let Some(list) = nbrs {
+                        for nb in list {
+                            if layer.get(nb).copied() == Some(nbr_col) {
+                                if let Some(&p) = pos_in_col.get(nb) {
+                                    sum += p as f64;
+                                    cnt += 1;
+                                }
+                            }
+                        }
+                    }
+                    scores.insert(
+                        id.clone(),
+                        if cnt > 0 {
+                            sum / cnt as f64
+                        } else {
+                            cur_pos as f64 + 1000.0
+                        },
+                    );
+                }
+                columns[c_idx].sort_by(|a, b| {
+                    let sa = scores.get(a).copied().unwrap_or(0.0);
+                    let sb = scores.get(b).copied().unwrap_or(0.0);
+                    sa.partial_cmp(&sb)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.cmp(b))
+                });
+            }
+        }
+
+        // Variable-width column X placement.
+        let mut col_x: Vec<f64> = vec![START_X; columns.len()];
+        let mut x_acc = START_X;
+        for (i, col) in columns.iter().enumerate() {
+            col_x[i] = x_acc;
+            let max_w = col
+                .iter()
+                .filter_map(|id| node_by_id.get(id))
+                .map(|n| layout_node_size(n).0)
+                .fold(CARD_W as f64, f64::max);
+            x_acc += max_w + COL_GAP;
+        }
+
+        // Initial stacked Y placement.
+        let mut y_pos: HashMap<String, f64> = HashMap::new();
+        for col in &columns {
+            let mut y = cursor_y;
+            for id in col {
+                let h = node_by_id
+                    .get(id)
+                    .map(|n| layout_node_size(n).1)
+                    .unwrap_or(160.0);
+                y_pos.insert(id.clone(), y);
+                y += h + ROW_GAP;
+            }
+        }
+
+        // 2 neighbor-centering passes + non-overlap resolution.
+        for _pass in 0..2 {
+            for c_idx in 1..columns.len() {
+                for id in &columns[c_idx] {
+                    if let Some(parents) = dag_in.get(id) {
+                        let centers: Vec<f64> = parents
+                            .iter()
+                            .filter_map(|p| {
+                                let py = y_pos.get(p).copied()?;
+                                let ph = node_by_id
+                                    .get(p)
+                                    .map(|n| layout_node_size(n).1)
+                                    .unwrap_or(160.0);
+                                Some(py + ph * 0.5)
+                            })
+                            .collect();
+                        if !centers.is_empty() {
+                            let avg = centers.iter().sum::<f64>() / centers.len() as f64;
+                            let h = node_by_id
+                                .get(id)
+                                .map(|n| layout_node_size(n).1)
+                                .unwrap_or(160.0);
+                            y_pos.insert(id.clone(), (avg - h * 0.5).max(cursor_y));
+                        }
+                    }
+                }
+                let mut cur_min = cursor_y;
+                for id in &columns[c_idx] {
+                    let h = node_by_id
+                        .get(id)
+                        .map(|n| layout_node_size(n).1)
+                        .unwrap_or(160.0);
+                    let yy = y_pos.get(id).copied().unwrap_or(cur_min).max(cur_min);
+                    y_pos.insert(id.clone(), yy);
+                    cur_min = yy + h + ROW_GAP;
+                }
+            }
+        }
+
+        // Re-align min Y of component to cursor_y and finalize positions.
+        let min_cy = comp
+            .iter()
+            .filter_map(|id| y_pos.get(id).copied())
+            .fold(f64::INFINITY, f64::min);
+        let shift_y = if min_cy.is_finite() {
+            cursor_y - min_cy
+        } else {
+            0.0
+        };
+        let mut comp_bottom = cursor_y;
+        for (c_idx, col) in columns.iter().enumerate() {
+            for id in col {
+                let x = snap(col_x[c_idx]);
+                let y = snap(y_pos.get(id).copied().unwrap_or(cursor_y) + shift_y);
+                let h = node_by_id
+                    .get(id)
+                    .map(|n| layout_node_size(n).1)
+                    .unwrap_or(160.0);
+                comp_bottom = comp_bottom.max(y + h);
+                world_pos.insert(id.clone(), (x, y));
+            }
+        }
+        cursor_y = comp_bottom + COMPONENT_GAP;
     }
 
-    // Reposition frames to wrap their children, then compute child relative coordinates
+    // Place disconnected non-setup singletons cleanly in a 4-column tray at bottom.
+    if !singletons.is_empty() {
+        singletons.sort();
+        let mut sx = START_X;
+        let mut sy = cursor_y;
+        let mut row_max_h = 0.0_f64;
+        for (idx, id) in singletons.iter().enumerate() {
+            if idx > 0 && idx % 4 == 0 {
+                sx = START_X;
+                sy += row_max_h + ROW_GAP;
+                row_max_h = 0.0;
+            }
+            let (w, h) = node_by_id
+                .get(id)
+                .map(|n| layout_node_size(n))
+                .unwrap_or((CARD_W as f64, 150.0));
+            world_pos.insert(id.clone(), (snap(sx), snap(sy)));
+            sx += w + 48.0;
+            row_max_h = row_max_h.max(h);
+        }
+    }
+
+    // Reposition enclosing Frames around laid-out children.
     let frame_ids: Vec<String> = next
         .nodes
         .iter()
@@ -3866,21 +4693,31 @@ fn auto_layout(graph: &RoutingGraph) -> RoutingGraph {
         .map(|n| n.id.clone())
         .collect();
     for fid in &frame_ids {
-        let children: Vec<(f64, f64)> = next
+        let children: Vec<(f64, f64, f64, f64)> = next
             .nodes
             .iter()
             .filter(|n| n.parent_id.as_deref() == Some(fid.as_str()))
-            .filter_map(|n| world_pos.get(&n.id).copied())
+            .filter_map(|n| {
+                let (wx, wy) = world_pos.get(&n.id).copied()?;
+                let (w, h) = layout_node_size(n);
+                Some((wx, wy, w, h))
+            })
             .collect();
         if children.is_empty() {
             continue;
         }
-        let min_x = children.iter().map(|c| c.0).fold(f64::INFINITY, f64::min) - 32.0;
-        let min_y = children.iter().map(|c| c.1).fold(f64::INFINITY, f64::min) - 48.0;
-        let max_x =
-            children.iter().map(|c| c.0).fold(f64::NEG_INFINITY, f64::max) + CARD_W as f64 + 32.0;
-        let max_y =
-            children.iter().map(|c| c.1).fold(f64::NEG_INFINITY, f64::max) + 210.0 + 32.0;
+        let min_x = children.iter().map(|c| c.0).fold(f64::INFINITY, f64::min) - FRAME_PAD_X;
+        let min_y = children.iter().map(|c| c.1).fold(f64::INFINITY, f64::min) - FRAME_PAD_TOP;
+        let max_x = children
+            .iter()
+            .map(|c| c.0 + c.2)
+            .fold(f64::NEG_INFINITY, f64::max)
+            + FRAME_PAD_X;
+        let max_y = children
+            .iter()
+            .map(|c| c.1 + c.3)
+            .fold(f64::NEG_INFINITY, f64::max)
+            + FRAME_PAD_BOTTOM;
         if let Some(frame) = next.nodes.iter_mut().find(|n| &n.id == fid) {
             frame.x = snap(min_x);
             frame.y = snap(min_y);
@@ -3889,7 +4726,7 @@ fn auto_layout(graph: &RoutingGraph) -> RoutingGraph {
         }
     }
 
-    let frame_origins: HashMap<String, (f64, f64)> = next
+    let updated_frames: HashMap<String, (f64, f64)> = next
         .nodes
         .iter()
         .filter(|n| matches!(n.data, GraphNodeData::Frame { .. }))
@@ -3901,7 +4738,7 @@ fn auto_layout(graph: &RoutingGraph) -> RoutingGraph {
             continue;
         }
         if let Some((wx, wy)) = world_pos.get(&n.id).copied() {
-            if let Some((fx, fy)) = n.parent_id.as_ref().and_then(|pid| frame_origins.get(pid)) {
+            if let Some((fx, fy)) = n.parent_id.as_ref().and_then(|pid| updated_frames.get(pid)) {
                 n.x = snap(wx - fx);
                 n.y = snap(wy - fy);
             } else {
@@ -4294,5 +5131,27 @@ fn apply_template(
         },
         cx,
     );
+}
+
+/// Test/screenshot helper: sets the active canvas zoom level and keeps fit active.
+pub fn set_zoom_for_test(zoom: f32) {
+    CANVAS.with(|c| {
+        let mut c = c.borrow_mut();
+        c.zoom = zoom.clamp(0.45, 1.6);
+        c.initialized_fit = true;
+    });
+}
+
+/// Test/screenshot helper: selects a node ID to open the Inspector panel.
+pub fn select_node_for_test(id: Option<String>) {
+    CANVAS.with(|c| {
+        c.borrow_mut().selected_node_id = id;
+    });
+}
+
+/// Test/screenshot helper: computes the Sugiyama auto-layout of a graph.
+pub fn run_auto_layout(graph: &RoutingGraph) -> RoutingGraph {
+    CANVAS.with(|c| c.borrow_mut().initialized_fit = false);
+    auto_layout(graph)
 }
 

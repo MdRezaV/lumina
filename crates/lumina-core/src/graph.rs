@@ -4844,9 +4844,9 @@ mod tests {
             assert_eq!(m["streamSettings"]["sockopt"]["dialerProxy"], "xloop-g-up");
         }
         let rules = cfg["routing"]["rules"].as_array().unwrap();
-        assert!(rules
-            .iter()
-            .any(|r| r["inboundTag"] == json!(["xchain-g-up"]) && r["balancerTag"] == "xgroup-g-up"));
+        assert!(rules.iter().any(
+            |r| r["inboundTag"] == json!(["xchain-g-up"]) && r["balancerTag"] == "xgroup-g-up"
+        ));
 
         // Verify HealthPlan::attach_xray includes probe rules for both upstream and downstream groups.
         let plan = crate::health::HealthPlan::attach_xray(&mut cfg)

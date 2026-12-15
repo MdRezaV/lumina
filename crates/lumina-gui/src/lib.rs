@@ -74,6 +74,7 @@ impl LuminaApp {
 
 impl Render for LuminaApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::kit::reset_ids();
         // Another launch of the client asks for the window to come forward.
         if self
             .store
