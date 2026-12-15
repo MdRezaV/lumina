@@ -6560,6 +6560,7 @@ mod tests {
             settings.core_type = core_type.clone();
             settings.proxy_mode = ProxyMode::ProxyOnly;
             settings.connection_test_url = "http://fixture.invalid/generate_204".into();
+            settings.url_test_interval_secs = 15;
             match core_type {
                 CoreType::Xray => {
                     settings.custom_xray_path = Some(binary.to_string_lossy().into_owned())
@@ -6648,7 +6649,7 @@ mod tests {
         );
         let started = std::time::Instant::now();
         failure.store(true, Ordering::Relaxed);
-        tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 if controller.current("xgroup-recovery").await.as_deref()
                     == Some("xgroup-recovery-member-second")

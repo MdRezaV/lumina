@@ -17,10 +17,11 @@ use crate::models::{AppSettings, GroupPick, LogLevel, ProxyGroup};
 
 const PROBE_INBOUND: &str = "lumina-health";
 const TIMEOUT: Duration = Duration::from_millis(1400);
-const HEALTHY_INTERVAL: Duration = Duration::from_secs(2);
-const BACKUP_REFRESH: Duration = Duration::from_secs(6);
+const FAILURE_RETRY: Duration = Duration::from_secs(1);
 const FRESH: Duration = Duration::from_secs(15);
 const BACKUPS: usize = 2;
+const LARGE_POOL: usize = 24;
+const FAILURE_SCAN_BUDGET: usize = 3;
 const PER_CORE_CONCURRENCY: usize = 6;
 static ACTIVE_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(12));
 static DISCOVERY_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(8));
@@ -346,7 +347,7 @@ impl HealthPlan {
                     id
                 })
                 .collect();
-            let best_answer = tag == "bal-auto";
+            let best_answer = tag.starts_with("bal-") || tag.starts_with("xgroup-");
             groups.push(Group {
                 tag: tag.to_string(),
                 url: url.clone(),
@@ -364,15 +365,14 @@ impl HealthPlan {
         if groups.is_empty() {
             return Ok(None);
         }
-        // Avoid having Xray's built-in observatory blast dozens/hundreds of
-        // concurrent probes for large bal-auto pools; supervise() probes in bounded batches.
-        if groups.iter().any(|g| g.best_answer && g.members.len() > 25) {
-            if let Some(obs) = config.get_mut("observatory").and_then(Value::as_object_mut) {
-                obs.insert(
-                    "subjectSelector".to_string(),
-                    json!(["lumina-unused-observatory-"]),
-                );
-            }
+        // supervise() owns path probing for every managed balancer. Leaving
+        // Xray's built-in observatory active would duplicate every probe,
+        // including hundreds of concurrent probes for large subscriptions.
+        if let Some(obs) = config.get_mut("observatory").and_then(Value::as_object_mut) {
+            obs.insert(
+                "subjectSelector".to_string(),
+                json!(["lumina-unused-observatory-"]),
+            );
         }
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))
             .and_then(|socket| socket.local_addr())
@@ -533,7 +533,7 @@ impl HealthPlan {
                 last_switch: None,
                 full_path_known,
                 path_selections,
-                best_answer: tag == "auto",
+                best_answer: tag == "auto" || tag.starts_with("group-"),
                 tolerance_ms,
             });
         }
@@ -810,6 +810,7 @@ pub(crate) async fn supervise(
     let mut benchmark_cycles: HashMap<String, (Instant, HashSet<usize>)> = HashMap::new();
     let mut active_benchmark: Option<usize> = None;
     let mut previous_policies: HashMap<String, BenchmarkPolicy> = HashMap::new();
+    let mut next_scan: HashMap<String, Instant> = HashMap::new();
     // A tag can be shared by groups using different probe destinations.
     let mut history: Vec<HashMap<usize, Evidence>> =
         (0..plan.groups.len()).map(|_| HashMap::new()).collect();
@@ -954,6 +955,12 @@ pub(crate) async fn supervise(
                 benchmark_cycles.remove(&group.tag);
             }
         }
+        let now = Instant::now();
+        // Honor the configured URL-test cadence. Healthy checks stay slow so
+        // idle sessions do not burn metered proxy traffic.
+        let healthy_interval =
+            Duration::from_secs(settings_interval_secs.unwrap_or(15).clamp(15, 300));
+        let scan_interval = healthy_interval;
         for (id, (group, evidence)) in plan.groups.iter_mut().zip(&history).enumerate() {
             let active = group.active;
             let Some(active) = active else {
@@ -977,7 +984,15 @@ pub(crate) async fn supervise(
                 }
                 continue;
             };
-            active_tests.push((id, active));
+            let active_sample = evidence.get(&active);
+            let active_interval = if active_sample.is_some_and(|sample| sample.failures > 0) {
+                FAILURE_RETRY
+            } else {
+                healthy_interval
+            };
+            if active_sample.is_none_or(|sample| sample.due(active_interval)) {
+                active_tests.push((id, active));
+            }
             let mut fresh: Vec<_> = group
                 .members
                 .iter()
@@ -988,43 +1003,49 @@ pub(crate) async fn supervise(
                 .collect();
             let policy = policies.get(&group.tag);
             fresh.sort_by(|a, b| compare_candidates(&evidence[a], &evidence[b], policy));
-            let suspect = evidence
-                .get(&active)
-                .is_some_and(|sample| sample.failures > 0);
-            for member in fresh.iter().take(BACKUPS).copied() {
-                if suspect {
-                    active_tests.push((id, member));
-                } else if evidence[&member].due(BACKUP_REFRESH) {
-                    backups.push((id, member));
+            let suspect = active_sample.is_some_and(|sample| sample.failures > 0);
+            if suspect {
+                for member in fresh.iter().take(BACKUPS).copied() {
+                    if evidence[&member].due(FAILURE_RETRY) {
+                        active_tests.push((id, member));
+                    }
                 }
             }
-            // Scan in order even when a candidate fails. Failed candidates
-            // receive exponential backoff, and a full pool cannot monopolize
-            // each tick or crowd out the active checks.
+            // Probe the active path continuously, but only discover promising
+            // standbys at a bounded rate. Without this pace, a large profile
+            // can keep the supervisor probing new servers every tick forever.
             let warming_up =
-                group.best_answer && evidence.len() < group.members.len().min(24);
+                group.best_answer && evidence.len() < group.members.len().min(LARGE_POOL);
+            let scan_due = next_scan.get(&group.tag).is_none_or(|due| *due <= now);
             let budget = if warming_up {
                 12
-            } else if fresh.len() < BACKUPS {
-                4
-            } else {
+            } else if suspect {
+                FAILURE_SCAN_BUDGET
+            } else if scan_due {
                 1
-            };
-            let healthy_refresh = if group.best_answer && group.members.len() > 24 {
-                Duration::from_secs(settings_interval_secs.unwrap_or(60).clamp(30, 300))
             } else {
-                FRESH
+                0
             };
+            if budget == 0 {
+                continue;
+            }
+            if !warming_up {
+                next_scan.insert(group.tag.clone(), now + scan_interval);
+            }
             let mut scheduled = 0;
             for _ in 0..group.members.len() {
                 let member = group.members[group.cursor];
                 group.cursor = (group.cursor + 1) % group.members.len();
                 if member == active
                     || evidence.get(&member).is_some_and(|sample| {
-                        let backoff = if sample.failures == 0 {
-                            healthy_refresh
-                        } else {
+                        let backoff = if sample.failures > 0 {
                             Duration::from_secs(2 << sample.failures.min(7))
+                        } else if suspect {
+                            // A failed active path needs a verified standby now,
+                            // not after the normal discovery interval.
+                            Duration::ZERO
+                        } else {
+                            scan_interval
                         };
                         !sample.due(backoff)
                     })
@@ -1218,13 +1239,17 @@ pub(crate) async fn supervise(
                 }
             }
         }
-        let suspect = plan.groups.iter().zip(&history).any(|(group, evidence)| {
-            group.active.is_some_and(|member| {
-                evidence
-                    .get(&member)
-                    .is_some_and(|sample| sample.failures == 1)
+        let max_active_failures = plan
+            .groups
+            .iter()
+            .zip(&history)
+            .filter_map(|(group, evidence)| {
+                let member = group.active?;
+                Some(evidence.get(&member).map_or(0, |sample| sample.failures))
             })
-        });
+            .max()
+            .unwrap_or(0);
+        let suspect = max_active_failures > 0;
         let manual_benchmark = context
             .as_ref()
             .is_some_and(|context| context.manual_benchmark_running.load(Ordering::Relaxed));
@@ -1263,7 +1288,12 @@ pub(crate) async fn supervise(
                     .filter(|member| {
                         *member != group.active.unwrap_or(usize::MAX)
                             && !cycle.1.contains(member)
-                            && history[id].get(member).is_some_and(Evidence::fresh)
+                            && history[id].get(member).is_some_and(|sample| {
+                                sample.failures == 0
+                                    && sample.sample.is_some_and(|at| {
+                                        at.elapsed() <= scan_interval.max(FRESH)
+                                    })
+                            })
                     })
                     .collect();
                 if candidates.is_empty() {
@@ -1289,14 +1319,18 @@ pub(crate) async fn supervise(
                 break;
             }
         }
-        if !suspect && !any_switched {
+        if !any_switched {
             let warming_up = plan.groups.iter().zip(&history).any(|(group, evidence)| {
-                group.best_answer && evidence.len() < group.members.len().min(24)
+                group.best_answer && evidence.len() < group.members.len().min(LARGE_POOL)
             });
-            let delay = if warming_up {
+            let delay = if suspect {
+                // Retry a failed active path quickly, then back off so an
+                // outage cannot turn recovery into a continuous scan.
+                Duration::from_secs(1u64 << max_active_failures.saturating_sub(1).min(4))
+            } else if warming_up {
                 Duration::from_millis(200)
             } else {
-                HEALTHY_INTERVAL
+                healthy_interval
             };
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
@@ -1660,6 +1694,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn large_xray_groups_leave_probing_to_the_paced_supervisor() {
+        let members: Vec<_> = (0..64)
+            .map(|id| format!("xgroup-test-member-{id}"))
+            .collect();
+        let mut outbounds: Vec<_> = members
+            .iter()
+            .map(|tag| {
+                json!({
+                    "tag": tag, "protocol": "http",
+                    "settings": { "servers": [{ "address": "127.0.0.1", "port": 8080 }] }
+                })
+            })
+            .collect();
+        outbounds.push(json!({ "tag": "api", "protocol": "freedom", "settings": {} }));
+        outbounds.push(json!({ "tag": "block", "protocol": "blackhole", "settings": {} }));
+        let mut config = json!({
+            "api": { "tag": "api", "services": ["StatsService"] },
+            "inbounds": [],
+            "outbounds": outbounds,
+            "observatory": {
+                "subjectSelector": ["xgroup-test-member-"],
+                "probeURL": "http://fixture.invalid/generate_204",
+                "probeInterval": "60s",
+                "enableConcurrency": true
+            },
+            "routing": {
+                "rules": [{ "type": "field", "network": "tcp,udp", "balancerTag": "xgroup-test" }],
+                "balancers": [{
+                    "tag": "xgroup-test", "selector": ["xgroup-test-member-"],
+                    "fallbackTag": "block", "strategy": { "type": "leastPing" }
+                }]
+            }
+        });
+        let plan = HealthPlan::attach_xray(&mut config).unwrap().unwrap();
+        assert_eq!(plan.groups.len(), 1);
+        assert_eq!(plan.groups[0].members.len(), 64);
+        assert!(plan.groups[0].best_answer);
+        assert_eq!(
+            config["observatory"]["subjectSelector"],
+            json!(["lumina-unused-observatory-"])
+        );
+    }
+
     #[tokio::test]
     async fn sing_box_prefers_a_measured_fast_healthy_standby() {
         use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -1699,6 +1777,7 @@ mod tests {
             speed_test_size_mb: 1,
             speed_test_limit: 2,
             speed_test_download_url: "http://fixture.invalid/__down?bytes={bytes}".into(),
+            url_test_interval_secs: 15,
             ..Default::default()
         };
         let group = ProxyGroup {
@@ -1749,7 +1828,7 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_secs(3)).await;
         primary.store(1, Ordering::Relaxed);
-        tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::time::timeout(Duration::from_secs(25), async {
             loop {
                 if controller.current("group-test").await.as_deref() == Some("fast") {
                     break;
@@ -1807,6 +1886,7 @@ mod tests {
             speed_test_size_mb: 1,
             speed_test_limit: 2,
             speed_test_download_url: "http://fixture.invalid/__down?bytes={bytes}".into(),
+            url_test_interval_secs: 15,
             ..Default::default()
         };
         let group = ProxyGroup {
@@ -1858,7 +1938,7 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_secs(3)).await;
         failure.store(1, Ordering::Relaxed);
-        tokio::time::timeout(Duration::from_secs(9), async {
+        tokio::time::timeout(Duration::from_secs(25), async {
             loop {
                 if controller.current("bal-id").await.as_deref() == Some("g-id-fast") {
                     break;
@@ -1931,6 +2011,7 @@ mod tests {
             speed_test_size_mb: 1,
             speed_test_limit: 2,
             speed_test_download_url: "http://fixture.invalid/__down?bytes={bytes}".into(),
+            url_test_interval_secs: 15,
             ..Default::default()
         };
         let group = ProxyGroup {
@@ -1982,7 +2063,7 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_secs(3)).await;
         failure.store(1, Ordering::Relaxed);
-        tokio::time::timeout(Duration::from_secs(9), async {
+        tokio::time::timeout(Duration::from_secs(25), async {
             loop {
                 if controller.current("bal-id").await.as_deref() == Some("g-id-fast") {
                     break;
@@ -2161,7 +2242,7 @@ mod tests {
         failure.store(1, Ordering::Relaxed);
         let failed_at = Instant::now();
         assert!(request().await.is_err());
-        tokio::time::timeout(Duration::from_secs(9), async {
+        tokio::time::timeout(Duration::from_secs(25), async {
             loop {
                 if request()
                     .await
@@ -2271,7 +2352,7 @@ mod tests {
         failure.store(1, Ordering::Relaxed);
         let failed_at = Instant::now();
         assert!(request().await.is_err());
-        tokio::time::timeout(Duration::from_secs(9), async {
+        tokio::time::timeout(Duration::from_secs(25), async {
             loop {
                 if request()
                     .await
@@ -2463,7 +2544,7 @@ mod tests {
         stalled.store(true, Ordering::Relaxed);
         let failure = Instant::now();
         assert!(run().await.is_err());
-        tokio::time::timeout(Duration::from_secs(7), async {
+        tokio::time::timeout(Duration::from_secs(25), async {
             loop {
                 if run()
                     .await
@@ -2570,7 +2651,7 @@ mod tests {
         let failed_at = Instant::now();
         let (a, b) = tokio::join!(succeeds("a.invalid"), succeeds("b.invalid"));
         assert!(!a && !b);
-        tokio::time::timeout(Duration::from_secs(7), async {
+        tokio::time::timeout(Duration::from_secs(25), async {
             loop {
                 let (a, b, fixed) = tokio::join!(
                     succeeds("a.invalid"),
@@ -2743,7 +2824,7 @@ mod tests {
         primary.store(1, Ordering::Relaxed);
         let failure = Instant::now();
         let mut failed_requests = 0;
-        tokio::time::timeout(Duration::from_secs(7), async {
+        tokio::time::timeout(Duration::from_secs(25), async {
             loop {
                 if request()
                     .await
