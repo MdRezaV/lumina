@@ -531,6 +531,34 @@ fn apply_chain_profile_hop(
     false
 }
 
+/// Selects and orders the candidate servers for the automatic best-server pool.
+pub(crate) fn select_auto_candidates<'a>(
+    nodes: &'a [ProxyNode],
+    settings: &AppSettings,
+) -> Vec<&'a ProxyNode> {
+    let mut candidates: Vec<&ProxyNode> = if let Some(ref cc) = settings.preferred_country {
+        let matched: Vec<&ProxyNode> = nodes
+            .iter()
+            .filter(|n| n.country_code.as_deref() == Some(cc.as_str()))
+            .collect();
+        if matched.is_empty() {
+            nodes.iter().collect()
+        } else {
+            matched
+        }
+    } else {
+        nodes.iter().collect()
+    };
+
+    candidates.sort_by_key(|n| (n.last_error.is_some(), n.latency_ms.unwrap_or(u32::MAX)));
+
+    if settings.max_active_servers > 0 {
+        candidates.truncate(settings.max_active_servers as usize);
+    }
+
+    candidates
+}
+
 pub fn generate_singbox_config(
     profile: &Profile,
     all_profiles: &[Profile],
@@ -621,26 +649,8 @@ pub fn generate_singbox_config(
         selector_outbounds.push("direct".to_string());
     }
 
-    // Filter candidates for the "auto" (urltest) group by country & max_active_servers
-    let mut auto_candidates: Vec<&ProxyNode> = if let Some(ref cc) = settings.preferred_country {
-        let matched: Vec<&ProxyNode> = profile
-            .nodes
-            .iter()
-            .filter(|n| n.country_code.as_deref() == Some(cc.as_str()))
-            .collect();
-        if matched.is_empty() {
-            profile.nodes.iter().collect()
-        } else {
-            matched
-        }
-    } else {
-        profile.nodes.iter().collect()
-    };
-
-    if settings.max_active_servers > 0 {
-        auto_candidates.sort_by_key(|n| n.latency_ms.unwrap_or(u32::MAX));
-        auto_candidates.truncate(settings.max_active_servers as usize);
-    }
+    // Filter candidates for the "auto" (urltest) group by country, latency, and max_active_servers
+    let auto_candidates = select_auto_candidates(&profile.nodes, settings);
 
     let auto_tags: Vec<String> = auto_candidates.into_iter().map(node_tag).collect();
 
@@ -1391,5 +1401,31 @@ mod tests {
             .iter()
             .filter(|inbound| inbound.get("listen").is_some())
             .all(|inbound| inbound["listen"] == "0.0.0.0"));
+    }
+
+    #[test]
+    fn auto_group_sorts_by_latency_even_without_limit_and_deprioritizes_errors() {
+        let mut profile = sample_profile();
+        profile.nodes[0].latency_ms = Some(250);
+        profile.nodes[1].latency_ms = Some(40);
+        let mut errored = profile.nodes[0].clone();
+        errored.id = "n3".into();
+        errored.latency_ms = Some(10);
+        errored.last_error = Some("Timeout".into());
+        profile.nodes.push(errored);
+
+        let settings = AppSettings {
+            auto_select: true,
+            max_active_servers: 0,
+            ..Default::default()
+        };
+        let cfg = generate_singbox_config(&profile, &[], &settings, &[], &[], None);
+        let auto = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "auto")
+            .expect("auto outbound");
+        assert_eq!(auto["outbounds"], json!(["node-n2", "node-n1", "node-n3"]));
     }
 }

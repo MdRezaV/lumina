@@ -137,6 +137,8 @@ struct Group {
     last_switch: Option<Instant>,
     full_path_known: bool,
     path_selections: Vec<(String, String)>,
+    best_answer: bool,
+    tolerance_ms: u32,
 }
 
 pub(crate) struct HealthPlan {
@@ -344,6 +346,7 @@ impl HealthPlan {
                     id
                 })
                 .collect();
+            let best_answer = tag == "bal-auto";
             groups.push(Group {
                 tag: tag.to_string(),
                 url: url.clone(),
@@ -354,10 +357,22 @@ impl HealthPlan {
                 last_switch: None,
                 full_path_known: true,
                 path_selections: Vec::new(),
+                best_answer,
+                tolerance_ms: 50,
             });
         }
         if groups.is_empty() {
             return Ok(None);
+        }
+        // Avoid having Xray's built-in observatory blast dozens/hundreds of
+        // concurrent probes for large bal-auto pools; supervise() probes in bounded batches.
+        if groups.iter().any(|g| g.best_answer && g.members.len() > 25) {
+            if let Some(obs) = config.get_mut("observatory").and_then(Value::as_object_mut) {
+                obs.insert(
+                    "subjectSelector".to_string(),
+                    json!(["lumina-unused-observatory-"]),
+                );
+            }
         }
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))
             .and_then(|socket| socket.local_addr())
@@ -504,6 +519,10 @@ impl HealthPlan {
                     id
                 })
                 .collect();
+            let tolerance_ms = out["tolerance"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(50);
             groups.push(Group {
                 tag: tag.to_string(),
                 url,
@@ -514,6 +533,8 @@ impl HealthPlan {
                 last_switch: None,
                 full_path_known,
                 path_selections,
+                best_answer: tag == "auto",
+                tolerance_ms,
             });
         }
         if groups.is_empty() {
@@ -814,9 +835,15 @@ pub(crate) async fn supervise(
                 }
             }
         }
-        let policies = match &context {
-            Some(context) => benchmark_policies(context).await,
-            None => HashMap::new(),
+        let (policies, settings_tolerance_ms, settings_interval_secs) = match &context {
+            Some(context) => {
+                let s = context.settings.lock().await;
+                let tol = s.url_test_tolerance_ms;
+                let interval = u64::from(s.url_test_interval_secs);
+                drop(s);
+                (benchmark_policies(context).await, Some(tol), Some(interval))
+            }
+            None => (HashMap::new(), None, None),
         };
         for (id, group) in plan.groups.iter().enumerate() {
             if previous_policies.get(&group.tag) != policies.get(&group.tag) {
@@ -933,7 +960,12 @@ pub(crate) async fn supervise(
                 if !control.supports_unselected() {
                     continue;
                 }
-                for _ in 0..group.members.len().min(4) {
+                let batch = if group.best_answer {
+                    group.members.len().min(12)
+                } else {
+                    group.members.len().min(4)
+                };
+                for _ in 0..batch {
                     let member = group.members[group.cursor];
                     group.cursor = (group.cursor + 1) % group.members.len();
                     if evidence
@@ -969,7 +1001,20 @@ pub(crate) async fn supervise(
             // Scan in order even when a candidate fails. Failed candidates
             // receive exponential backoff, and a full pool cannot monopolize
             // each tick or crowd out the active checks.
-            let budget = if fresh.len() < BACKUPS { 4 } else { 1 };
+            let warming_up =
+                group.best_answer && evidence.len() < group.members.len().min(24);
+            let budget = if warming_up {
+                12
+            } else if fresh.len() < BACKUPS {
+                4
+            } else {
+                1
+            };
+            let healthy_refresh = if group.best_answer && group.members.len() > 24 {
+                Duration::from_secs(settings_interval_secs.unwrap_or(60).clamp(30, 300))
+            } else {
+                FRESH
+            };
             let mut scheduled = 0;
             for _ in 0..group.members.len() {
                 let member = group.members[group.cursor];
@@ -977,7 +1022,7 @@ pub(crate) async fn supervise(
                 if member == active
                     || evidence.get(&member).is_some_and(|sample| {
                         let backoff = if sample.failures == 0 {
-                            FRESH
+                            healthy_refresh
                         } else {
                             Duration::from_secs(2 << sample.failures.min(7))
                         };
@@ -1052,25 +1097,76 @@ pub(crate) async fn supervise(
                     }
                     continue;
                 };
-                let Some(failures) = evidence.get(&current).map(|sample| sample.failures) else {
+                let Some(current_sample) = evidence.get(&current) else {
                     continue;
                 };
+                let failures = current_sample.failures;
                 let cooling_down = group.last_switch.is_some_and(|last| last.elapsed() < FRESH);
-                if failures < if cooling_down { 3 } else { 2 } {
-                    continue;
-                }
-                let best = group
-                    .members
-                    .iter()
-                    .copied()
-                    .filter(|member| {
-                        *member != current
-                            && verified.contains(&(id, *member))
-                            && evidence.get(member).is_some_and(Evidence::fresh)
-                    })
-                    .min_by(|a, b| {
-                        compare_candidates(&evidence[a], &evidence[b], policies.get(&group.tag))
-                    });
+                let unverified_failure =
+                    group.best_answer && current_sample.latency == 0.0 && failures >= 1;
+                let failover_needed =
+                    unverified_failure || failures >= if cooling_down { 3 } else { 2 };
+
+                let (best, switch_reason) = if failover_needed {
+                    let best = group
+                        .members
+                        .iter()
+                        .copied()
+                        .filter(|member| {
+                            *member != current
+                                && verified.contains(&(id, *member))
+                                && evidence.get(member).is_some_and(Evidence::fresh)
+                        })
+                        .min_by(|a, b| {
+                            compare_candidates(&evidence[a], &evidence[b], policies.get(&group.tag))
+                        });
+                    (
+                        best,
+                        format!("after {failures} failed HTTP probes"),
+                    )
+                } else if !active
+                    && group.best_answer
+                    && failures == 0
+                    && current_sample.latency > 0.0
+                    && group
+                        .last_switch
+                        .is_none_or(|last| last.elapsed() >= FRESH)
+                {
+                    let tolerance =
+                        f64::from(settings_tolerance_ms.unwrap_or(group.tolerance_ms));
+                    let best = group
+                        .members
+                        .iter()
+                        .copied()
+                        .filter(|member| {
+                            *member != current
+                                && evidence.get(member).is_some_and(|sample| {
+                                    sample.failures == 0
+                                        && sample.latency > 0.0
+                                        && sample
+                                            .sample
+                                            .is_some_and(|at| at.elapsed() <= FRESH * 2)
+                                })
+                        })
+                        .min_by(|a, b| {
+                            compare_candidates(&evidence[a], &evidence[b], policies.get(&group.tag))
+                        })
+                        .filter(|best| {
+                            evidence[best].score() + tolerance < current_sample.score()
+                        });
+                    let reason = best
+                        .map(|b| {
+                            format!(
+                                "for lower latency ({:.0} ms vs {:.0} ms)",
+                                evidence[&b].score(),
+                                current_sample.score()
+                            )
+                        })
+                        .unwrap_or_default();
+                    (best, reason)
+                } else {
+                    (None, String::new())
+                };
                 let Some(best) = best else { continue };
                 // A stop or config replacement aborts this task. Avoid sitting
                 // behind a lifecycle operation holding the old credentials.
@@ -1091,9 +1187,20 @@ pub(crate) async fn supervise(
                     state
                         .live_choices
                         .insert(group.tag.clone(), next_tag.clone());
-                    push_log(&mut state, Some(&events), LogLevel::Info, "health",
-                        format!("{} switched from {} to {} after {} failed HTTP probes (switch took {} ms)",
-                            group.tag, current_tag, next_tag, failures, started.elapsed().as_millis()));
+                    push_log(
+                        &mut state,
+                        Some(&events),
+                        LogLevel::Info,
+                        "health",
+                        format!(
+                            "{} switched from {} to {} {} (switch took {} ms)",
+                            group.tag,
+                            current_tag,
+                            next_tag,
+                            switch_reason,
+                            started.elapsed().as_millis()
+                        ),
+                    );
                 }
             }
             if !switched.is_empty() {
@@ -1183,8 +1290,16 @@ pub(crate) async fn supervise(
             }
         }
         if !suspect && !any_switched {
+            let warming_up = plan.groups.iter().zip(&history).any(|(group, evidence)| {
+                group.best_answer && evidence.len() < group.members.len().min(24)
+            });
+            let delay = if warming_up {
+                Duration::from_millis(200)
+            } else {
+                HEALTHY_INTERVAL
+            };
             tokio::select! {
-                _ = tokio::time::sleep(HEALTHY_INTERVAL) => {}
+                _ = tokio::time::sleep(delay) => {}
                 _ = activity.notified() => {}
             }
         }
@@ -2699,5 +2814,149 @@ mod tests {
             task.abort()
         }
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[tokio::test]
+    async fn sing_box_auto_switches_to_fastest_healthy_server() {
+        let Some(bin) = std::env::var_os("LUMINA_TEST_SING_BOX") else {
+            return;
+        };
+        let slow_mode = Arc::new(AtomicU8::new(3)); // 80ms delay + 204
+        let fast_mode = Arc::new(AtomicU8::new(0)); // immediate 204
+        let (slow_port, slow_task) = fixture_proxy(slow_mode).await;
+        let (fast_port, fast_task) = fixture_proxy(fast_mode).await;
+        let public = free_port();
+        let mut api = free_port();
+        while api == public {
+            api = free_port();
+        }
+        let data = std::env::temp_dir().join(format!("lumina-auto-best-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&data).unwrap();
+        let config = json!({
+            "log": { "level": "error" },
+            "inbounds": [{ "type": "mixed", "listen": "127.0.0.1", "listen_port": public, "tag": "mixed-in" }],
+            "outbounds": [
+                { "type": "http", "server": "127.0.0.1", "server_port": slow_port, "tag": "node-slow" },
+                { "type": "http", "server": "127.0.0.1", "server_port": fast_port, "tag": "node-fast" },
+                { "type": "selector", "outbounds": ["auto", "node-slow", "node-fast"], "tag": "proxy", "default": "auto" },
+                { "type": "urltest", "outbounds": ["node-slow", "node-fast"], "tag": "auto",
+                  "url": "http://fixture.invalid/generate_204", "interval": "60s", "tolerance": 20 }
+            ],
+            "route": { "rules": [], "final": "proxy" },
+            "experimental": { "clash_api": { "external_controller": format!("127.0.0.1:{api}") } }
+        });
+        let settings = AppSettings {
+            clash_api_port: api,
+            custom_core_path: Some(bin.to_string_lossy().into()),
+            url_test_tolerance_ms: 20,
+            ..Default::default()
+        };
+        let core: SharedCore = Arc::new(Mutex::new(CoreState::default()));
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        start_core(
+            &core,
+            &events,
+            &data,
+            &settings,
+            config,
+            "fixture".into(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let control = Control::new(api, core.lock().await.clash_secret.clone().unwrap());
+        tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                if control.current("auto").await.as_deref() == Some("node-fast") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("auto should switch from healthy slow node to fastest node");
+        stop_core(&core, &events, None).await.unwrap();
+        slow_task.abort();
+        fast_task.abort();
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[tokio::test]
+    async fn xray_auto_balancer_switches_to_fastest_healthy_server() {
+        let Some(bin) = std::env::var_os("LUMINA_TEST_XRAY") else {
+            return;
+        };
+        let slow_mode = Arc::new(AtomicU8::new(3)); // 80ms delay + 204
+        let fast_mode = Arc::new(AtomicU8::new(0)); // immediate 204
+        let (slow_port, slow_task) = fixture_proxy(slow_mode).await;
+        let (fast_port, fast_task) = fixture_proxy(fast_mode).await;
+        let public = free_port();
+        let mut api = free_port();
+        while api == public {
+            api = free_port();
+        }
+        let folder =
+            std::env::temp_dir().join(format!("lumina-xray-auto-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let config = json!({
+            "log": { "loglevel": "error" }, "api": { "tag": "api", "services": ["StatsService"] }, "stats": {},
+            "inbounds": [
+                { "tag": "api", "listen": "127.0.0.1", "port": api, "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1" } },
+                { "tag": "http-in", "listen": "127.0.0.1", "port": public, "protocol": "http", "settings": {} }
+            ],
+            "outbounds": [
+                { "tag": "g-auto-slow", "protocol": "http", "settings": { "servers": [{ "address": "127.0.0.1", "port": slow_port }] } },
+                { "tag": "g-auto-fast", "protocol": "http", "settings": { "servers": [{ "address": "127.0.0.1", "port": fast_port }] } },
+                { "tag": "api", "protocol": "freedom", "settings": {} },
+                { "tag": "block", "protocol": "blackhole", "settings": {} }
+            ],
+            "observatory": { "subjectSelector": ["lumina-unused-observatory-"], "probeURL": "http://fixture.invalid/generate_204", "probeInterval": "60s", "enableConcurrency": true },
+            "routing": {
+                "rules": [
+                    { "type": "field", "inboundTag": ["api"], "outboundTag": "api" },
+                    { "type": "field", "network": "tcp,udp", "balancerTag": "bal-auto" }
+                ],
+                "balancers": [{ "tag": "bal-auto", "selector": ["g-auto-"], "fallbackTag": "block", "strategy": { "type": "leastPing" } }]
+            }
+        });
+        let settings = AppSettings {
+            core_type: crate::models::CoreType::Xray,
+            clash_api_port: api,
+            custom_xray_path: Some(bin.to_string_lossy().into()),
+            url_test_tolerance_ms: 20,
+            ..Default::default()
+        };
+        let core: SharedCore = Arc::new(Mutex::new(CoreState::default()));
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        start_core(
+            &core,
+            &events,
+            &folder,
+            &settings,
+            config,
+            "fixture".into(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let control = Control::new_xray(api);
+        tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                if control.current("bal-auto").await.as_deref() == Some("g-auto-fast") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("xray bal-auto should pick the fastest healthy server");
+        stop_core(&core, &events, None).await.unwrap();
+        slow_task.abort();
+        fast_task.abort();
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

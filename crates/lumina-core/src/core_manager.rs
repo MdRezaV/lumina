@@ -814,6 +814,15 @@ pub async fn start_core(
                 .as_ref()
                 .is_some_and(|previous| previous.matches(&proposed))
         {
+            if state.connection.active_profile_id.as_deref() != Some(proposed.profile_id.as_str())
+                || state.connection.active_node_id != proposed.node_id
+                || state.connection.active_node_name != proposed.node_name
+            {
+                state.connection.active_profile_id = Some(proposed.profile_id);
+                state.connection.active_node_id = proposed.node_id;
+                state.connection.active_node_name = proposed.node_name;
+                emit_status(&state, events);
+            }
             return Ok(());
         }
         (
@@ -847,6 +856,9 @@ pub async fn start_core(
         let old = describe(&previous.config);
         let next = describe(&proposed.config);
         retained.retain(|group, member| {
+            if group == "auto" || group == "bal-auto" {
+                return false;
+            }
             let (Some((old_kind, old_default, _)), Some((kind, default, members))) =
                 (old.get(group), next.get(group))
             else {

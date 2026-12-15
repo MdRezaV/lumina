@@ -762,6 +762,24 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
             setGroups((prev) => (groupsEqual(prev, next) ? prev : next));
           })
           .catch(() => {});
+        if (settingsRef.current.autoSelect) {
+          api
+            .getActiveAutoNode()
+            .then((node) => {
+              setResolvedAutoNode((prev) => {
+                if (
+                  prev?.profileId === node?.profileId &&
+                  prev?.nodeId === node?.nodeId &&
+                  prev?.name === node?.name &&
+                  prev?.latencyMs === node?.latencyMs
+                ) {
+                  return prev;
+                }
+                return node;
+              });
+            })
+            .catch(() => {});
+        }
       }, 100);
     };
     const unlisteners: (() => void)[] = [
@@ -1005,13 +1023,20 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       }
     };
     poll();
-    const intervalMs = settings.lowPowerMode ? 12000 : 4000;
+    const intervalMs =
+      resolvedAutoNode == null ? 1000 : settings.lowPowerMode ? 12000 : 4000;
     const id = setInterval(poll, intervalMs);
     return () => {
       cancelled = true;
       clearInterval(id);
     };
-  }, [connection.status, connection.activeGroupId, settings.autoSelect, settings.lowPowerMode]);
+  }, [
+    connection.status,
+    connection.activeGroupId,
+    settings.autoSelect,
+    settings.lowPowerMode,
+    resolvedAutoNode == null,
+  ]);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? null,
@@ -1156,15 +1181,24 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       await api.selectProxyNode(profileId, nodeId);
       const isAuto = nodeId === "auto";
       setSettings((prev) => ({ ...prev, autoSelect: isAuto }));
-      if (!isAuto) {
+      setActiveGroupId(null);
+      setConnection((prev) => ({
+        ...prev,
+        activeGroupId: null,
+        activeGroupName: null,
+      }));
+      if (isAuto) {
+        setResolvedAutoNode(null);
+      } else {
         setProfiles((prev) =>
           prev.map((p) =>
             p.id === profileId ? { ...p, activeNodeId: nodeId } : p
           )
         );
       }
+      void refreshSetups().catch(() => {});
     },
-    []
+    [refreshSetups]
   );
 
   function normalizeLatencyResult(raw: unknown): LatencyTestResult {

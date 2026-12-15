@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-use crate::config_gen::{effective_listen_addr, node_tag};
+use crate::config_gen::{effective_listen_addr, node_tag, select_auto_candidates};
 use crate::models::{
     AppSettings, ChainMode, ChainStatus, CoreLogLevel, GroupKind, GroupPlan, Ipv6Mode, Profile,
     ProxyMode, ProxyNode, ProxyProtocol, RegionPreset, RouteRule, RuleAction, RuleMatchType,
@@ -410,6 +410,7 @@ pub fn generate_xray_config(
     groups: &[GroupPlan],
     active_group_id: Option<&str>,
 ) -> Result<Value, String> {
+    let mut auto_group_plan: Option<XrayGroupPlan> = None;
     let active_node = match group_node {
         // A group points at one of its servers: that server carries the traffic.
         Some(node) => {
@@ -422,33 +423,63 @@ pub fn generate_xray_config(
             node.clone()
         }
         None => {
-            let node = profile
-                .active_node_id
-                .as_ref()
-                .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
-                .filter(|n| is_xray_supported(n))
-                .or_else(|| profile.nodes.iter().find(|n| is_xray_supported(n)))
-                .ok_or_else(|| {
-                    "No Xray-compatible nodes found in active profile (Hysteria2/TUIC require sing-box)."
-                        .to_string()
-                })?;
+            if group.is_none() && active_group_id.is_none() && settings.auto_select {
+                let supported: Vec<ProxyNode> = profile
+                    .nodes
+                    .iter()
+                    .filter(|n| is_xray_supported(n))
+                    .cloned()
+                    .collect();
+                if supported.is_empty() {
+                    return Err(
+                        "No Xray-compatible nodes found in active profile (Hysteria2/TUIC require sing-box)."
+                            .to_string(),
+                    );
+                }
+                let candidates: Vec<ProxyNode> = select_auto_candidates(&supported, settings)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                let first = candidates[0].clone();
+                if candidates.len() > 1 {
+                    auto_group_plan = Some(XrayGroupPlan {
+                        id: "auto".to_string(),
+                        kind: GroupKind::UrlTest,
+                        members: candidates,
+                        active_node: None,
+                    });
+                }
+                first
+            } else {
+                let node = profile
+                    .active_node_id
+                    .as_ref()
+                    .and_then(|id| profile.nodes.iter().find(|n| &n.id == id))
+                    .filter(|n| is_xray_supported(n))
+                    .or_else(|| profile.nodes.iter().find(|n| is_xray_supported(n)))
+                    .ok_or_else(|| {
+                        "No Xray-compatible nodes found in active profile (Hysteria2/TUIC require sing-box)."
+                            .to_string()
+                    })?;
 
-            // If the user explicitly selected an unsupported node while auto_select is off, tell them clearly
-            if !settings.auto_select {
-                if let Some(selected_id) = &profile.active_node_id {
-                    if let Some(selected) = profile.nodes.iter().find(|n| &n.id == selected_id) {
-                        if !is_xray_supported(selected) {
-                            return Err(format!(
-                                "Node '{}' uses {:?}, which is not supported by Xray core. Switch to sing-box core or select another node.",
-                                selected.name, selected.protocol
-                            ));
+                // If the user explicitly selected an unsupported node while auto_select is off, tell them clearly
+                if !settings.auto_select {
+                    if let Some(selected_id) = &profile.active_node_id {
+                        if let Some(selected) = profile.nodes.iter().find(|n| &n.id == selected_id) {
+                            if !is_xray_supported(selected) {
+                                return Err(format!(
+                                    "Node '{}' uses {:?}, which is not supported by Xray core. Switch to sing-box core or select another node.",
+                                    selected.name, selected.protocol
+                                ));
+                            }
                         }
                     }
                 }
+                node.clone()
             }
-            node.clone()
         }
     };
+    let effective_group = group.or(auto_group_plan.as_ref());
 
     let listen_addr = effective_listen_addr(settings.allow_lan, &settings.proxy_listen_host);
 
@@ -588,7 +619,7 @@ pub fn generate_xray_config(
 
     // Xray can select complete outbound paths. For Extra Security, each
     // candidate is the exit with a different, explicitly bound entry hop.
-    let balancer = group.filter(|group| {
+    let balancer = effective_group.filter(|group| {
         group.kind != GroupKind::Select
             || group
                 .members
@@ -1351,5 +1382,73 @@ mod tests {
             dns_hosts.get("lumina-vless-n-cgnat").map(String::as_str),
             Some("100.64.0.1")
         );
+    }
+
+    #[test]
+    fn generates_auto_balancer_when_auto_select_enabled_with_multiple_nodes() {
+        let mut profile = sample_profile();
+        let mut fast = profile.nodes[0].clone();
+        fast.id = "n-fast".into();
+        fast.name = "Fast DE".into();
+        fast.country_code = Some("DE".into());
+        fast.latency_ms = Some(35);
+        fast.uuid_or_password = "37ec4a68-c6fa-4a16-8dad-6e1033d2bb80".into();
+        fast.tls.reality_public_key = None;
+        fast.tls.reality_short_id = None;
+        fast.flow = None;
+
+        profile.nodes[0].latency_ms = Some(220);
+        profile.nodes[0].country_code = Some("DE".into());
+        profile.nodes[0].uuid_or_password = "37ec4a68-c6fa-4a16-8dad-6e1033d2bb80".into();
+        profile.nodes[0].tls.reality_public_key = None;
+        profile.nodes[0].tls.reality_short_id = None;
+        profile.nodes[0].flow = None;
+
+        let mut us = fast.clone();
+        us.id = "n-us".into();
+        us.name = "US".into();
+        us.country_code = Some("US".into());
+        us.latency_ms = Some(20);
+
+        profile.nodes.push(fast);
+        profile.nodes.push(us);
+        profile.active_node_id = Some("n1".into());
+
+        let settings = AppSettings {
+            core_type: CoreType::Xray,
+            auto_select: true,
+            preferred_country: Some("DE".into()),
+            max_active_servers: 2,
+            ..Default::default()
+        };
+
+        let cfg = generate_xray_config(
+            &profile,
+            std::slice::from_ref(&profile),
+            &settings,
+            &[],
+            None,
+            None,
+            &[],
+            None,
+        )
+        .expect("should build auto balancer for xray");
+
+        let balancers = cfg["routing"]["balancers"].as_array().unwrap();
+        assert_eq!(balancers[0]["tag"], "bal-auto");
+        assert_eq!(balancers[0]["strategy"]["type"], "leastPing");
+        assert_eq!(balancers[0]["selector"], json!(["g-auto-"]));
+
+        let outbounds = cfg["outbounds"].as_array().unwrap();
+        let auto_tags: Vec<&str> = outbounds
+            .iter()
+            .filter_map(|o| o["tag"].as_str())
+            .filter(|t| t.starts_with("g-auto-"))
+            .collect();
+        // Preferred country DE excludes US (and Hy2 n2 is unsupported by Xray),
+        // ordered fastest-first.
+        assert_eq!(auto_tags, vec!["g-auto-n-fast", "g-auto-n1"]);
+        let default_rule = cfg["routing"]["rules"].as_array().unwrap().last().unwrap();
+        assert_eq!(default_rule["balancerTag"], "bal-auto");
     }
 }

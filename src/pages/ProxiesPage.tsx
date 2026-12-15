@@ -222,6 +222,7 @@ export function ProxiesPage() {
   const {
     activeProfile,
     activeNode,
+    connection,
     settings,
     resolvedAutoNodeName,
     pingingAll,
@@ -611,7 +612,11 @@ export function ProxiesPage() {
           <button
             type="button"
             aria-pressed={settings.autoSelect}
-            onClick={() => selectProxyNode(activeProfile.id, "auto")}
+            onClick={() =>
+              void selectProxyNode(activeProfile.id, "auto").catch((err) =>
+                showToast(String(err), "error")
+              )
+            }
             className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
               settings.autoSelect
                 ? "border-primary bg-primary/5"
@@ -635,7 +640,9 @@ export function ProxiesPage() {
               <div className="mt-0.5 truncate text-[12px] text-muted-foreground">
                 {settings.autoSelect && resolvedAutoNodeName
                   ? `Carrying traffic through ${resolvedAutoNodeName}`
-                  : "Picks the server that answers fastest"}
+                  : settings.autoSelect && connection.status === "connected"
+                    ? "Selecting fastest server..."
+                    : "Picks the server that answers fastest"}
               </div>
             </div>
 
