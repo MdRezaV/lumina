@@ -4,209 +4,121 @@
 
 @custom-variant dark (&:is(.dark *, .black *));
 
-/* ==========================================================================
-   Lumina design tokens
-
-   The product is a network instrument: a control surface for a proxy tunnel.
-   The palette is a warm graphite (never pure grey-blue) so the single azure
-   accent stays the only chromatic element on screen. Success, warning and
-   danger are reserved for state and never used for decoration.
-
-   The accent comes in two weights. `--primary` is the fill of a control and
-   carries a white label, so it is deep enough to hold white text. The accent
-   used as text or as an icon on a surface is `--primary-strong`, which is
-   light enough to read on the dark themes. One colour cannot do both jobs:
-   a fill needs a relative luminance of 0.183 or less, text on a surface
-   needs 0.200 or more.
-   ========================================================================== */
+/* A cool neutral shell with separate control, traffic and health colors. */
+@font-face {
+  font-family: Manrope;
+  src: url("@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
 
 :root,
 html.light {
   color-scheme: light;
-
-  --background: #f4f4f3;
-  --foreground: #1a1918;
+  --background: #f5f7fb;
+  --foreground: #172137;
   --card: #ffffff;
-  --card-foreground: #1a1918;
   --popover: #ffffff;
-  --popover-foreground: #1a1918;
-  --primary: #1e4bb8;
+  --primary: #414fce;
   --primary-foreground: #ffffff;
-  --primary-strong: #1e4bb8;
-  --primary-soft: rgba(30, 75, 184, 0.12);
-  --primary-soft-foreground: #1a44ac;
-  --secondary: #e9e9e7;
-  --secondary-foreground: #1a1918;
-  --muted: #eeeef0;
-  --muted-foreground: #5f5d5a;
-  --accent: #e6e6e4;
-  --accent-foreground: #1a1918;
-  --destructive: #b32d33;
-  --destructive-foreground: #ffffff;
-  --border: rgba(24, 23, 21, 0.11);
-  --input: rgba(24, 23, 21, 0.16);
-  --ring: #1e4bb8;
-
-  --chart-1: #1e4bb8;
-  --chart-2: #2f9e6e;
-  --chart-3: #c4841d;
-  --chart-4: #cf3b41;
-  --chart-5: #6d6960;
-
-  --sidebar: #ebebe9;
-  --sidebar-foreground: #1a1918;
-  --sidebar-primary: #1e4bb8;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #e0e0de;
-  --sidebar-accent-foreground: #1a1918;
-  --sidebar-border: rgba(24, 23, 21, 0.1);
-  --sidebar-ring: #1e4bb8;
-
-  /* Application surfaces */
-  --app-canvas: #f4f4f3;
-  --app-panel: #ffffff;
-  --app-rail: #ebebe9;
-  --app-rail-foreground: #1a1918;
-  --app-hairline: rgba(24, 23, 21, 0.11);
-  --app-hairline-strong: rgba(24, 23, 21, 0.2);
-  --app-elevated: #ffffff;
-  --app-overlay: rgba(28, 26, 22, 0.42);
-  --app-field: rgba(24, 23, 21, 0.035);
-
-  /* Status */
-  --status-success: #116a3d;
-  --status-success-soft: rgba(17, 106, 61, 0.1);
-  --status-warning: #8f4f07;
-  --status-warning-soft: rgba(143, 79, 7, 0.1);
-  --status-danger: #b32d33;
-  --status-danger-soft: rgba(179, 45, 51, 0.1);
-  --status-idle: #6f6a61;
-
+  --primary-strong: #3948c2;
+  --primary-soft: #e7eaff;
+  --primary-soft-foreground: #343eae;
+  --secondary: #e8edf5;
+  --muted: #eef1f7;
+  --muted-foreground: #53617a;
+  --accent: #e6ebf4;
+  --border: rgba(29, 47, 84, 0.13);
+  --input: rgba(29, 47, 84, 0.19);
+  --ring: #4556dc;
+  --sidebar: #eef2f9;
+  --app-hairline-strong: rgba(29, 47, 84, 0.25);
+  --app-overlay: rgba(15, 23, 42, 0.42);
+  --app-field: rgba(29, 47, 84, 0.035);
+  --status-success: #057463;
+  --status-warning: #92530a;
+  --status-danger: #b53147;
+  --status-idle: #68748c;
+  --traffic-down: #007d77;
+  --traffic-up: #6552c8;
   --radius: 0.625rem;
 }
 
-html.dark {
+html.dark,
+html.black {
   color-scheme: dark;
-
-  --background: #131211;
-  --foreground: #efede8;
-  --card: #1b1a18;
-  --card-foreground: #efede8;
-  --popover: #201f1d;
-  --popover-foreground: #efede8;
-  --primary: #2563eb;
+  --background: #10131b;
+  --foreground: #f1f4fc;
+  --card: #191e29;
+  --popover: #212736;
+  --primary: #505bd5;
   --primary-foreground: #ffffff;
-  --primary-strong: #60a5fa;
-  --primary-soft: rgba(96, 165, 250, 0.16);
-  --primary-soft-foreground: #a9cdff;
-  --secondary: #262421;
-  --secondary-foreground: #efede8;
-  --muted: #221f1d;
-  --muted-foreground: #9c978e;
-  --accent: #2c2926;
-  --accent-foreground: #f6f3ee;
-  --destructive: #f2555a;
-  --destructive-foreground: #ffffff;
-  --border: rgba(239, 237, 232, 0.09);
-  --input: rgba(239, 237, 232, 0.13);
-  --ring: #7cb3ff;
-
-  --chart-1: #60a5fa;
-  --chart-2: #3fcf8e;
-  --chart-3: #e8a33d;
-  --chart-4: #f2555a;
-  --chart-5: #9c978e;
-
-  --sidebar: #0e0d0c;
-  --sidebar-foreground: #efede8;
-  --sidebar-primary: #2563eb;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #262421;
-  --sidebar-accent-foreground: #f6f3ee;
-  --sidebar-border: rgba(239, 237, 232, 0.07);
-  --sidebar-ring: #7cb3ff;
-
-  --app-canvas: #131211;
-  --app-panel: #1b1a18;
-  --app-rail: #0e0d0c;
-  --app-rail-foreground: #efede8;
-  --app-hairline: rgba(239, 237, 232, 0.09);
-  --app-hairline-strong: rgba(239, 237, 232, 0.19);
-  --app-elevated: #201f1d;
-  --app-overlay: rgba(8, 8, 7, 0.68);
-  --app-field: rgba(239, 237, 232, 0.045);
-
-  --status-success: #3fcf8e;
-  --status-success-soft: rgba(63, 207, 142, 0.12);
-  --status-warning: #e8a33d;
-  --status-warning-soft: rgba(232, 163, 61, 0.12);
-  --status-danger: #f2555a;
-  --status-danger-soft: rgba(242, 85, 90, 0.12);
-  --status-idle: #6f6b65;
+  --primary-strong: #a6afff;
+  --primary-soft: #282f52;
+  --primary-soft-foreground: #c4cbff;
+  --secondary: #262e3e;
+  --muted: #232a38;
+  --muted-foreground: #a2afc5;
+  --accent: #2b3344;
+  --border: rgba(197, 211, 247, 0.12);
+  --input: rgba(197, 211, 247, 0.18);
+  --ring: #a5b4ff;
+  --sidebar: #141822;
+  --app-hairline-strong: rgba(197, 211, 247, 0.25);
+  --app-overlay: rgba(4, 7, 14, 0.68);
+  --app-field: rgba(197, 211, 247, 0.04);
+  --status-success: #57dfbb;
+  --status-warning: #ffc06c;
+  --status-danger: #ff8699;
+  --status-idle: #8290aa;
+  --traffic-down: #4bd4c5;
+  --traffic-up: #ae9bff;
 }
 
 html.black {
-  color-scheme: dark;
-
   --background: #000000;
-  --foreground: #f2f0eb;
-  --card: #0d0d0c;
-  --card-foreground: #f2f0eb;
-  --popover: #131312;
-  --popover-foreground: #f2f0eb;
-  --primary: #2563eb;
-  --primary-foreground: #ffffff;
-  --primary-strong: #60a5fa;
-  --primary-soft: rgba(96, 165, 250, 0.18);
-  --primary-soft-foreground: #a9cdff;
-  --secondary: #1e1d1b;
-  --secondary-foreground: #f2f0eb;
-  --muted: #171615;
-  --muted-foreground: #8e8981;
-  --accent: #232120;
-  --accent-foreground: #f7f4ef;
-  --destructive: #ff5f63;
-  --destructive-foreground: #ffffff;
-  --border: rgba(242, 240, 235, 0.1);
-  --input: rgba(242, 240, 235, 0.14);
-  --ring: #7cb3ff;
-
-  --chart-1: #60a5fa;
-  --chart-2: #3fcf8e;
-  --chart-3: #e8a33d;
-  --chart-4: #ff5f63;
-  --chart-5: #8e8981;
-
   --sidebar: #000000;
-  --sidebar-foreground: #f2f0eb;
-  --sidebar-primary: #2563eb;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #1e1d1b;
-  --sidebar-accent-foreground: #f7f4ef;
-  --sidebar-border: rgba(242, 240, 235, 0.08);
-  --sidebar-ring: #7cb3ff;
+  --card: #0c0d10;
+  --popover: #15161b;
+  --secondary: #1e2027;
+  --muted: #17181d;
+  --accent: #22252d;
+  --primary-soft: #1b203b;
+}
 
-  --app-canvas: #000000;
-  --app-panel: #0d0d0c;
-  --app-rail: #000000;
-  --app-rail-foreground: #f2f0eb;
-  --app-hairline: rgba(242, 240, 235, 0.1);
-  --app-hairline-strong: rgba(242, 240, 235, 0.2);
-  --app-elevated: #131312;
-  --app-overlay: rgba(0, 0, 0, 0.78);
-  --app-field: rgba(242, 240, 235, 0.05);
-
-  --status-success: #3fcf8e;
-  --status-success-soft: rgba(63, 207, 142, 0.12);
-  --status-warning: #e8a33d;
-  --status-warning-soft: rgba(232, 163, 61, 0.12);
-  --status-danger: #ff5f63;
-  --status-danger-soft: rgba(255, 95, 99, 0.12);
-  --status-idle: #6b6760;
+:root {
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --accent-foreground: var(--foreground);
+  --destructive: var(--status-danger);
+  --destructive-foreground: var(--primary-foreground);
+  --chart-1: var(--primary-strong);
+  --chart-2: var(--status-success);
+  --chart-3: var(--status-warning);
+  --chart-4: var(--status-danger);
+  --chart-5: var(--muted-foreground);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+  --app-canvas: var(--background);
+  --app-panel: var(--card);
+  --app-rail: var(--sidebar);
+  --app-rail-foreground: var(--foreground);
+  --app-hairline: var(--border);
+  --app-elevated: var(--popover);
+  --status-success-soft: color-mix(in srgb, var(--status-success) 11%, transparent);
+  --status-warning-soft: color-mix(in srgb, var(--status-warning) 11%, transparent);
+  --status-danger-soft: color-mix(in srgb, var(--status-danger) 11%, transparent);
 }
 
 @theme inline {
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+  --font-sans: Manrope, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
     Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
     "Liberation Mono", "DejaVu Sans Mono", monospace;
@@ -224,6 +136,8 @@ html.black {
   --color-chart-4: var(--chart-4);
   --color-chart-3: var(--chart-3);
   --color-chart-2: var(--chart-2);
+  --color-download: var(--traffic-down);
+  --color-upload: var(--traffic-up);
   --color-chart-1: var(--chart-1);
   --color-ring: var(--ring);
   --color-input: var(--input);
@@ -315,6 +229,8 @@ html.black {
     font-variant-numeric: tabular-nums;
   }
 
+  button:enabled, [role="button"]:not([aria-disabled=true]) { cursor: pointer; }
+
   button,
   a,
   input,
@@ -349,20 +265,33 @@ html.black {
     border-top: 1px solid var(--app-hairline);
   }
 
-  .gauge-ticks {
-    background-image: repeating-conic-gradient(
-      from 0deg,
-      var(--app-hairline-strong) 0deg 0.5deg,
-      transparent 0.5deg 6deg
-    );
-  }
 }
 
-/* The rail gives a little back on small desktops and tablets. */
-@media (min-width: 768px) and (max-width: 1279px) {
-  [data-slot="sidebar-wrapper"] {
-    --sidebar-width: 232px !important;
-  }
+/* The connection control is the vanishing point of the tunnel lines. */
+.tunnel-stage {
+  background: radial-gradient(ellipse at 82% 54%,
+      color-mix(in srgb, var(--tunnel-color) 14%, transparent), transparent 57%),
+    var(--card);
+}
+
+.tunnel-switch {
+  color: var(--tunnel-color);
+  background: color-mix(in srgb, var(--tunnel-color) 9%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--tunnel-color) 68%, transparent);
+  box-shadow: 0 0 0 6px var(--card),
+              0 0 0 7px color-mix(in srgb, var(--tunnel-color) 40%, transparent),
+              0 0 0 13px color-mix(in srgb, var(--tunnel-color) 10%, transparent),
+              0 0 36px color-mix(in srgb, var(--tunnel-color) 18%, transparent);
+}
+
+.tunnel-switch:hover:enabled {
+  background: color-mix(in srgb, var(--tunnel-color) 18%, var(--card));
+}
+
+[data-slot="select-value"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Scrollbars: thin, quiet, and only visible against their own track. */

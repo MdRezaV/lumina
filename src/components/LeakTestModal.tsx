@@ -9,7 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { api } from "@/lib/tauri"
+import { useLumina } from "@/store/useLuminaStore"
 import type { LeakTestResult } from "@/types/lumina"
 
 async function probeWebRtcCandidates(): Promise<string[]> {
@@ -66,6 +66,7 @@ export function LeakTestModal({
   onOpenChange: (open: boolean) => void;
   setupId?: string;
 }) {
+  const { runLeakTest } = useLumina();
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<LeakTestResult | null>(null);
   const [webrtcCandidates, setWebrtcCandidates] = useState<string[]>([]);
@@ -76,7 +77,7 @@ export function LeakTestModal({
     setError(null);
     try {
       const [res, rtc] = await Promise.all([
-        api.runLeakTest(setupId),
+        runLeakTest(setupId),
         probeWebRtcCandidates(),
       ]);
       setResult(res);
@@ -86,7 +87,7 @@ export function LeakTestModal({
     } finally {
       setRunning(false);
     }
-  }, [setupId]);
+  }, [runLeakTest, setupId]);
 
   useEffect(() => {
     if (open) {

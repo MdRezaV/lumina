@@ -75,48 +75,64 @@ export function getServerUrl(): string {
   return cachedServerUrl;
 }
 
-export function setServerUrl(url: string): string {
-  const normalized = (url.trim() || DEFAULT_SERVER_URL).replace(/\/+$/, "");
-  if (typeof window !== "undefined") {
-    window.localStorage.setItem(SERVER_URL_KEY, normalized);
+// Scope bearer tokens to the service that issued them. Migrate the legacy
+// single-host keys before switching, while the original host is still known.
+function tokenKey(storage: Storage, key: string) {
+  const scoped = `${key}:${getServerUrl()}`;
+  const legacy = storage.getItem(key);
+  if (legacy) {
+    if (!storage.getItem(scoped)) storage.setItem(scoped, legacy);
+    storage.removeItem(key);
   }
+  return scoped;
+}
+
+let session = 0;
+let authUnavailable = true;
+
+export function normalizeServerUrl(url: string): string {
+  const normalized = (url.trim() || DEFAULT_SERVER_URL).replace(/\/+$/, "");
+  const parsed = new URL(normalized);
+  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username ||
+      parsed.password || parsed.search || parsed.hash) {
+    throw new Error("Enter an HTTP or HTTPS service URL without credentials or a query.");
+  }
+  return normalized;
+}
+
+export function setServerUrl(url: string): string {
+  const normalized = normalizeServerUrl(url);
+  getAuthToken();
+  window.localStorage.setItem(SERVER_URL_KEY, normalized);
+  closeEventStream();
+  session++;
+  authUnavailable = true;
+  reconnectAttempts = 0;
   cachedServerUrl = normalized;
-  reconnectEventStream();
   return normalized;
 }
 
 export function getAuthToken(): string | null {
   if (typeof window === "undefined") return null;
-  return (
-    window.localStorage.getItem(TOKEN_LOCAL_KEY) ||
-    window.sessionStorage.getItem(TOKEN_SESSION_KEY)
-  );
+  const local = tokenKey(window.localStorage, TOKEN_LOCAL_KEY);
+  const temporary = tokenKey(window.sessionStorage, TOKEN_SESSION_KEY);
+  return window.localStorage.getItem(local) || window.sessionStorage.getItem(temporary);
 }
-
-/**
- * The service refused the token. The event feed stays closed until the
- * login changes, so a dead token cannot start a reconnect loop.
- */
-let authUnavailable = false;
-
-/** What the service answered the last time it was asked about the login. */
-let authRequired = false;
 
 export function setAuthToken(token: string | null, remember: boolean): void {
   if (typeof window === "undefined") return;
-  window.localStorage.removeItem(TOKEN_LOCAL_KEY);
-  window.sessionStorage.removeItem(TOKEN_SESSION_KEY);
+  const local = tokenKey(window.localStorage, TOKEN_LOCAL_KEY);
+  const temporary = tokenKey(window.sessionStorage, TOKEN_SESSION_KEY);
+  window.localStorage.removeItem(local);
+  window.sessionStorage.removeItem(temporary);
   if (token) {
-    if (remember) {
-      window.localStorage.setItem(TOKEN_LOCAL_KEY, token);
-    } else {
-      window.sessionStorage.setItem(TOKEN_SESSION_KEY, token);
-    }
-    // A token that comes back means the service trusts us again, so the
-    // event feed may run once more.
-    authUnavailable = false;
+    if (remember) window.localStorage.setItem(local, token);
+    else window.sessionStorage.setItem(temporary, token);
   }
-  reconnectEventStream();
+  session++;
+  authUnavailable = !token;
+  closeEventStream();
+  if (token && hasAnyEventListeners()) ensureEventStream();
 }
 
 type UnauthorizedListener = () => void;
@@ -157,6 +173,7 @@ async function requestJson<T>(
   init: RequestInit = {}
 ): Promise<T> {
   const baseUrl = getServerUrl();
+  const started = session;
   const headers = new Headers(init.headers);
   if (!headers.has("Content-Type") && init.body) {
     headers.set("Content-Type", "application/json");
@@ -187,10 +204,8 @@ async function requestJson<T>(
     payload = null;
   }
 
+  if (started !== session) throw new ApiError("Service changed during the request.", 0);
   if (res.status === 401 && !path.startsWith("/api/auth/")) {
-    if (authRequired) {
-      authUnavailable = true;
-    }
     setAuthToken(null, false);
     notifyUnauthorized();
   }
@@ -208,20 +223,21 @@ async function requestJson<T>(
 function callCommand<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   return requestJson<T>("/api/command", {
     method: "POST",
+    // Only bound reads. A long-running command (e.g. a speed test) must
+    // never be automatically repeated or reported as a failed mutation.
+    signal: cmd.startsWith("get_") ? AbortSignal.timeout(20_000) : undefined,
     body: JSON.stringify({ cmd, args }),
   });
 }
 
 export const authApi = {
   status: async () => {
-    const st = await requestJson<AuthStatus>("/api/auth/status");
-    authRequired = st.authRequired;
-    if (!authRequired) {
-      // Without a login there is nothing that can refuse the feed, so the
-      // event stream may run again.
-      authUnavailable = false;
-      reconnectEventStream();
-    }
+    const st = await requestJson<AuthStatus>("/api/auth/status", {
+      signal: AbortSignal.timeout(8_000),
+    });
+    authUnavailable = st.authRequired && !st.authenticated;
+    if (authUnavailable) closeEventStream();
+    else if (hasAnyEventListeners()) ensureEventStream();
     return st;
   },
   login: async (username: string, password: string, remember: boolean) => {
@@ -238,13 +254,14 @@ export const authApi = {
     return data;
   },
   logout: async () => {
+    const started = session;
     try {
       await requestJson<{ loggedOut: boolean }>("/api/auth/logout", {
         method: "POST",
         body: "{}",
       });
     } finally {
-      setAuthToken(null, false);
+      if (started === session) setAuthToken(null, false);
     }
   },
   setPassword: (username: string, password: string) =>
@@ -570,6 +587,12 @@ const eventListeners: Record<EventName, Set<(payload: unknown) => void>> = {
   resync: new Set(),
 };
 
+const interruptionListeners = new Set<() => void>();
+export function onStreamInterrupted(cb: () => void) {
+  interruptionListeners.add(cb);
+  return () => { interruptionListeners.delete(cb); };
+}
+
 let eventSource: EventSource | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectAttempts = 0;
@@ -600,13 +623,6 @@ function closeEventStream() {
   }
 }
 
-export function reconnectEventStream() {
-  closeEventStream();
-  if (hasAnyEventListeners() && !authUnavailable) {
-    ensureEventStream();
-  }
-}
-
 /**
  * The wait before the next try. It grows with every failed attempt and
  * carries a bit of noise, so many windows do not come back at the same
@@ -622,14 +638,24 @@ function reconnectDelay(): number {
   return Math.round(Math.min(RECONNECT_MAX_MS, jittered));
 }
 
+export function retryEventStream() {
+  if (authUnavailable || !hasAnyEventListeners()) return;
+  // Cancel the pending backoff. Only a successful open triggers resync.
+  closeEventStream();
+  reconnectAttempts = Math.max(1, reconnectAttempts);
+  ensureEventStream();
+}
+
+export function isStreamReconnecting() {
+  return reconnectAttempts > 0;
+}
+
 function ensureEventStream() {
-  if (typeof window === "undefined" || eventSource) return;
+  if (typeof window === "undefined" || eventSource || reconnectTimer) return;
   if (authUnavailable) return;
   const token = getAuthToken();
-  // A service that wants a login and does not have one would refuse the
-  // feed again and again.
-  if (authRequired && !token) return;
   const baseUrl = getServerUrl();
+  const started = session;
   const url = token
     ? `${baseUrl}/api/events?token=${encodeURIComponent(token)}`
     : `${baseUrl}/api/events`;
@@ -639,10 +665,11 @@ function ensureEventStream() {
 
   const attach = (name: EventName) => {
     es.addEventListener(name, (e: MessageEvent) => {
+      if (eventSource !== es) return;
       try {
         const parsed = JSON.parse(e.data) as { event: string; payload: unknown };
         for (const cb of eventListeners[name]) {
-          cb(parsed.payload);
+          cb(name === "resync" ? parsed.payload ?? parsed : parsed.payload);
         }
       } catch {
         // ignore malformed event payload
@@ -656,37 +683,41 @@ function ensureEventStream() {
   attach("speed-progress");
   attach("resync");
 
-  // A connection that works starts the waiting over.
   es.onopen = () => {
+    if (eventSource !== es) return;
+    const recovered = reconnectAttempts > 0;
     reconnectAttempts = 0;
+    // The daemon does not replay events missed while the feed was down.
+    if (recovered) for (const cb of eventListeners.resync) cb({});
   };
 
   es.onerror = () => {
-    if (eventSource === es) {
-      es.close();
-      eventSource = null;
-    }
-    if (reconnectAttempts >= 2 && typeof fetch !== "undefined") {
-      void fetch(`${baseUrl}/api/auth/status`, {
-        credentials: "include",
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((st: { authRequired?: boolean; authenticated?: boolean } | null) => {
-          if (st?.authRequired && !st.authenticated) {
-            authUnavailable = true;
+    if (eventSource !== es) return;
+    es.close();
+    eventSource = null;
+    if (!hasAnyEventListeners() || authUnavailable) return;
+    for (const cb of interruptionListeners) cb();
+    reconnectTimer = setTimeout(async () => {
+      if (reconnectAttempts >= 2) {
+        try {
+          // Like all API replies, auth/status wraps its result in data.
+          const status = await requestJson<AuthStatus>("/api/auth/status", {
+            signal: AbortSignal.timeout(5000),
+          });
+          if (started !== session || !hasAnyEventListeners() || eventSource) return;
+          if (status.authRequired && !status.authenticated) {
             setAuthToken(null, false);
-            window.dispatchEvent(new Event("lumina-auth-expired"));
+            notifyUnauthorized();
+            return;
           }
-        })
-        .catch(() => {});
-    }
-    if (!reconnectTimer && hasAnyEventListeners() && !authUnavailable) {
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        ensureEventStream();
-      }, reconnectDelay());
-    }
+        } catch {
+          // The daemon may still be restarting.
+        }
+      }
+      if (started !== session || !hasAnyEventListeners() || eventSource) return;
+      reconnectTimer = null;
+      ensureEventStream();
+    }, reconnectDelay());
   };
 }
 
@@ -698,6 +729,7 @@ function subscribeEvent<T>(name: EventName, cb: (payload: T) => void): () => voi
     eventListeners[name].delete(fn);
     if (!hasAnyEventListeners()) {
       closeEventStream();
+      reconnectAttempts = 0;
     }
   };
 }

@@ -3,7 +3,7 @@ export function formatBytes(bytes: number): string {
   const units = ["B", "KB", "MB", "GB", "TB"];
   const idx = Math.min(
     units.length - 1,
-    Math.floor(Math.log(bytes) / Math.log(1024))
+    Math.max(0, Math.floor(Math.log(bytes) / Math.log(1024)))
   );
   const val = bytes / Math.pow(1024, idx);
   return `${val >= 100 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[idx]}`;
@@ -36,13 +36,14 @@ export function formatRemainingDays(expireUnix?: number | null): string | null {
  * stays the accessible name and is what gets copied.
  */
 export function displayName(name: string): string {
-  return name
+  const clean = name.normalize("NFKC")
     .replace(/[\u{1F1E6}-\u{1F1FF}]{2}/gu, "")
     .replace(/[\u{1D400}-\u{1D7FF}]/gu, "")
     .replace(/[\u{FE0E}\u{FE0F}]/gu, "")
     .replace(/[\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}]/gu, "")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
+  return clean || name.trim() || "Unnamed";
 }
 
 export function latencyTone(ms?: number | null): {
@@ -78,14 +79,7 @@ export function latencyTone(ms?: number | null): {
   };
 }
 
-/** Human labels for the tunnel states the backend reports. */
-export const CONNECTION_COPY: Record<
-  string,
-  { title: string; detail: string }
-> = {
-  connected: { title: "Tunnel open", detail: "Traffic is flowing through the proxy" },
-  connecting: { title: "Opening tunnel", detail: "Negotiating with the server" },
-  disconnecting: { title: "Closing tunnel", detail: "Shutting the connection down" },
-  disconnected: { title: "Tunnel closed", detail: "Press the button to connect" },
-  error: { title: "Connection failed", detail: "Check the logs or the node settings" },
-};
+/** Bracket IPv6 literals when a port follows the address. */
+export function formatEndpoint(host: string, port: number): string {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]:${port}` : `${host}:${port}`;
+}

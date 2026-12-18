@@ -39,7 +39,7 @@ import {
 } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { formatBytes } from "@/lib/format"
-import { api } from "@/lib/tauri"
+import { visiblePoll } from "@/lib/visiblePoll"
 import { loadUiState, saveUiState } from "@/lib/uiState"
 import { useLumina } from "@/store/useLuminaStore"
 import type { ActiveConnection, ActiveConnectionsSnapshot } from "@/types/lumina"
@@ -64,11 +64,16 @@ function processBaseName(path: string): string {
 }
 
 export function ConnectionsPage() {
-  const { setups, defaultSetup, settings, showToast } = useLumina();
+  const { setups, defaultSetup, settings, showToast, feedInterrupted,
+    getConnections, closeConnection, closeAllConnections } = useLumina();
   const [setupId, setSetupId] = useState<string | null>(() =>
     loadUiState("connections.setup")
   );
-  const [snapshot, setSnapshot] = useState<ActiveConnectionsSnapshot | null>(null);
+  const activeSetup = setups.find((s) => s.id === setupId) ?? null;
+  const isConnected = activeSetup?.status === "connected";
+  const [lastSnapshot, setSnapshot] = useState<ActiveConnectionsSnapshot | null>(null);
+  const snapshot = isConnected && lastSnapshot?.setupId === setupId ? lastSnapshot : null;
+  const [readError, setReadError] = useState("");
   const [loading, setLoading] = useState(false);
   const [paused, setPaused] = useState(false);
   const [search, setSearch] = useState("");
@@ -77,15 +82,7 @@ export function ConnectionsPage() {
   // Only the newest poll may write the snapshot, and nothing may be written
   // once the page is gone.
   const requestSeqRef = useRef(0);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
+  const loadingRef = useRef(false);
   useEffect(() => {
     if (setupId && setups.some((s) => s.id === setupId)) return;
     setSetupId(defaultSetup?.id ?? setups[0]?.id ?? null);
@@ -96,42 +93,53 @@ export function ConnectionsPage() {
   }, [setupId]);
 
   const fetchSnapshot = useCallback(async () => {
-    if (!setupId) return;
+    if (!setupId || !isConnected || feedInterrupted || loadingRef.current) return;
+    loadingRef.current = true;
     const seq = ++requestSeqRef.current;
-    try {
-      const data = await api.getConnections(setupId);
-      // A newer request has been started: this one is stale.
-      if (seq !== requestSeqRef.current) return;
-      if (!mountedRef.current) return;
-      setSnapshot(data);
-    } catch (err) {
-      if (seq !== requestSeqRef.current) return;
-      if (!mountedRef.current) return;
-      showToast(err instanceof Error ? err.message : String(err), "error");
-    }
-  }, [setupId, showToast]);
-
-  useEffect(() => {
-    if (!setupId) return;
     setLoading(true);
-    void fetchSnapshot().finally(() => setLoading(false));
-  }, [setupId, fetchSnapshot]);
+    try {
+      const data = await getConnections(setupId);
+      if (seq !== requestSeqRef.current) return;
+      setSnapshot(data);
+      setReadError("");
+    } catch (err) {
+      if (seq === requestSeqRef.current)
+        setReadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === requestSeqRef.current) {
+        loadingRef.current = false;
+        setLoading(false);
+      }
+    }
+  }, [setupId, isConnected, feedInterrupted, getConnections]);
 
   useEffect(() => {
-    if (!setupId || paused) return;
-    const intervalMs = settings.lowPowerMode ? 4000 : 1500;
-    const timer = setInterval(() => {
-      void fetchSnapshot();
-    }, intervalMs);
-    return () => clearInterval(timer);
-  }, [setupId, paused, fetchSnapshot, settings.lowPowerMode]);
+    setSnapshot(null);
+    setReadError("");
+    setLoading(false);
+    return () => {
+      requestSeqRef.current++;
+      loadingRef.current = false;
+    };
+  }, [setupId, isConnected, feedInterrupted, activeSetup?.coreType]);
+
+  const supported = snapshot?.supported !== false;
+  useEffect(() => {
+    if (!setupId || !isConnected || !supported || feedInterrupted) return;
+    if (paused) {
+      if (!snapshot) void fetchSnapshot();
+      return;
+    }
+    const poll = visiblePoll(fetchSnapshot, () => settings.lowPowerMode ? 4000 : 1500);
+    return poll.stop;
+  }, [setupId, isConnected, supported, paused, feedInterrupted, fetchSnapshot, settings.lowPowerMode]);
 
   const handleCloseOne = async (conn: ActiveConnection) => {
     if (!setupId) return;
     try {
-      await api.closeConnection(conn.id, setupId);
+      await closeConnection(conn.id, setupId);
       setSnapshot((prev) =>
-        prev
+        prev?.setupId === setupId
           ? {
               ...prev,
               connections: prev.connections.filter((c) => c.id !== conn.id),
@@ -146,8 +154,8 @@ export function ConnectionsPage() {
   const handleCloseAll = async () => {
     if (!setupId) return;
     try {
-      await api.closeAllConnections(setupId);
-      setSnapshot((prev) => (prev ? { ...prev, connections: [] } : prev));
+      await closeAllConnections(setupId);
+      setSnapshot((prev) => (prev?.setupId === setupId ? { ...prev, connections: [] } : prev));
       showToast("Closed all active connections", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
@@ -218,9 +226,6 @@ export function ConnectionsPage() {
     );
   }, [snapshot?.connections]);
 
-  const activeSetup = setups.find((s) => s.id === setupId) ?? null;
-  const isConnected = activeSetup?.status === "connected";
-
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <PageHeader
@@ -237,6 +242,7 @@ export function ConnectionsPage() {
               type="button"
               variant="outline"
               size="sm"
+              disabled={!isConnected || !supported || feedInterrupted}
               onClick={() => setPaused((p) => !p)}
             >
               {paused ? (
@@ -256,7 +262,7 @@ export function ConnectionsPage() {
               variant="outline"
               size="sm"
               onClick={() => void fetchSnapshot()}
-              disabled={loading}
+              disabled={loading || !isConnected || !supported || feedInterrupted}
             >
               <RefreshCw
                 className={loading ? "size-3.5 animate-spin" : "size-3.5"}
@@ -270,7 +276,7 @@ export function ConnectionsPage() {
                   type="button"
                   variant="destructive"
                   size="sm"
-                  disabled={!snapshot?.connections.length}
+                  disabled={feedInterrupted || !snapshot?.connections.length}
                 >
                   <Trash2 className="size-3.5" aria-hidden="true" />
                   Close all
@@ -343,6 +349,9 @@ export function ConnectionsPage() {
             </Card>
           </div>
 
+          {readError && <p role="status" className="break-words text-xs text-warning">
+            Could not refresh connections. {readError}
+          </p>}
           {snapshot && !snapshot.supported ? (
             <Card className="gap-0 py-0">
               <CardContent className="p-6">
@@ -499,6 +508,7 @@ export function ConnectionsPage() {
                                   variant="ghost"
                                   size="icon-sm"
                                   aria-label={`Close connection to ${conn.host || conn.destinationIp}`}
+                                  disabled={feedInterrupted}
                                   onClick={() => void handleCloseOne(conn)}
                                   className="text-muted-foreground hover:text-danger"
                                 >

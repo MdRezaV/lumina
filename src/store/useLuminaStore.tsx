@@ -1,3 +1,4 @@
+import { visiblePoll } from "../lib/visiblePoll";
 import React, {
   createContext,
   useCallback,
@@ -12,13 +13,17 @@ import {
   authApi,
   deepLinks,
   getServerUrl,
+  isStreamReconnecting,
+  retryEventStream,
   localService,
   onLogEvent,
   onResyncEvent,
   onSpeedProgressEvent,
   onStatsEvent,
   onStatusEvent,
+  onStreamInterrupted,
   onUnauthorized,
+  ApiError,
   setServerUrl as persistServerUrl,
   tray,
 } from "../lib/tauri";
@@ -55,6 +60,7 @@ import {
   pushLog,
   replaceLogs,
   resetLiveStore,
+  resetTraffic,
   setLiveStats,
   setLogBufferSize,
   setSpeedTestProgress,
@@ -162,7 +168,10 @@ function groupsEqual(a: GroupView[], b: GroupView[]): boolean {
     if (!right) return false;
     if (left.group.id !== right.group.id) return false;
     if (left.group.activeFingerprint !== right.group.activeFingerprint) return false;
-    if (left.running !== right.running) return false;
+    if (left.running !== right.running || left.isActive !== right.isActive ||
+        left.needsReconnect !== right.needsReconnect || left.group.name !== right.group.name ||
+        left.group.enabled !== right.group.enabled || left.group.kind !== right.group.kind ||
+        left.group.lastSummary !== right.group.lastSummary) return false;
     if (activeMemberId(left) !== activeMemberId(right)) return false;
     if (left.servers.length !== right.servers.length) return false;
     return left.servers.every((server, i) => {
@@ -170,7 +179,10 @@ function groupsEqual(a: GroupView[], b: GroupView[]): boolean {
       return (
         other !== undefined &&
         server.nodeId === other.nodeId &&
-        server.latencyMs === other.latencyMs
+        server.latencyMs === other.latencyMs &&
+        server.name === other.name && server.inGroup === other.inGroup &&
+        server.speedMbps === other.speedMbps && server.uploadMbps === other.uploadMbps &&
+        server.lastError === other.lastError
       );
     });
   });
@@ -278,7 +290,13 @@ interface LuminaContextValue {
   selectProxyNode: (profileId: string, nodeId: string) => Promise<void>;
   testNodeLatency: (profileId: string, nodeId: string) => Promise<LatencyTestResult>;
   testSetupLatency: (setupId: string) => Promise<LatencyTestResult>;
-  testAllLatencies: (profileId: string) => Promise<void>;
+  getNodeReliability: typeof api.getNodeReliability;
+  runLeakTest: typeof api.runLeakTest;
+  getLanShareInfo: typeof api.getLanShareInfo;
+  getConnections: typeof api.getConnections;
+  closeConnection: typeof api.closeConnection;
+  closeAllConnections: typeof api.closeAllConnections;
+  testAllLatencies: (profileId: string) => Promise<Record<string, LatencyTestResult> | undefined>;
   testNodeSpeed: (
     profileId: string,
     nodeId: string
@@ -337,6 +355,9 @@ interface LuminaContextValue {
   setAddModalOpen: (open: boolean) => void;
   serverUrl: string;
   serviceReachable: boolean;
+  feedInterrupted: boolean;
+  retryEventStream: () => void;
+  toggling: boolean;
   authStatus: AuthStatus | null;
   serviceStatus: ServiceStatus | null;
   appAutostart: AppAutostartStatus | null;
@@ -420,6 +441,13 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const [pingingAll, setPingingAll] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [serverUrl, setServerUrlState] = useState<string>(() => getServerUrl());
+  const [feedInterrupted, setFeedInterrupted] = useState(false);
+  const [toggling, setToggling] = useState(false);
+  const togglePending = useRef(false);
+  const checkId = useRef(0);
+  const snapshotId = useRef(0);
+  const statusDuringRefresh = useRef<Map<string, ConnectionSnapshot> | null>(null);
+  const speedWindow = useRef<{ up: number; down: number }[]>([]);
   const [serviceReachable, setServiceReachable] = useState(true);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null);
@@ -480,8 +508,12 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   }, [refreshAutostartStatus]);
 
   const refreshBootstrap = useCallback(async () => {
+    const id = ++snapshotId.current;
+    const updates = new Map<string, ConnectionSnapshot>();
+    statusDuringRefresh.current = updates;
     try {
       const data = await api.getBootstrapState();
+      if (id !== snapshotId.current) return;
       setProfiles(data.profiles);
       setActiveProfileId(data.activeProfileId ?? null);
       const mergedSettings: AppSettings = {
@@ -491,23 +523,45 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       };
       setSettings(mergedSettings);
       setRules(data.rules);
-      setSetups(data.setups ?? []);
+      const nextSetups = data.setups ?? [];
+      const nextDefault = nextSetups.find((s) => s.default) ?? nextSetups[0];
+      const changed = defaultSetupIdRef.current !== nextDefault?.id;
+      // A second setup can change while the default is being read. Merge
+      // only the newer events for each setup into the returned snapshot.
+      const connection = updates.get(nextDefault?.id ?? "") ?? data.connection;
+      if (changed || connection.status !== "connected") {
+        speedWindow.current = [];
+        resetTraffic();
+      }
+      defaultSetupIdRef.current = nextDefault?.id ?? null;
+      setConnection(connection);
+      setSetups(nextSetups.map((setup) => {
+        const update = updates.get(setup.id);
+        return update ? {
+          ...setup,
+          status: update.status,
+          activeNodeName: update.activeNodeName,
+          activeGroupName: update.activeGroupName,
+        } : setup;
+      }));
       setGroups(data.groups ?? []);
       setActiveGroupId(data.activeGroupId ?? null);
       if (data.graph) {
         setGraph(data.graph);
       }
-      setConnection(data.connection);
       setCoreInfo(data.coreInfo);
-      replaceLogs(data.logs);
       setLogBufferSize(mergedSettings.logBufferSize);
+      replaceLogs(data.logs);
       applyThemeClass(mergedSettings.theme);
       applyPerformanceClasses(mergedSettings);
       setServiceReachable(true);
+      setFeedInterrupted(isStreamReconnecting());
     } catch (err) {
+      if (id !== snapshotId.current || (err instanceof ApiError && err.status === 401)) return;
+      setServiceReachable(false);
       showToast(String(err), "error");
     } finally {
-      setLoading(false);
+      if (statusDuringRefresh.current === updates) statusDuringRefresh.current = null;
     }
   }, [showToast]);
 
@@ -519,38 +573,51 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const checkConnectionAndAuth = useCallback(async () => {
+    const id = ++checkId.current;
+    snapshotId.current++;
     setLoading(true);
     try {
       const st = await authApi.status();
+      if (id !== checkId.current) return;
       setServiceReachable(true);
       setAuthStatus(st);
       if (!st.authRequired || st.authenticated) {
-        await Promise.all([refreshBootstrap(), refreshServiceStatus()]);
+        void refreshServiceStatus();
+        await refreshBootstrap();
       } else {
         const local = await localService.getStatus().catch(() => null);
         if (local) setServiceStatus(local);
         await refreshAutostartStatus();
-        setLoading(false);
       }
     } catch {
+      if (id !== checkId.current) return;
       setServiceReachable(false);
       setAuthStatus(null);
       const local = await localService.getStatus().catch(() => null);
       if (local) setServiceStatus(local);
       await refreshAutostartStatus();
-      setLoading(false);
+    } finally {
+      if (id === checkId.current) setLoading(false);
     }
   }, [refreshBootstrap, refreshServiceStatus, refreshAutostartStatus]);
 
   const updateServerUrl = useCallback(
     async (url: string) => {
-      const normalized = persistServerUrl(url);
-      setServerUrlState(normalized);
+      try {
+        setServerUrlState(persistServerUrl(url));
+      } catch {
+        showToast("Enter a valid HTTP or HTTPS service URL.", "error");
+        return;
+      }
+      setAuthStatus(null);
+      setConnection({ status: "disconnected" });
+      setResolvedAutoNode(null);
+      setFeedInterrupted(false);
       speedWindow.current = [];
       resetLiveStore();
       await checkConnectionAndAuth();
     },
-    [checkConnectionAndAuth]
+    [checkConnectionAndAuth, showToast]
   );
 
   const login = useCallback(
@@ -674,18 +741,32 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   }, [checkConnectionAndAuth, showToast]);
 
   useEffect(() => {
-    checkConnectionAndAuth();
+    void checkConnectionAndAuth();
     return onUnauthorized(() => {
+      snapshotId.current++;
+      speedWindow.current = [];
+      resetLiveStore();
       setAuthStatus((prev) =>
         prev
-          ? { ...prev, authenticated: false }
+          ? { ...prev, authRequired: true, authenticated: false }
           : { authRequired: true, authenticated: false, enabled: true }
       );
     });
   }, [checkConnectionAndAuth]);
 
   const isAuthorized =
-    serviceReachable && (!authStatus?.authRequired || authStatus?.authenticated);
+    serviceReachable && !!authStatus && (!authStatus.authRequired || authStatus.authenticated);
+
+  const live = isAuthorized && !feedInterrupted;
+  useEffect(() => {
+    if (serviceReachable || loading) return;
+    // Probe without unmounting the offline screen or losing a typed URL.
+    const poll = visiblePoll(async (current) => {
+      await authApi.status();
+      if (current()) await checkConnectionAndAuth();
+    }, () => 10_000, false);
+    return poll.stop;
+  }, [serviceReachable, loading, checkConnectionAndAuth]);
 
   // The tray icon says whether Lumina is proxying: the mark in colour while
   // a setup is up, the grey one while nothing is. A service that cannot be
@@ -699,14 +780,14 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     defSetup?.name ||
     "";
   useEffect(() => {
-    const up = serviceReachable && (tunnelStatus === "connected" || someSetupUp);
+    const up = live && (tunnelStatus === "connected" || someSetupUp);
     if (settings.minimalTrayUpdates) {
-      void tray.setStatus(up ? "connected" : "disconnected", serviceReachable);
+      void tray.setStatus(up ? "connected" : "disconnected", live);
       return;
     }
     void tray.updateMenu({
       connected: up,
-      reachable: serviceReachable,
+      reachable: live,
       activeLabel: activeTrayLabel,
       setups: setups.map((s) => ({
         id: s.id,
@@ -718,33 +799,19 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   }, [
     tunnelStatus,
     someSetupUp,
-    serviceReachable,
+    live,
     activeTrayLabel,
     setups,
     settings.minimalTrayUpdates,
   ]);
 
-  // The service reports the traffic of one second. A single second of a
-  // shared connection jumps around too much to read, so the speed that is
-  // shown is the mean of the last few samples.
-  const speedWindow = useRef<{ up: number; down: number }[]>([]);
   const profilesRef = useRef<Profile[]>(profiles);
   profilesRef.current = profiles;
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
 
-  useEffect(() => {
-    const onExpired = () => {
-      setAuthStatus((prev) =>
-        prev
-          ? { ...prev, authRequired: true, authenticated: false }
-          : { authRequired: true, authenticated: false, enabled: true }
-      );
-    };
-    window.addEventListener("lumina-auth-expired", onExpired);
-    return () => window.removeEventListener("lumina-auth-expired", onExpired);
-  }, []);
-
+  const wakeGroups = useRef<(() => void) | undefined>(undefined);
+  const wakeRoute = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
     if (!isAuthorized) return;
     let groupsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -752,38 +819,21 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       if (groupsRefreshTimer !== null) return;
       groupsRefreshTimer = setTimeout(() => {
         groupsRefreshTimer = null;
-        api
-          .getGroups()
-          .then((next) => {
-            setGroups((prev) => (groupsEqual(prev, next) ? prev : next));
-          })
-          .catch(() => {});
-        if (settingsRef.current.autoSelect) {
-          api
-            .getActiveAutoNode()
-            .then((node) => {
-              setResolvedAutoNode((prev) => {
-                if (
-                  prev?.profileId === node?.profileId &&
-                  prev?.nodeId === node?.nodeId &&
-                  prev?.name === node?.name &&
-                  prev?.latencyMs === node?.latencyMs
-                ) {
-                  return prev;
-                }
-                return node;
-              });
-            })
-            .catch(() => {});
-        }
-      }, 100);
+        wakeGroups.current?.();
+        wakeRoute.current?.();
+      }, 300);
     };
     const unlisteners: (() => void)[] = [
-      onResyncEvent(() => {
-        void refreshBootstrap();
+      onStreamInterrupted(() => {
+        setFeedInterrupted(true);
+        speedWindow.current = [];
+        resetTraffic();
+        setSpeedTestProgress(null);
       }),
+      onResyncEvent(() => { void refreshBootstrap(); }),
       onStatusEvent((snap) => {
-        const setupId = snap.setupId ?? null;
+        const setupId = snap.setupId ?? defaultSetupIdRef.current;
+        statusDuringRefresh.current?.set(setupId ?? "", snap);
         if (setupId) {
           // Every setup has its own state. The one that is not the default
           // only shows up in its own card. The list keeps its identity when
@@ -794,9 +844,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
             if (index === -1) return prev;
             const current = prev[index];
             const status = snap.status;
-            const activeNodeName = snap.activeNodeName ?? current.activeNodeName;
+            const activeNodeName = snap.activeNodeName ?? null;
             const activeGroupName =
-              snap.activeGroupName ?? current.activeGroupName;
+              snap.activeGroupName ?? null;
             if (
               current.status === status &&
               current.activeNodeName === activeNodeName &&
@@ -810,6 +860,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
           });
         }
         if (!setupId || setupId === defaultSetupIdRef.current) {
+          if (snap.status !== "connected") {
+            speedWindow.current = [];
+            resetTraffic();
+            setResolvedAutoNode(null);
+          }
           setConnection(snap);
         }
         if (
@@ -823,6 +878,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       onStatsEvent((s) => {
         const setupId = s.setupId ?? null;
         if (setupId && setupId !== defaultSetupIdRef.current) return;
+        if (!s.uptimeSecs && !s.totalDown && !s.totalUp) {
+          speedWindow.current = [];
+          resetTraffic();
+          return;
+        }
         speedWindow.current = [
           ...speedWindow.current,
           { up: s.upSpeed, down: s.downSpeed },
@@ -938,7 +998,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       }
       unlisteners.forEach((unlisten) => unlisten());
     };
-  }, [isAuthorized, showToast, refreshBootstrap]);
+  }, [isAuthorized, serverUrl, showToast, refreshBootstrap]);
 
   useEffect(() => {
     applyThemeClass(settings.theme);
@@ -958,81 +1018,44 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     settings.logBufferSize,
   ]);
 
-  // The service keeps the automatic groups healthy on its own: pick up what it
-  // did every now and then, and poll faster while a connected setup is still
-  // selecting an initial active server for one of its groups.
-  const hasPendingGroupSelection = useMemo(
-    () =>
-      setups.some((s) => s.status === "connected") &&
-      groups.some(
-        (g) =>
-          g.group.kind !== "select" &&
-          g.servers.length > 0 &&
-          !g.servers.some((s) => s.active)
-      ),
-    [setups, groups]
-  );
+  // A group with no active server may simply be unused. Only accelerate
+  // polling for an active, unresolved group, never the entire library.
+  const waitingForGroup = groups.some((g) => g.group.id === connection.activeGroupId &&
+    connection.status === "connected" && g.group.kind !== "select" &&
+    g.servers.length > 0 && !activeMemberId(g));
 
   useEffect(() => {
-    if (!isAuthorized) return;
-    const intervalMs = hasPendingGroupSelection
-      ? 3000
-      : settings.lowPowerMode
-        ? 90000
-        : 30000;
-    const id = setInterval(() => {
-      api
-        .getGroups()
-        .then((next) => {
-          setGroups((prev) => (groupsEqual(prev, next) ? prev : next));
-        })
-        .catch(() => {
-          // ignore transient errors
-        });
-    }, intervalMs);
-    return () => clearInterval(id);
-  }, [isAuthorized, settings.lowPowerMode, hasPendingGroupSelection]);
-
-  useEffect(() => {
-    if (connection.status !== "connected" || (!settings.autoSelect && !connection.activeGroupId)) {
-      setResolvedAutoNode(null);
-      return;
-    }
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const node = await api.getActiveAutoNode();
-        if (cancelled) return;
-        setResolvedAutoNode((prev) => {
-          if (
-            prev?.profileId === node?.profileId &&
-            prev?.nodeId === node?.nodeId &&
-            prev?.name === node?.name &&
-            prev?.latencyMs === node?.latencyMs
-          ) {
-            return prev;
-          }
-          return node;
-        });
-      } catch {
-        // ignore transient errors
-      }
-    };
-    poll();
-    const intervalMs =
-      resolvedAutoNode == null ? 1000 : settings.lowPowerMode ? 12000 : 4000;
-    const id = setInterval(poll, intervalMs);
+    if (!live) return;
+    const poll = visiblePoll(async (current) => {
+      const next = await api.getGroups();
+      if (current()) setGroups((prev) => groupsEqual(prev, next) ? prev : next);
+    }, () => waitingForGroup ? 3000 : settings.lowPowerMode ? 90_000 : 30_000, false);
+    wakeGroups.current = poll.wake;
     return () => {
-      cancelled = true;
-      clearInterval(id);
+      wakeGroups.current = undefined;
+      poll.stop();
     };
-  }, [
-    connection.status,
-    connection.activeGroupId,
-    settings.autoSelect,
-    settings.lowPowerMode,
-    resolvedAutoNode == null,
-  ]);
+  }, [live, serverUrl, settings.lowPowerMode, waitingForGroup]);
+
+  useEffect(() => {
+    setResolvedAutoNode(null);
+    if (!live || connection.status !== "connected" ||
+        (!settings.autoSelect && !connection.activeGroupId)) return;
+    let misses = 0;
+    const poll = visiblePoll(async (current) => {
+      const node = await api.getActiveAutoNode();
+      misses = node ? 0 : misses + 1;
+      if (current()) setResolvedAutoNode((prev) =>
+        prev?.profileId === node?.profileId && prev?.nodeId === node?.nodeId &&
+        prev?.name === node?.name && prev?.latencyMs === node?.latencyMs ? prev : node);
+    }, () => misses > 0 && misses <= 4 ? 1000 : settings.lowPowerMode ? 12_000 : 4000);
+    wakeRoute.current = poll.wake;
+    return () => {
+      wakeRoute.current = undefined;
+      poll.stop();
+    };
+  }, [live, serverUrl, connection.status, connection.setupId, connection.activeProfileId,
+    connection.activeGroupId, connection.connectedSince, settings.autoSelect, settings.lowPowerMode]);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? null,
@@ -1069,12 +1092,12 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   // The big switch on the home page belongs to the default setup. The other
   // setups keep whatever state they are in.
   const toggleConnect = useCallback(async () => {
+    if (togglePending.current || connection.status === "connecting" || connection.status === "disconnecting") return;
+    togglePending.current = true;
+    setToggling(true);
     const setupId = defaultSetupIdRef.current;
     try {
-      if (
-        connection.status === "connected" ||
-        connection.status === "connecting"
-      ) {
+      if (connection.status === "connected") {
         if (setupId) {
           await api.disconnectSetup(setupId);
         } else {
@@ -1087,6 +1110,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (err) {
       showToast(String(err), "error");
+    } finally {
+      togglePending.current = false;
+      setToggling(false);
     }
   }, [connection.status, showToast]);
 
@@ -1095,6 +1121,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       const created = await api.addProfileFromContent(name, content);
       setProfiles((prev) => [...prev, created]);
       setActiveProfileId((cur) => cur ?? created.id);
+      setSetups((prev) => prev.map((s) => s.default && !s.profileId ? { ...s, profileId: created.id } : s));
       showToast(
         `Added "${created.name}" (${created.nodes.length} nodes)`,
         "success"
@@ -1108,6 +1135,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       const created = await api.addProfileFromUrl(name, url);
       setProfiles((prev) => [...prev, created]);
       setActiveProfileId((cur) => cur ?? created.id);
+      setSetups((prev) => prev.map((s) => s.default && !s.profileId ? { ...s, profileId: created.id } : s));
       showToast(
         `Imported "${created.name}" (${created.nodes.length} nodes)`,
         "success"
@@ -1158,15 +1186,17 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       setActiveProfileId((cur) =>
         cur === profileId ? (next[0]?.id ?? null) : cur
       );
+      await refreshSetups();
       showToast("Profile deleted", "info");
     },
-    [showToast]
+    [showToast, refreshSetups]
   );
 
   const setActiveProfile = useCallback(
     async (profileId: string) => {
       await api.setActiveProfile(profileId);
       setActiveProfileId(profileId);
+      setActiveGroupId(null);
       await refreshSetups();
     },
     [refreshSetups]
@@ -1175,6 +1205,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const selectProxyNode = useCallback(
     async (profileId: string, nodeId: string) => {
       await api.selectProxyNode(profileId, nodeId);
+      setActiveProfileId(profileId);
       const isAuto = nodeId === "auto";
       setSettings((prev) => ({ ...prev, autoSelect: isAuto }));
       setActiveGroupId(null);
@@ -1185,6 +1216,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       }));
       if (isAuto) {
         setResolvedAutoNode(null);
+        wakeRoute.current?.();
       } else {
         setProfiles((prev) =>
           prev.map((p) =>
@@ -1380,6 +1412,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
             "info"
           );
         }
+        return normalized;
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), "error");
       } finally {
@@ -1474,6 +1507,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const settingsWrites = useRef(Promise.resolve());
   const saveSettings = useCallback((patch: Partial<AppSettings>) => {
     const write = settingsWrites.current.then(async () => {
+      if (serverUrl !== getServerUrl()) throw new Error("Service changed before settings could be saved.");
       const prev = settingsRef.current;
       const next = { ...prev, ...patch };
       const coreConfigChanged =
@@ -1495,7 +1529,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     });
     settingsWrites.current = write.catch(() => {});
     return write;
-  }, []);
+  }, [serverUrl]);
 
   const saveRouteRules = useCallback(
     async (next: RouteRule[], setupId?: string) => {
@@ -1520,6 +1554,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
 
   const updateSetup = useCallback(async (setup: Setup) => {
     const view = await api.updateSetup(setup);
+    if (view.default) setSettings((prev) => ({ ...prev, mixedPort: view.mixedPort, httpPort: view.httpPort }));
     setSetups((prev) => prev.map((s) => (s.id === view.id ? view : s)));
   }, []);
 
@@ -1553,10 +1588,10 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const setDefaultSetup = useCallback(
     async (setupId: string) => {
       await api.setDefaultSetup(setupId);
-      await refreshSetups();
+      await refreshBootstrap();
       showToast("The default setup changed", "success");
     },
-    [refreshSetups, showToast]
+    [refreshBootstrap, showToast]
   );
 
   const connectSetup = useCallback(
@@ -1882,6 +1917,12 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       selectProxyNode,
       testNodeLatency,
       testSetupLatency,
+      getNodeReliability: api.getNodeReliability,
+      runLeakTest: api.runLeakTest,
+      getLanShareInfo: api.getLanShareInfo,
+      getConnections: api.getConnections,
+      closeConnection: api.closeConnection,
+      closeAllConnections: api.closeAllConnections,
       testAllLatencies,
       testNodeSpeed,
       startSpeedTest,
@@ -1917,6 +1958,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       setAddModalOpen,
       serverUrl,
       serviceReachable,
+      feedInterrupted,
+      retryEventStream,
+      toggling,
       authStatus,
       serviceStatus,
       appAutostart,
@@ -2002,6 +2046,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       addModalOpen,
       serverUrl,
       serviceReachable,
+      feedInterrupted,
+      toggling,
       authStatus,
       serviceStatus,
       appAutostart,

@@ -9,7 +9,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Switch } from "@/components/ui/switch"
-import { api } from "@/lib/tauri"
 import { useLumina } from "@/store/useLuminaStore"
 import type { LanShareInfo } from "@/types/lumina"
 
@@ -22,28 +21,28 @@ export function LanShareModal({
   onOpenChange: (open: boolean) => void;
   setupId?: string;
 }) {
-  const { settings, saveSettings, setups, updateSetup, showToast } = useLumina();
+  const { getLanShareInfo, saveSettings, setups, updateSetup, showToast } = useLumina();
   const [info, setInfo] = useState<LanShareInfo | null>(null);
   const [qrSvg, setQrSvg] = useState<string>("");
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const data = await api.getLanShareInfo(setupId);
+      const data = await getLanShareInfo(setupId);
       setInfo(data);
       // The library is only needed when the code is drawn, so it is not
       // part of the bundle that every start of the app loads.
       const { default: QRCode } = await import("qrcode");
       const svg = await QRCode.toString(data.socksUri, {
         type: "svg",
-        margin: 1,
+        margin: 4,
         width: 160,
       });
       setQrSvg(svg);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     }
-  }, [setupId, showToast]);
+  }, [getLanShareInfo, setupId, showToast]);
 
   useEffect(() => {
     if (open) {
@@ -55,7 +54,6 @@ export function LanShareModal({
     setBusy(true);
     try {
       await saveSettings({
-        ...settings,
         allowLan: enabled,
         proxyListenHost: enabled ? "0.0.0.0" : "127.0.0.1",
       });
@@ -79,14 +77,18 @@ export function LanShareModal({
     }
   };
 
-  const copyUri = (uri: string, label: string) => {
-    void navigator.clipboard.writeText(uri);
-    showToast(`Copied ${label} URI`, "info");
+  const copyUri = async (uri: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(uri);
+      showToast(`Copied ${label} URI`, "info");
+    } catch {
+      showToast("Could not copy the address.", "error");
+    }
   };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[480px]">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[480px]">
         <DialogHeader>
           <DialogTitle>Share on LAN</DialogTitle>
           <DialogDescription>
@@ -116,7 +118,7 @@ export function LanShareModal({
             {qrSvg ? (
               <div className="flex flex-col items-center gap-2 rounded-lg border border-hairline bg-card p-4">
                 <div
-                  className="rounded-md bg-white p-2"
+                  className="overflow-hidden rounded-md"
                   dangerouslySetInnerHTML={{ __html: qrSvg }}
                 />
                 <div className="font-mono text-[11px] text-muted-foreground">

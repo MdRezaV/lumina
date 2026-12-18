@@ -31,6 +31,8 @@ See the [connection continuity guide](docs/connection-continuity.md) for the run
 
 ## Screenshots
 
+The Home, Proxies and mobile examples use sample servers and traffic.
+
 | Home | Proxies |
 | --- | --- |
 | ![Home](docs/screenshots/home.png) | ![Proxies](docs/screenshots/proxies.png) |
@@ -76,26 +78,26 @@ with the same profile.
   **Settings → Core engine**, download it on demand, or point Lumina at a
   binary you already have. The daemon writes the matching configuration for
   whichever core is running.
-- **Server list** — search, country filter, protocol filter, server limit,
-  configurable sort (default / latency / name / country), and an
-  `Auto (best answer)` entry that resolves to the fastest node.
+- **Home** shows the default tunnel, its route, proxy mode and local endpoint.
+  Select the address to copy it. Use the adjacent controls to edit the listener
+  and choose **Apply changes** when ready. Other setups have independent switches.
+- **Quick search** opens with Ctrl K or Command K. Search the active profile
+  by name, address, protocol, transport or country code. Only the first 60
+  matches appear at once. Add a term to narrow the results.
+- **Proxies** supports country and protocol filters, sorting and an active
+  server limit. **Fastest** selects the lowest measured latency among the
+  matching active servers. If none has a reading, it runs a latency test first.
+  Choosing a server or Auto replaces the default setup’s group selection.
 - **Latency & speed tests** — per-node ping with TLS diagnostics, a
   Hiddify-style speed-test dialog that measures download and upload throughput,
   and a background "ping all" that keeps running while you browse. The check on
   the Home screen measures the server that really carries the traffic: the
   member the group points at, the server the automatic selection landed on, or
   the node of the profile.
-- **Groups** — bundle the servers of the subscriptions you pick into one
-  group. A group can pick the fastest healthy server, fall back to the first
-  healthy one, or let you choose the server by hand. Lumina keeps a group
-  healthy on its own: it updates the subscriptions it follows, tests their
-  servers and leaves only the healthy ones that answer fast enough. The
-  tunnel can run through a group, and a group has its own speed test.
-- **Groups that never interrupt** — the servers of a subscription keep their
-  identity when it is refreshed, the tests measure the servers without
-  touching the running core, and the group is pointed at the best server
-  while the tunnel stays up. The speed test of a group runs on a core of its
-  own, so the traffic never notices it.
+- **Groups** use either a fixed server or automatic recovery. A health check
+  must confirm a standby before the supervisor redirects new connections.
+  Speed tests run on a separate core. See the [recovery limits](docs/connection-continuity.md#current-limits)
+  for how existing connections and different cores behave.
 - **Several setups side by side** — every setup is an independent proxy
   endpoint with its own ports, its own subscription or group, its own routing
   rules and its own chain. Run as many as you need; the default setup is the
@@ -106,8 +108,10 @@ with the same profile.
 - **Proxy modes** — system proxy, proxy-only and TUN.
 - **Chaining** — route traffic through an extra hop for extra security or
   unblocking: a Cloudflare WARP account or a second Lumina profile.
-- **Live telemetry** — up/down speed, transferred bytes and session duration in
-  the sidebar, streamed from the daemon over SSE.
+- **Live telemetry** streams transfer rates, totals and uptime from the daemon.
+  Hover over the Home chart or focus it and press the arrow keys to inspect
+  samples from the past minute. The dashboard shows a warning during a stream
+  interruption and refreshes its state on recovery.
 - **System integration** — minimize to the system tray (the icon says whether
   Lumina is proxying), auto-connect on daemon startup, optional start-on-boot
   via a systemd user unit, and a separate toggle for starting the app itself
@@ -117,8 +121,8 @@ with the same profile.
 - **Optional password login** — protect the local control API with a
   username/password; sessions use hashed tokens and the endpoint is protected
   against brute-force attempts.
-- **Theming** — system, graphite, black and light themes; the layout collapses
-  to a mobile-style header and bottom navigation on narrow windows.
+- **Theming** supports system, dark, black and light. Narrow windows use a
+  compact header and bottom navigation.
 
 ## Architecture
 
@@ -270,7 +274,9 @@ luminad serve --port 17420 --web-dir ./dist
 ```bash
 pnpm dev         # vite dev server on :1420
 pnpm typecheck   # tsc --noEmit
-cargo test       # Rust unit tests
+pnpm lint:design
+pnpm test:dashboard   # Node 22.18+ with TypeScript stripping
+cargo test --workspace --locked
 ```
 
 ## Data & security notes

@@ -215,7 +215,7 @@ export function RoutingPage() {
   // not clear the fields or claim success.
   const saveRuleSets = async (next: RuleSetSubscription[]): Promise<boolean> => {
     try {
-      await saveSettings({ ...settings, ruleSets: next });
+      await saveSettings({ ruleSets: next });
       return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
@@ -272,7 +272,7 @@ export function RoutingPage() {
 
   const saveDnsRules = async (next: DnsRule[]): Promise<boolean> => {
     try {
-      await saveSettings({ ...settings, dnsRules: next });
+      await saveSettings({ dnsRules: next });
       return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");

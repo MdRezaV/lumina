@@ -9,9 +9,11 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
+    "test:dashboard": "node --test tests/dashboard.test.mjs",
     "lint:design": "node scripts/lint-design.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/manrope": "5.3.2",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-opener": "^2",
     "@xyflow/react": "^13.0.3",

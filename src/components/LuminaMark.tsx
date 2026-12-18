@@ -24,20 +24,20 @@ export function LuminaMark({ className, withWordmark = false }: LuminaMarkProps)
           cy="16"
           r="12.5"
           stroke="currentColor"
-          strokeWidth="1.25"
+          strokeWidth="3"
           opacity="0.28"
         />
         <path
           d="M16 3.5a12.5 12.5 0 0 1 0 25"
           stroke="currentColor"
-          strokeWidth="1.6"
+          strokeWidth="3"
           strokeLinecap="round"
           opacity="0.85"
         />
-        <circle cx="16" cy="16" r="4" fill="currentColor" />
+        <circle cx="16" cy="16" r="5" fill="currentColor" />
       </svg>
       {withWordmark && (
-        <span className="font-heading text-[15px] font-semibold tracking-tight">
+        <span className="font-heading text-[19px] font-extrabold text-foreground tracking-tight">
           Lumina
         </span>
       )}

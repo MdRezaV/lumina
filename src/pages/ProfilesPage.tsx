@@ -62,6 +62,7 @@ export function ProfilesPage() {
   const {
     profiles,
     activeProfileId,
+    activeGroup,
     setActiveProfile,
     updateProfileSubscription,
     updateProfileMeta,
@@ -166,7 +167,7 @@ export function ProfilesPage() {
     <div className="flex h-full flex-col">
       <PageHeader
         title="Profiles"
-        description="The subscriptions and server collections Lumina draws from."
+        description="Select a profile to use its servers for the default tunnel."
         actions={
           <Button type="button" onClick={() => setAddModalOpen(true)}>
             <Plus data-icon="inline-start" />
@@ -197,9 +198,9 @@ export function ProfilesPage() {
               </EmptyContent>
             </Empty>
           ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,300px),1fr))] gap-4">
               {profiles.map((profile) => {
-                const active = profile.id === activeProfileId;
+                const active = !activeGroup && profile.id === activeProfileId;
                 const sub = profile.subscriptionInfo;
                 const used = (sub?.upload ?? 0) + (sub?.download ?? 0);
                 const total = sub?.total ?? 0;
@@ -209,7 +210,7 @@ export function ProfilesPage() {
                   <Card
                     key={profile.id}
                     className={`relative gap-3 py-3.5 transition-colors hover:border-hairline-strong ${
-                      active ? "border-primary bg-primary/5" : ""
+                      active ? "ring-primary-strong bg-primary-soft" : ""
                     }`}
                   >
                     {/*

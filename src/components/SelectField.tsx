@@ -18,6 +18,7 @@ interface SelectFieldProps<T extends string> {
   options: SelectFieldOption<T>[]
   /** Accessible name for the trigger. */
   ariaLabel?: string
+  disabled?: boolean
   id?: string
   className?: string
   placeholder?: string
@@ -32,12 +33,14 @@ export function SelectField<T extends string>({
   onValueChange,
   options,
   ariaLabel,
+  disabled,
   id,
   className,
   placeholder,
 }: SelectFieldProps<T>) {
   return (
     <Select
+      disabled={disabled}
       value={value}
       onValueChange={(next) => onValueChange(next as T)}
     >

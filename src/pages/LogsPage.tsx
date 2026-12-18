@@ -246,7 +246,7 @@ export function LogsPage() {
               value={filter}
               onValueChange={(v) =>
                 v &&
-                void saveSettings({ ...settings, logLevelFilter: v }).catch((e) =>
+                void saveSettings({ logLevelFilter: v }).catch((e) =>
                   showToast(String(e), "error")
                 )
               }

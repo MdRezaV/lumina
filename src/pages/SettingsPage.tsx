@@ -2198,7 +2198,7 @@ function WifiAutoSwitchCard() {
 
   const saveRules = async (next: NetworkRule[]) => {
     try {
-      await saveSettings({ ...settings, networkRules: next });
+      await saveSettings({ networkRules: next });
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     }

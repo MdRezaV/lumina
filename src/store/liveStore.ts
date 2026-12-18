@@ -62,6 +62,18 @@ const speedProgressChannel = createChannel();
 
 let logsSnapshot: LiveLogEntry[] = EMPTY_LOGS;
 let statsSnapshot: TrafficStats = EMPTY_STATS;
+let history: TrafficStats[] = [];
+
+export function resetTraffic() {
+  if (!history.length && statsSnapshot === EMPTY_STATS) return;
+  statsSnapshot = EMPTY_STATS;
+  history = [];
+  statsChannel.emit();
+}
+
+export function useTrafficHistory() {
+  return useSyncExternalStore(statsChannel.subscribe, () => history);
+}
 let speedProgressSnapshot: SpeedTestProgress | null = null;
 let nextSeq = 1;
 
@@ -129,6 +141,13 @@ export function setLiveStats(next: TrafficStats): void {
   ) {
     return;
   }
+  // Uptime is session-relative. Keep one measured point per second, even
+  // across page changes, without synthesizing samples in an idle timer.
+  if (current.setupId !== next.setupId || next.uptimeSecs < current.uptimeSecs ||
+      next.totalDown < current.totalDown || next.totalUp < current.totalUp) history = [];
+  history = history.filter((s) => s.uptimeSecs < next.uptimeSecs &&
+    next.uptimeSecs - s.uptimeSecs <= 60);
+  history.push(next);
   statsSnapshot = next;
   statsChannel.emit();
 }
@@ -177,6 +196,6 @@ export function useSpeedTestProgress(): SpeedTestProgress | null {
 /** Clears live logs, stats, and speed-test progress (e.g. on logout or server switch). */
 export function resetLiveStore(): void {
   clearLogBuffer();
-  setLiveStats(EMPTY_STATS);
+  resetTraffic();
   setSpeedTestProgress(null);
 }

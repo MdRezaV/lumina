@@ -1,5 +1,6 @@
 import type { ReactNode, Ref } from "react"
 import { cn } from "cn"
+import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar"
 import { Button } from "@/components/ui/button"
 
 interface PageHeaderProps {
@@ -25,14 +26,16 @@ export function PageHeader({
   backLabel = "Back",
   className,
 }: PageHeaderProps) {
+  const { open, isMobile } = useSidebar();
   return (
     <header
       className={cn(
-        "flex shrink-0 flex-wrap items-start justify-between gap-x-4 gap-y-3 border-b border-hairline bg-canvas/90 px-4 py-4 backdrop-blur-md sm:px-6",
+        "flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-hairline bg-canvas px-4 py-3 sm:px-6",
         className,
       )}
     >
-      <div className="flex min-w-0 items-start gap-3">
+      <div className="flex min-w-20 sm:min-w-28 flex-1 items-center gap-2">
+        {!open && !isMobile && <SidebarTrigger aria-label="Show sidebar" />}
         {onBack && (
           <Button
             type="button"
@@ -55,11 +58,11 @@ export function PageHeader({
           </Button>
         )}
         <div className="min-w-0">
-          <h1 className="font-heading text-xl font-semibold tracking-tight text-foreground">
+          <h1 className="font-heading text-xl font-bold tracking-tight text-foreground">
             {title}
           </h1>
           {description && (
-            <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted-foreground">
+            <p className="mt-0.5 hidden max-w-2xl break-words text-xs leading-relaxed lg:line-clamp-2 text-muted-foreground">
               {description}
             </p>
           )}
@@ -67,7 +70,7 @@ export function PageHeader({
       </div>
 
       {actions && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+        <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:gap-2">{actions}</div>
       )}
     </header>
   )
