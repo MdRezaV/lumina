@@ -95,10 +95,12 @@ impl CoreState {
         if self.connection.status != ConnectionStatus::Connected {
             return None;
         }
-        let inbound = self.applied.as_ref()?.config["inbounds"]
-            .as_array()?
+        let inbounds = self.applied.as_ref()?.config["inbounds"].as_array()?;
+        // A shared port uses the single mixed inbound, which also speaks HTTP.
+        let inbound = inbounds
             .iter()
-            .find(|inbound| inbound["tag"] == "http-in")?;
+            .find(|inbound| inbound["tag"] == "http-in")
+            .or_else(|| inbounds.iter().find(|inbound| inbound["tag"] == "mixed-in"))?;
         let port = inbound["listen_port"]
             .as_u64()
             .or_else(|| inbound["port"].as_u64())

@@ -402,18 +402,12 @@ pub fn validate_graph(
                             edge_id: None,
                             message: "Input node ports must be between 1 and 65535.".into(),
                         });
-                    } else if m == h {
-                        diagnostics.push(GraphDiagnostic {
-                            severity: "error".into(),
-                            node_id: Some(node.id.clone()),
-                            edge_id: None,
-                            message: format!("SOCKS5 and HTTP ports cannot both be {m}."),
-                        });
                     }
                     if m > 0 {
                         port_owners.entry(m).or_default().push(node.id.clone());
                     }
-                    if h > 0 {
+                    // A shared port is one listener, so it is owned once.
+                    if h > 0 && h != m {
                         port_owners.entry(h).or_default().push(node.id.clone());
                     }
                 }
@@ -926,10 +920,11 @@ pub fn seed_graph_from_legacy(
                 parent_id: None,
                 data: GraphNodeData::Frame {
                     label: setup.name.clone(),
-                    note: Some(format!(
-                        "SOCKS :{} · HTTP :{}",
-                        setup.mixed_port, setup.http_port
-                    )),
+                    note: Some(if setup.mixed_port == setup.http_port {
+                        format!("SOCKS/HTTP :{}", setup.mixed_port)
+                    } else {
+                        format!("SOCKS :{} · HTTP :{}", setup.mixed_port, setup.http_port)
+                    }),
                     tone: None,
                     collapsed: false,
                 },
@@ -2153,20 +2148,20 @@ pub fn compile_graph_to_singbox(
         _ => ("127.0.0.1".to_string(), setup.mixed_port, setup.http_port),
     };
 
-    let mut inbounds = vec![
-        json!({
-            "type": "mixed",
-            "tag": "mixed-in",
-            "listen": listen_addr,
-            "listen_port": mixed_port
-        }),
-        json!({
+    let mut inbounds = vec![json!({
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": listen_addr,
+        "listen_port": mixed_port
+    })];
+    if http_port != mixed_port {
+        inbounds.push(json!({
             "type": "http",
             "tag": "http-in",
             "listen": listen_addr,
             "listen_port": http_port
-        }),
-    ];
+        }));
+    }
 
     if settings.proxy_mode == ProxyMode::Tun {
         let addresses = match settings.ipv6_mode {
@@ -2969,30 +2964,39 @@ pub fn compile_graph_to_xray(
         _ => ("127.0.0.1".to_string(), setup.mixed_port, setup.http_port),
     };
 
-    let mut inbounds = vec![
-        json!({
-            "tag": "api",
-            "listen": "127.0.0.1",
-            "port": settings.clash_api_port,
-            "protocol": "dokodemo-door",
-            "settings": { "address": "127.0.0.1" }
-        }),
-        json!({
+    let mut inbounds = vec![json!({
+        "tag": "api",
+        "listen": "127.0.0.1",
+        "port": settings.clash_api_port,
+        "protocol": "dokodemo-door",
+        "settings": { "address": "127.0.0.1" }
+    })];
+    if mixed_port == http_port {
+        inbounds.push(json!({
+            "tag": "mixed-in",
+            "listen": listen_addr,
+            "port": mixed_port,
+            "protocol": "mixed",
+            "settings": { "auth": "noauth", "udp": true },
+            "sniffing": { "enabled": true, "destOverride": ["http", "tls", "quic"] }
+        }));
+    } else {
+        inbounds.push(json!({
             "tag": "socks-in",
             "listen": listen_addr,
             "port": mixed_port,
             "protocol": "socks",
             "settings": { "auth": "noauth", "udp": true },
             "sniffing": { "enabled": true, "destOverride": ["http", "tls", "quic"] }
-        }),
-        json!({
+        }));
+        inbounds.push(json!({
             "tag": "http-in",
             "listen": listen_addr,
             "port": http_port,
             "protocol": "http",
             "sniffing": { "enabled": true, "destOverride": ["http", "tls", "quic"] }
-        }),
-    ];
+        }));
+    }
 
     if settings.proxy_mode == ProxyMode::Tun {
         inbounds.push(json!({
@@ -4083,6 +4087,81 @@ mod tests {
         assert!(diags
             .iter()
             .any(|d| d.message.contains("Port 20808 is used")));
+    }
+
+    #[test]
+    fn shared_socks_and_http_port_compiles_as_one_mixed_inbound() {
+        let n1 = make_node("n1", "Hop1", "h1.example.com", 443);
+        let fp1 = node_fingerprint(&n1);
+        let profiles = vec![make_profile("p1", vec![n1])];
+        let setup = make_setup("s1");
+        let settings = AppSettings::default();
+        let graph = RoutingGraph {
+            version: 1,
+            nodes: vec![
+                GraphNode {
+                    id: "setup1".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Setup {
+                        setup_id: "s1".into(),
+                        label: None,
+                        listen_host: Some("127.0.0.1".into()),
+                        mixed_port: Some(20808),
+                        http_port: Some(20808),
+                    },
+                },
+                GraphNode {
+                    id: "srv1".into(),
+                    x: 200.0,
+                    y: 0.0,
+                    width: None,
+                    height: None,
+                    parent_id: None,
+                    data: GraphNodeData::Server {
+                        profile_id: "p1".into(),
+                        fingerprint: fp1,
+                        label: None,
+                    },
+                },
+            ],
+            edges: vec![GraphEdge {
+                id: "e1".into(),
+                source: "setup1".into(),
+                source_handle: "out".into(),
+                target: "srv1".into(),
+                target_handle: "in".into(),
+                kind: GraphEdgeKind::Traffic,
+            }],
+        };
+
+        let diags =
+            validate_graph(&graph, std::slice::from_ref(&setup), &profiles, &[], &settings);
+        assert!(
+            !diags.iter().any(|d| d.severity == "error"),
+            "a shared port is one listener, not a conflict: {diags:?}"
+        );
+
+        let (singbox, _) =
+            compile_graph_to_singbox(&graph, &setup, &profiles, &[], &settings)
+                .unwrap()
+                .unwrap();
+        let inbounds = singbox["inbounds"].as_array().unwrap();
+        assert_eq!(inbounds.len(), 1);
+        assert_eq!(inbounds[0]["type"], "mixed");
+        assert_eq!(inbounds[0]["listen_port"], 20808);
+
+        let (xray, _) = compile_graph_to_xray(&graph, &setup, &profiles, &[], &settings)
+            .unwrap()
+            .unwrap();
+        let inbounds = xray["inbounds"].as_array().unwrap();
+        assert_eq!(inbounds.len(), 2);
+        assert_eq!(inbounds[1]["tag"], "mixed-in");
+        assert_eq!(inbounds[1]["protocol"], "mixed");
+        assert_eq!(inbounds[1]["port"], 20808);
     }
 
     #[test]

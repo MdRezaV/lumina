@@ -483,15 +483,28 @@ pub fn generate_xray_config(
 
     let listen_addr = effective_listen_addr(settings.allow_lan, &settings.proxy_listen_host);
 
-    let mut inbounds = vec![
-        json!({
-            "tag": "api",
-            "listen": "127.0.0.1",
-            "port": settings.clash_api_port,
-            "protocol": "dokodemo-door",
-            "settings": { "address": "127.0.0.1" }
-        }),
-        json!({
+    let mut inbounds = vec![json!({
+        "tag": "api",
+        "listen": "127.0.0.1",
+        "port": settings.clash_api_port,
+        "protocol": "dokodemo-door",
+        "settings": { "address": "127.0.0.1" }
+    })];
+    if settings.http_port == settings.mixed_port {
+        // One listener for both protocols on the shared port.
+        inbounds.push(json!({
+            "tag": "mixed-in",
+            "listen": listen_addr,
+            "port": settings.mixed_port,
+            "protocol": "mixed",
+            "settings": { "auth": "noauth", "udp": true },
+            "sniffing": {
+                "enabled": true,
+                "destOverride": ["http", "tls", "quic"]
+            }
+        }));
+    } else {
+        inbounds.push(json!({
             "tag": "socks-in",
             "listen": listen_addr,
             "port": settings.mixed_port,
@@ -501,8 +514,8 @@ pub fn generate_xray_config(
                 "enabled": true,
                 "destOverride": ["http", "tls", "quic"]
             }
-        }),
-        json!({
+        }));
+        inbounds.push(json!({
             "tag": "http-in",
             "listen": listen_addr,
             "port": settings.http_port,
@@ -511,8 +524,8 @@ pub fn generate_xray_config(
                 "enabled": true,
                 "destOverride": ["http", "tls", "quic"]
             }
-        }),
-    ];
+        }));
+    }
 
     if settings.proxy_mode == ProxyMode::Tun {
         inbounds.push(json!({
@@ -1122,6 +1135,26 @@ mod tests {
             "fragment"
         );
         assert_eq!(cfg["outbounds"][1]["tag"], "fragment");
+    }
+
+    #[test]
+    fn shares_one_mixed_inbound_when_socks_and_http_use_the_same_port() {
+        let profile = sample_profile();
+        let settings = AppSettings {
+            core_type: CoreType::Xray,
+            mixed_port: 12334,
+            http_port: 12334,
+            ..Default::default()
+        };
+        let cfg =
+            generate_xray_config(&profile, &[], &settings, &[], None, None, &[], None).unwrap();
+        let inbounds = cfg["inbounds"].as_array().unwrap();
+        assert_eq!(inbounds.len(), 2);
+        assert_eq!(inbounds[0]["tag"], "api");
+        assert_eq!(inbounds[1]["tag"], "mixed-in");
+        assert_eq!(inbounds[1]["protocol"], "mixed");
+        assert_eq!(inbounds[1]["port"], 12334);
+        assert_eq!(inbounds[1]["settings"]["udp"], true);
     }
 
     #[test]

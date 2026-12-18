@@ -3884,25 +3884,26 @@ impl LuminaRuntime {
         if !listen_host.is_empty() && listen_host.parse::<std::net::IpAddr>().is_err() {
             return Err("Enter a valid listener IP address.".into());
         }
-        if setup.mixed_port == 0 || setup.http_port == 0 || setup.mixed_port == setup.http_port {
-            return Err("Choose two different listener ports between 1 and 65535.".into());
+        if setup.mixed_port == 0 || setup.http_port == 0 {
+            return Err("Choose listener ports between 1 and 65535.".into());
         }
         // The chain and the rules are taken as they come: the interface sends
         // the whole setup, so a chain that was turned off stays off.
 
         let others: Vec<&Setup> = setups.iter().filter(|s| s.id != setup.id).collect();
+        let setup_ports = if setup.mixed_port == setup.http_port {
+            vec![setup.mixed_port]
+        } else {
+            vec![setup.mixed_port, setup.http_port]
+        };
         for other in &others {
-            if other.mixed_port == setup.mixed_port {
-                return Err(format!(
-                    "The port {} is already used by the setup '{}'.",
-                    setup.mixed_port, other.name
-                ));
-            }
-            if other.http_port == setup.http_port {
-                return Err(format!(
-                    "The port {} is already used by the setup '{}'.",
-                    setup.http_port, other.name
-                ));
+            for port in &setup_ports {
+                if other.mixed_port == *port || other.http_port == *port {
+                    return Err(format!(
+                        "The port {} is already used by the setup '{}'.",
+                        port, other.name
+                    ));
+                }
             }
         }
 
@@ -7423,6 +7424,32 @@ mod tests {
 
         let rt = LuminaRuntime::init(dir.clone()).unwrap();
         assert_eq!(rt.applied_proxy.lock().await.as_ref(), Some(&applied));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_setup_can_share_one_port_for_socks_and_http() {
+        let dir = temp_dir("shared-port");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        let setup = rt.default_setup().await.unwrap();
+        assert_ne!(setup.mixed_port, setup.http_port);
+
+        let mut shared = setup.clone();
+        shared.http_port = shared.mixed_port;
+        let updated = rt.update_setup(shared.clone()).await.unwrap();
+        assert_eq!(updated.setup.mixed_port, shared.mixed_port);
+        assert_eq!(updated.setup.http_port, shared.mixed_port);
+
+        let mut other = rt
+            .create_setup("Other".into(), None, None)
+            .await
+            .unwrap()
+            .setup;
+        other.http_port = shared.mixed_port;
+        let err = rt.update_setup(other).await.unwrap_err();
+        assert!(err.contains(&shared.mixed_port.to_string()));
+        assert!(err.contains("already used"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

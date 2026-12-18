@@ -569,20 +569,22 @@ pub fn generate_singbox_config(
 ) -> Value {
     let listen_addr = effective_listen_addr(settings.allow_lan, &settings.proxy_listen_host);
 
-    let mut inbounds = vec![
-        json!({
-            "type": "mixed",
-            "tag": "mixed-in",
-            "listen": listen_addr,
-            "listen_port": settings.mixed_port
-        }),
-        json!({
+    let mut inbounds = vec![json!({
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": listen_addr,
+        "listen_port": settings.mixed_port
+    })];
+    // A mixed inbound already speaks both SOCKS and HTTP. When the HTTP port
+    // is the same, a second inbound would try to bind the same socket again.
+    if settings.http_port != settings.mixed_port {
+        inbounds.push(json!({
             "type": "http",
             "tag": "http-in",
             "listen": listen_addr,
             "listen_port": settings.http_port
-        }),
-    ];
+        }));
+    }
 
     if settings.proxy_mode == ProxyMode::Tun {
         let addresses = match settings.ipv6_mode {
@@ -1076,6 +1078,22 @@ mod tests {
             cfg["experimental"]["clash_api"]["external_controller"],
             "127.0.0.1:16756"
         );
+    }
+
+    #[test]
+    fn shares_one_mixed_inbound_when_socks_and_http_use_the_same_port() {
+        let profile = sample_profile();
+        let settings = AppSettings {
+            mixed_port: 12334,
+            http_port: 12334,
+            ..Default::default()
+        };
+        let cfg = generate_singbox_config(&profile, &[], &settings, &[], &[], None);
+        let inbounds = cfg["inbounds"].as_array().unwrap();
+        assert_eq!(inbounds.len(), 1);
+        assert_eq!(inbounds[0]["type"], "mixed");
+        assert_eq!(inbounds[0]["tag"], "mixed-in");
+        assert_eq!(inbounds[0]["listen_port"], 12334);
     }
 
     #[test]

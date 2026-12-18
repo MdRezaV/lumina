@@ -289,8 +289,7 @@ export function HomePage() {
   const endpointValues = { listenHost, mixedPort, httpPort };
   const validEndpoint = isIpAddress(listenHost.trim())
     && [Number(mixedPort), Number(httpPort)].every((port) =>
-      Number.isInteger(port) && port > 0 && port <= 65535)
-    && Number(mixedPort) !== Number(httpPort);
+      Number.isInteger(port) && port > 0 && port <= 65535);
 
   const updateEndpoint = (patch: Partial<typeof endpointValues>) => {
     editedEndpoint.current = true;
@@ -301,7 +300,7 @@ export function HomePage() {
     const host = next.listenHost.trim();
     const socks = Number(next.mixedPort);
     const http = Number(next.httpPort);
-    if (!defaultSetup || !isIpAddress(host) || socks === http
+    if (!defaultSetup || !isIpAddress(host)
         || ![socks, http].every((port) => Number.isInteger(port) && port > 0 && port <= 65535)) {
       endpointSave.cancelPending();
       return;
@@ -644,7 +643,7 @@ export function HomePage() {
                     <div className="grid grid-cols-2 gap-2">
                       <div className="space-y-1">
                         <Label htmlFor="home-mixed-port" className="text-xs">
-                          SOCKS port
+                          SOCKS / Mixed port
                         </Label>
                         <Input
                           id="home-mixed-port"
@@ -673,9 +672,10 @@ export function HomePage() {
                     </div>
 
                     <p role="status" className="text-xs text-muted-foreground">
-                      {!validEndpoint ? "Enter a valid IP and two different ports."
+                      {!validEndpoint ? "Enter a valid IP and ports between 1 and 65535."
                         : endpointSave.status === "saving" ? "Saving endpoint…"
-                        : endpointSave.status === "error" ? "Endpoint could not be saved" : ""}
+                        : endpointSave.status === "error" ? "Endpoint could not be saved"
+                        : "Use the same port for SOCKS and HTTP to share one mixed listener."}
                     </p>
                   </div>
                 </CardContent>
