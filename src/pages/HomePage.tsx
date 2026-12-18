@@ -166,9 +166,6 @@ export function HomePage() {
   const [mixedPort, setMixedPort] = useState(
     String(defaultSetup?.mixedPort ?? settings.mixedPort)
   );
-  const [httpPort, setHttpPort] = useState(
-    String(defaultSetup?.httpPort ?? settings.httpPort)
-  );
   const endpointSave = useAutosave(updateSetup, (error) => showToast(String(error), "error"), 450);
   const editedEndpoint = useRef(false);
   const endpointId = useRef(defaultSetup?.id);
@@ -191,14 +188,11 @@ export function HomePage() {
     if (editedEndpoint.current) return;
     setListenHost(defaultSetup?.listenHost ?? "127.0.0.1");
     setMixedPort(String(defaultSetup?.mixedPort ?? settings.mixedPort));
-    setHttpPort(String(defaultSetup?.httpPort ?? settings.httpPort));
   }, [
     defaultSetup?.id,
     defaultSetup?.listenHost,
     defaultSetup?.mixedPort,
-    defaultSetup?.httpPort,
     settings.mixedPort,
-    settings.httpPort,
   ]);
 
   useEffect(
@@ -286,26 +280,30 @@ export function HomePage() {
     }
   };
 
-  const endpointValues = { listenHost, mixedPort, httpPort };
+  const endpointValues = { listenHost, mixedPort };
   const validEndpoint = isIpAddress(listenHost.trim())
-    && [Number(mixedPort), Number(httpPort)].every((port) =>
-      Number.isInteger(port) && port > 0 && port <= 65535);
+    && Number.isInteger(Number(mixedPort))
+    && Number(mixedPort) > 0
+    && Number(mixedPort) <= 65535;
 
   const updateEndpoint = (patch: Partial<typeof endpointValues>) => {
     editedEndpoint.current = true;
     const next = { ...endpointValues, ...patch };
     setListenHost(next.listenHost);
     setMixedPort(next.mixedPort);
-    setHttpPort(next.httpPort);
     const host = next.listenHost.trim();
-    const socks = Number(next.mixedPort);
-    const http = Number(next.httpPort);
+    const port = Number(next.mixedPort);
     if (!defaultSetup || !isIpAddress(host)
-        || ![socks, http].every((port) => Number.isInteger(port) && port > 0 && port <= 65535)) {
+        || !Number.isInteger(port) || port <= 0 || port > 65535) {
       endpointSave.cancelPending();
       return;
     }
-    endpointSave.schedule({ ...defaultSetup, listenHost: host, mixedPort: socks, httpPort: http });
+    endpointSave.schedule({
+      ...defaultSetup,
+      listenHost: host,
+      mixedPort: port,
+      httpPort: port,
+    });
   };
 
   const copyEndpoint = async (label: string, port: number) => {
@@ -564,42 +562,26 @@ export function HomePage() {
                 <CardHeader className="pb-3">
                   <CardTitle className="text-sm">Local endpoints</CardTitle>
                   <CardDescription className="text-[13px]">
-                    Listen address and ports for the default connection.
+                    Listen address and port for the default connection.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="flex flex-col gap-3">
                   <div className="flex flex-wrap gap-2">
-                    {(
-                      [
-                        {
-                          id: "socks",
-                          label: "SOCKS",
-                          port: defaultSetup?.mixedPort ?? settings.mixedPort,
-                        },
-                        {
-                          id: "http",
-                          label: "HTTP",
-                          port: defaultSetup?.httpPort ?? settings.httpPort,
-                        },
-                      ] as const
-                    ).map((endpoint) => (
-                      <button
-                        key={endpoint.id}
-                        type="button"
-                        onClick={() => copyEndpoint(endpoint.id, endpoint.port)}
-                        className="flex items-center gap-2 rounded-lg border border-hairline bg-field px-3 py-1.5 font-mono text-xs tabular-nums transition-colors hover:border-hairline-strong"
-                      >
-                        <span className="text-muted-foreground">{endpoint.label}</span>
-                        <span>
-                          {effectiveListenHost}:{endpoint.port}
-                        </span>
-                        {copiedPort === endpoint.id ? (
-                          <Check className="size-3.5 text-success" strokeWidth={2} aria-hidden="true" />
-                        ) : (
-                          <Copy className="size-3.5 text-muted-foreground" strokeWidth={1.6} aria-hidden="true" />
-                        )}
-                      </button>
-                    ))}
+                    <button
+                      type="button"
+                      onClick={() => copyEndpoint("mixed", defaultSetup?.mixedPort ?? settings.mixedPort)}
+                      className="flex items-center gap-2 rounded-lg border border-hairline bg-field px-3 py-1.5 font-mono text-xs tabular-nums transition-colors hover:border-hairline-strong"
+                    >
+                      <span className="text-muted-foreground">SOCKS5 / HTTP</span>
+                      <span>
+                        {effectiveListenHost}:{defaultSetup?.mixedPort ?? settings.mixedPort}
+                      </span>
+                      {copiedPort === "mixed" ? (
+                        <Check className="size-3.5 text-success" strokeWidth={2} aria-hidden="true" />
+                      ) : (
+                        <Copy className="size-3.5 text-muted-foreground" strokeWidth={1.6} aria-hidden="true" />
+                      )}
+                    </button>
                   </div>
 
                   <div className="space-y-2 border-t border-hairline pt-3">
@@ -640,42 +622,26 @@ export function HomePage() {
                       )}
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="space-y-1">
-                        <Label htmlFor="home-mixed-port" className="text-xs">
-                          SOCKS / Mixed port
-                        </Label>
-                        <Input
-                          id="home-mixed-port"
-                          type="number"
-                          min={1}
-                          max={65535}
-                          className="h-8 font-mono text-xs tabular-nums"
-                          value={mixedPort}
-                          onChange={(e) => updateEndpoint({ mixedPort: e.target.value })}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label htmlFor="home-http-port" className="text-xs">
-                          HTTP port
-                        </Label>
-                        <Input
-                          id="home-http-port"
-                          type="number"
-                          min={1}
-                          max={65535}
-                          className="h-8 font-mono text-xs tabular-nums"
-                          value={httpPort}
-                          onChange={(e) => updateEndpoint({ httpPort: e.target.value })}
-                        />
-                      </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="home-mixed-port" className="text-xs">
+                        SOCKS5 / HTTP port
+                      </Label>
+                      <Input
+                        id="home-mixed-port"
+                        type="number"
+                        min={1}
+                        max={65535}
+                        className="h-8 font-mono text-xs tabular-nums"
+                        value={mixedPort}
+                        onChange={(e) => updateEndpoint({ mixedPort: e.target.value })}
+                      />
                     </div>
 
                     <p role="status" className="text-xs text-muted-foreground">
-                      {!validEndpoint ? "Enter a valid IP and ports between 1 and 65535."
+                      {!validEndpoint ? "Enter a valid IP and a port between 1 and 65535."
                         : endpointSave.status === "saving" ? "Saving endpoint…"
                         : endpointSave.status === "error" ? "Endpoint could not be saved"
-                        : "Use the same port for SOCKS and HTTP to share one mixed listener."}
+                        : "One mixed port serves both SOCKS5 and HTTP."}
                     </p>
                   </div>
                 </CardContent>

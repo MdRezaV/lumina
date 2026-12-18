@@ -206,7 +206,6 @@ export const SetupNode = memo(function SetupNode({
 
   const listenHost = d.listenHost ?? setup?.listenHost ?? "127.0.0.1";
   const mixedPort = d.mixedPort ?? setup?.mixedPort ?? 10808;
-  const httpPort = d.httpPort ?? setup?.httpPort ?? 10809;
 
   return (
     <NodeShell
@@ -228,8 +227,8 @@ export const SetupNode = memo(function SetupNode({
                 </span>
                 <button
                   type="button"
-                  aria-label={`Copy SOCKS endpoint ${listenHost}:${mixedPort}`}
-                  title="Copy SOCKS endpoint"
+                  aria-label={`Copy proxy endpoint ${listenHost}:${mixedPort}`}
+                  title="Copy proxy endpoint"
                   onClick={(e) => {
                     e.stopPropagation();
                     onCopyEndpoint(`${listenHost}:${mixedPort}`);
@@ -240,8 +239,7 @@ export const SetupNode = memo(function SetupNode({
                 </button>
               </div>
               <div className="mt-1 flex items-center gap-3 font-mono text-[11px] tabular-nums text-muted-foreground">
-                <span>SOCKS :{mixedPort}</span>
-                <span>HTTP :{httpPort}</span>
+                <span>SOCKS5 / HTTP :{mixedPort}</span>
               </div>
             </div>
 

@@ -65,7 +65,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   coreType: "singBox",
   proxyMode: "systemProxy",
   mixedPort: 12334,
-  httpPort: 12335,
+  httpPort: 12334,
   clashApiPort: 16756,
   allowLan: false,
   proxyListenHost: "0.0.0.0",
@@ -294,11 +294,7 @@ interface LuminaContextValue {
   saveSettings: (next: Partial<AppSettings>) => Promise<void>;
   saveRouteRules: (next: RouteRule[], setupId?: string) => Promise<void>;
   refreshSetups: () => Promise<void>;
-  createSetup: (
-    name: string,
-    mixedPort?: number,
-    httpPort?: number
-  ) => Promise<void>;
+  createSetup: (name: string, port?: number) => Promise<void>;
   updateSetup: (setup: Setup) => Promise<void>;
   deleteSetup: (setupId: string) => Promise<void>;
   setDefaultSetup: (setupId: string) => Promise<void>;
@@ -1516,14 +1512,11 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  const createSetup = useCallback(
-    async (name: string, mixedPort?: number, httpPort?: number) => {
-      const view = await api.createSetup(name, mixedPort, httpPort);
-      setSetups((prev) => [...prev, view]);
-      showToast(`Created setup "${view.name}"`, "success");
-    },
-    [showToast]
-  );
+  const createSetup = useCallback(async (name: string, port?: number) => {
+    const view = await api.createSetup(name, port);
+    setSetups((prev) => [...prev, view]);
+    showToast(`Created setup "${view.name}"`, "success");
+  }, [showToast]);
 
   const updateSetup = useCallback(async (setup: Setup) => {
     const view = await api.updateSetup(setup);

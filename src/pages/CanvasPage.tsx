@@ -507,7 +507,7 @@ function CanvasWorkspace() {
             label: created.name,
             listenHost: created.listenHost,
             mixedPort: created.mixedPort,
-            httpPort: created.httpPort,
+            httpPort: created.mixedPort,
           };
         }
         case "group": {
@@ -790,8 +790,7 @@ function CanvasWorkspace() {
         };
         const createdSetup = await api.createSetup(
           labelMap[templateId],
-          nextPort,
-          nextPort + 1
+          nextPort
         );
         await refreshSetups();
 
@@ -812,7 +811,7 @@ function CanvasWorkspace() {
             data: {
               kind: "frame",
               label: labelMap[templateId],
-              note: `SOCKS :${nextPort}`,
+              note: `SOCKS5 / HTTP :${nextPort}`,
               tone: "primary",
               collapsed: false,
             },
@@ -828,7 +827,7 @@ function CanvasWorkspace() {
               label: labelMap[templateId],
               listenHost: "127.0.0.1",
               mixedPort: nextPort,
-              httpPort: nextPort + 1,
+              httpPort: nextPort,
             },
           },
         ];
@@ -1754,7 +1753,7 @@ function CanvasWorkspace() {
                     label: created.name,
                     listenHost: created.listenHost,
                     mixedPort: created.mixedPort,
-                    httpPort: created.httpPort,
+                    httpPort: created.mixedPort,
                   };
                 } catch (err) {
                   showToast(String(err), "error");

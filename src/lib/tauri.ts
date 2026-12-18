@@ -418,11 +418,10 @@ export const api = {
       ...(setupId ? { setupId } : {}),
     }),
   getSetups: () => callCommand<SetupView[]>("get_setups"),
-  createSetup: (name: string, mixedPort?: number, httpPort?: number) =>
+  createSetup: (name: string, port?: number) =>
     callCommand<SetupView>("create_setup", {
       name,
-      ...(mixedPort ? { mixedPort } : {}),
-      ...(httpPort ? { httpPort } : {}),
+      ...(port ? { mixedPort: port } : {}),
     }),
   updateSetup: (setup: Setup) => callCommand<SetupView>("update_setup", { setup }),
   setDefaultSetup: (setupId: string) =>

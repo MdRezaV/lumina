@@ -780,7 +780,6 @@ function SetupInspector({
 
   const listenHost = data.listenHost ?? setup?.listenHost ?? "127.0.0.1";
   const mixedPort = data.mixedPort ?? setup?.mixedPort ?? 10808;
-  const httpPort = data.httpPort ?? setup?.httpPort ?? 10809;
 
   const handleExport = async () => {
     if (!setup) return;
@@ -831,41 +830,27 @@ function SetupInspector({
         />
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-1.5">
-          <Label>SOCKS5 / Mixed port</Label>
-          <CommittedTextInput
-            type="number"
-            min={1}
-            max={65535}
-            className="font-mono"
-            value={String(mixedPort)}
-            onCommit={(next) => {
-              const v = Number(next);
-              onChange({
-                ...data,
-                mixedPort: Number.isFinite(v) && v > 0 ? v : null,
-              });
-            }}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label>HTTP port</Label>
-          <CommittedTextInput
-            type="number"
-            min={1}
-            max={65535}
-            className="font-mono"
-            value={String(httpPort)}
-            onCommit={(next) => {
-              const v = Number(next);
-              onChange({
-                ...data,
-                httpPort: Number.isFinite(v) && v > 0 ? v : null,
-              });
-            }}
-          />
-        </div>
+      <div className="space-y-1.5">
+        <Label>SOCKS5 / HTTP port</Label>
+        <CommittedTextInput
+          type="number"
+          min={1}
+          max={65535}
+          className="font-mono"
+          value={String(mixedPort)}
+          onCommit={(next) => {
+            const v = Number(next);
+            const port = Number.isFinite(v) && v > 0 ? v : null;
+            onChange({
+              ...data,
+              mixedPort: port,
+              httpPort: port,
+            });
+          }}
+        />
+        <p className="text-[11px] text-muted-foreground">
+          One mixed port serves both SOCKS5 and HTTP.
+        </p>
       </div>
 
       {setup ? (

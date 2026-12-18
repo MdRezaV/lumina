@@ -1126,7 +1126,8 @@ mod tests {
             None,
         )
         .expect("should generate xray config");
-        assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 3);
+        assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 2);
+        assert_eq!(cfg["inbounds"][1]["protocol"], "mixed");
         assert_eq!(cfg["outbounds"][0]["tag"], "proxy");
         assert_eq!(cfg["outbounds"][0]["protocol"], "vless");
         assert_eq!(cfg["outbounds"][0]["streamSettings"]["security"], "reality");

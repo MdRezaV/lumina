@@ -1060,7 +1060,8 @@ mod tests {
             &[],
             None,
         );
-        assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 2);
+        assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 1);
+        assert_eq!(cfg["inbounds"][0]["type"], "mixed");
         assert_eq!(cfg["dns"]["servers"][0]["type"], "https");
         assert_eq!(cfg["dns"]["servers"][1]["type"], "udp");
         assert_eq!(cfg["route"]["default_domain_resolver"], "direct-dns");

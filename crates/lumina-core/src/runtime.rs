@@ -167,6 +167,47 @@ fn migrate_to_setup(settings: &AppSettings, rules: &[RouteRule], state: &Persist
     }
 }
 
+/// SOCKS and HTTP share one mixed port. The HTTP field is kept in the stored
+/// format for compatibility, but it always mirrors the mixed port.
+fn normalize_setup_ports(mixed_port: &mut u16, http_port: &mut u16) -> bool {
+    if *mixed_port == 0 && *http_port > 0 {
+        *mixed_port = *http_port;
+    }
+    if *mixed_port == 0 {
+        return false;
+    }
+    if *http_port != *mixed_port {
+        *http_port = *mixed_port;
+        return true;
+    }
+    false
+}
+
+fn normalize_graph_ports(graph: &mut RoutingGraph) -> bool {
+    let mut changed = false;
+    for node in graph.nodes.iter_mut() {
+        if let GraphNodeData::Setup {
+            mixed_port,
+            http_port,
+            ..
+        } = &mut node.data
+        {
+            let current = (*mixed_port)
+                .filter(|port| *port > 0)
+                .or_else(|| (*http_port).filter(|port| *port > 0));
+            let Some(port) = current else {
+                continue;
+            };
+            if *mixed_port != Some(port) || *http_port != Some(port) {
+                *mixed_port = Some(port);
+                *http_port = Some(port);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// The server the automatic selection landed on, with the subscription it
 /// belongs to. The server comes from the active subscription first, the
 /// others are the fallback.
@@ -370,7 +411,10 @@ impl LuminaRuntime {
         if persisted_state.active_profile_id.is_none() {
             persisted_state.active_profile_id = profiles.first().map(|p| p.id.clone());
         }
-        let settings = storage.load_settings();
+        let mut settings = storage.load_settings();
+        if normalize_setup_ports(&mut settings.mixed_port, &mut settings.http_port) {
+            let _ = storage.save_settings(&settings);
+        }
         let rules = storage.load_rules();
         let groups = storage.load_groups();
         let (events, _) = broadcast::channel(256);
@@ -386,6 +430,13 @@ impl LuminaRuntime {
         }
         if !setups.iter().any(|s| s.default) {
             setups[0].default = true;
+        }
+        let mut setups_changed = false;
+        for setup in setups.iter_mut() {
+            setups_changed |= normalize_setup_ports(&mut setup.mixed_port, &mut setup.http_port);
+        }
+        if setups_changed {
+            let _ = storage.save_setups(&setups);
         }
         if setups
             .iter()
@@ -419,7 +470,7 @@ impl LuminaRuntime {
             .map(|s| s.id.clone())
             .collect();
 
-        let graph = match storage.load_graph() {
+        let mut graph = match storage.load_graph() {
             Some(mut g) => {
                 let removed_node_ids: HashSet<String> = g
                     .nodes
@@ -443,6 +494,9 @@ impl LuminaRuntime {
                 seeded
             }
         };
+        if normalize_graph_ports(&mut graph) {
+            let _ = storage.save_graph(&graph);
+        }
 
         let telemetry = storage.load_telemetry();
         let applied_proxy = storage.load_applied_proxy();
@@ -2733,6 +2787,7 @@ impl LuminaRuntime {
         apply: bool,
     ) -> Result<GraphSaveResult, String> {
         let _save = self.graph_save_lock.lock().await;
+        normalize_graph_ports(&mut graph);
         let previous_graph = self.get_graph().await;
         let setups = self.setups.lock().await.clone();
         let original_setups = setups.clone();
@@ -3047,16 +3102,12 @@ impl LuminaRuntime {
                                 graph_changed_setup_ids.insert(setup_id.clone());
                             }
                         }
-                        if let Some(mp) = mixed_port {
-                            if *mp > 0 && s.mixed_port != *mp {
-                                s.mixed_port = *mp;
-                                setup_changed = true;
-                                graph_changed_setup_ids.insert(setup_id.clone());
-                            }
-                        }
-                        if let Some(hp) = http_port {
-                            if *hp > 0 && s.http_port != *hp {
-                                s.http_port = *hp;
+                        if let Some(port) =
+                            (*mixed_port).filter(|p| *p > 0).or((*http_port).filter(|p| *p > 0))
+                        {
+                            if s.mixed_port != port || s.http_port != port {
+                                s.mixed_port = port;
+                                s.http_port = port;
                                 setup_changed = true;
                                 graph_changed_setup_ids.insert(setup_id.clone());
                             }
@@ -3524,7 +3575,8 @@ impl LuminaRuntime {
         }
     }
 
-    pub async fn save_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {
+    pub async fn save_settings(&self, mut settings: AppSettings) -> Result<AppSettings, String> {
+        normalize_setup_ports(&mut settings.mixed_port, &mut settings.http_port);
         if let Some(p) = settings
             .custom_core_path
             .as_deref()
@@ -3828,16 +3880,11 @@ impl LuminaRuntime {
         used.extend(setups.iter().map(|s| s.http_port));
         used.extend(setups.iter().map(|s| s.clash_api_port));
 
-        let mixed = match mixed_port {
+        let port = match mixed_port.or(http_port) {
             Some(port) if port > 0 => port,
             _ => free_port(&used)?,
         };
-        used.push(mixed);
-        let http = match http_port {
-            Some(port) if port > 0 => port,
-            _ => free_port(&used)?,
-        };
-        used.push(http);
+        used.push(port);
         let clash = free_port(&used)?;
 
         let setup = Setup {
@@ -3847,8 +3894,8 @@ impl LuminaRuntime {
             } else {
                 name.trim().to_string()
             },
-            mixed_port: mixed,
-            http_port: http,
+            mixed_port: port,
+            http_port: port,
             clash_api_port: clash,
             listen_host: base.proxy_listen_host.clone(),
             profile_id: None,
@@ -3884,26 +3931,20 @@ impl LuminaRuntime {
         if !listen_host.is_empty() && listen_host.parse::<std::net::IpAddr>().is_err() {
             return Err("Enter a valid listener IP address.".into());
         }
-        if setup.mixed_port == 0 || setup.http_port == 0 {
-            return Err("Choose listener ports between 1 and 65535.".into());
+        normalize_setup_ports(&mut setup.mixed_port, &mut setup.http_port);
+        if setup.mixed_port == 0 {
+            return Err("Choose a listener port between 1 and 65535.".into());
         }
         // The chain and the rules are taken as they come: the interface sends
         // the whole setup, so a chain that was turned off stays off.
 
         let others: Vec<&Setup> = setups.iter().filter(|s| s.id != setup.id).collect();
-        let setup_ports = if setup.mixed_port == setup.http_port {
-            vec![setup.mixed_port]
-        } else {
-            vec![setup.mixed_port, setup.http_port]
-        };
         for other in &others {
-            for port in &setup_ports {
-                if other.mixed_port == *port || other.http_port == *port {
-                    return Err(format!(
-                        "The port {} is already used by the setup '{}'.",
-                        port, other.name
-                    ));
-                }
+            if other.mixed_port == setup.mixed_port || other.http_port == setup.mixed_port {
+                return Err(format!(
+                    "The port {} is already used by the setup '{}'.",
+                    setup.mixed_port, other.name
+                ));
             }
         }
 
@@ -7429,26 +7470,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_setup_can_share_one_port_for_socks_and_http() {
+    async fn a_setup_uses_one_shared_port_for_socks_and_http() {
         let dir = temp_dir("shared-port");
         let rt = LuminaRuntime::init(dir.clone()).unwrap();
         let setup = rt.default_setup().await.unwrap();
-        assert_ne!(setup.mixed_port, setup.http_port);
+        assert_eq!(setup.mixed_port, setup.http_port);
 
-        let mut shared = setup.clone();
-        shared.http_port = shared.mixed_port;
-        let updated = rt.update_setup(shared.clone()).await.unwrap();
-        assert_eq!(updated.setup.mixed_port, shared.mixed_port);
-        assert_eq!(updated.setup.http_port, shared.mixed_port);
-
-        let mut other = rt
+        let other = rt
             .create_setup("Other".into(), None, None)
             .await
             .unwrap()
             .setup;
-        other.http_port = shared.mixed_port;
-        let err = rt.update_setup(other).await.unwrap_err();
-        assert!(err.contains(&shared.mixed_port.to_string()));
+        assert_eq!(other.mixed_port, other.http_port);
+        assert_ne!(other.mixed_port, setup.mixed_port);
+
+        let mut colliding = other.clone();
+        colliding.mixed_port = setup.mixed_port;
+        colliding.http_port = setup.mixed_port;
+        let err = rt.update_setup(colliding).await.unwrap_err();
+        assert!(err.contains(&setup.mixed_port.to_string()));
         assert!(err.contains("already used"));
 
         let _ = std::fs::remove_dir_all(&dir);
