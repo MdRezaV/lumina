@@ -4,7 +4,7 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use flate2::read::GzDecoder;
@@ -55,6 +55,30 @@ struct XrayStatItem {
     value: Option<serde_json::Value>,
 }
 
+// Xray reports cumulative bytes. A new dashboard subscriber must not see
+// the whole session as one burst, and the poll interval is configurable.
+#[derive(Default)]
+struct TrafficCounter {
+    last: Option<(Instant, u64, u64)>,
+}
+
+impl TrafficCounter {
+    fn sample(&mut self, now: Instant, up: u64, down: u64) -> (u64, u64) {
+        let Some((then, prev_up, prev_down)) = self.last.replace((now, up, down)) else {
+            return (0, 0);
+        };
+        let elapsed = now.duration_since(then).as_secs_f64();
+        if elapsed == 0.0 {
+            return (0, 0);
+        }
+        let rate = |bytes: u64| (bytes as f64 / elapsed).round() as u64;
+        (
+            rate(up.saturating_sub(prev_up)),
+            rate(down.saturating_sub(prev_down)),
+        )
+    }
+}
+
 pub struct CoreState {
     pub child: Option<Child>,
     pub active_core: CoreType,
@@ -77,6 +101,28 @@ pub struct CoreState {
 impl CoreState {
     pub(crate) fn applied_config(&self) -> Option<&serde_json::Value> {
         self.applied.as_ref().map(|applied| &applied.config)
+    }
+
+    // A live sing-box switch overrides the selector without rewriting its
+    // config. Keep the comparison and rollback snapshot in sync so selecting
+    // Auto again cannot be mistaken for a no-op.
+    pub(crate) fn record_manual_proxy(&mut self, tag: String, id: &str, name: String) {
+        self.connection.active_node_id = Some(id.to_owned());
+        self.connection.active_node_name = Some(name);
+        if let Some(applied) = &mut self.applied {
+            applied.settings.auto_select = false;
+            applied.node_id.clone_from(&self.connection.active_node_id);
+            applied
+                .node_name
+                .clone_from(&self.connection.active_node_name);
+            if let Some(proxy) = applied.config["outbounds"]
+                .as_array_mut()
+                .and_then(|outbounds| outbounds.iter_mut().find(|out| out["tag"] == "proxy"))
+            {
+                proxy["default"] = serde_json::json!(tag);
+            }
+        }
+        self.live_choices.insert("proxy".into(), tag);
     }
 
     #[cfg(test)]
@@ -1526,19 +1572,18 @@ async fn launch_core(
                                 }
                             }
                         }
-                        _ => {
-                            tokio::time::sleep(Duration::from_millis(800)).await;
-                        }
+                        _ => {}
                     }
 
                     if !check_child_exit().await {
                         break;
                     }
+                    // Also back off on a successful response followed by EOF.
+                    tokio::time::sleep(Duration::from_millis(800)).await;
                 }
             }
             CoreType::Xray | CoreType::PattCore => {
-                let mut prev_up: u64 = 0;
-                let mut prev_down: u64 = 0;
+                let mut counter = TrafficCounter::default();
                 let server_arg = format!("127.0.0.1:{api_port}");
                 let poll_interval = Duration::from_millis(stats_interval_ms.max(500));
 
@@ -1549,6 +1594,7 @@ async fn launch_core(
                         break;
                     }
                     if events_for_stats.receiver_count() == 0 {
+                        counter.last = None;
                         continue;
                     }
 
@@ -1562,52 +1608,41 @@ async fn launch_core(
                     .ok()
                     .and_then(Result::ok);
 
-                    let (total_up, total_down) = if let Some(out) = output {
-                        if out.status.success() {
-                            if let Ok(parsed) =
-                                serde_json::from_slice::<XrayStatsResponse>(&out.stdout)
-                            {
-                                // The traffic of the user is measured where it
-                                // arrives, on the inbounds the applications
-                                // connect to. Reading the outbounds instead
-                                // misses a group, where every server carries a
-                                // share of it under its own tag, and counts a
-                                // chain hop twice. The api inbound is Xray's own
-                                // listener and never carries user traffic.
-                                let mut up = 0u64;
-                                let mut down = 0u64;
-                                for item in parsed.stat {
-                                    let Some(rest) = item.name.strip_prefix("inbound>>>") else {
-                                        continue;
-                                    };
-                                    let Some((tag, direction)) = rest.split_once(">>>traffic>>>")
-                                    else {
-                                        continue;
-                                    };
-                                    if tag == "api" {
-                                        continue;
-                                    }
-                                    match direction {
-                                        "uplink" => up += parse_xray_stat_value(&item.value),
-                                        "downlink" => down += parse_xray_stat_value(&item.value),
-                                        _ => {}
-                                    }
-                                }
-                                (up, down)
-                            } else {
-                                (prev_up, prev_down)
-                            }
-                        } else {
-                            (prev_up, prev_down)
-                        }
-                    } else {
-                        (prev_up, prev_down)
+                    let Some(parsed) = output.filter(|out| out.status.success()).and_then(|out| {
+                        serde_json::from_slice::<XrayStatsResponse>(&out.stdout).ok()
+                    }) else {
+                        // Keep the previous timestamp so the next valid delta
+                        // covers the whole gap, including the missed poll.
+                        continue;
                     };
-
-                    let up_speed = total_up.saturating_sub(prev_up);
-                    let down_speed = total_down.saturating_sub(prev_down);
-                    prev_up = total_up;
-                    prev_down = total_down;
+                    // The traffic of the user is measured where it
+                    // arrives, on the inbounds the applications
+                    // connect to. Reading the outbounds instead
+                    // misses a group, where every server carries a
+                    // share of it under its own tag, and counts a
+                    // chain hop twice. The api inbound is Xray's own
+                    // listener and never carries user traffic.
+                    let mut up = 0u64;
+                    let mut down = 0u64;
+                    for item in parsed.stat {
+                        let Some(rest) = item.name.strip_prefix("inbound>>>") else {
+                            continue;
+                        };
+                        let Some((tag, direction)) = rest.split_once(">>>traffic>>>") else {
+                            continue;
+                        };
+                        if tag == "api" {
+                            continue;
+                        }
+                        match direction {
+                            "uplink" => up += parse_xray_stat_value(&item.value),
+                            "downlink" => down += parse_xray_stat_value(&item.value),
+                            _ => {}
+                        }
+                    }
+                    let (total_up, total_down) = (up, down);
+                    let (up_speed, down_speed) =
+                        counter.sample(Instant::now(), total_up, total_down);
                     let uptime = (Utc::now().timestamp() - now_ts).max(0) as u64;
 
                     let _ = events_for_stats.send(LuminaEvent::Stats(TrafficStats {
@@ -1739,6 +1774,7 @@ pub async fn switch_active_proxy_with_secret(
     clash_secret: Option<&str>,
 ) -> Result<(), String> {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -1767,6 +1803,7 @@ pub async fn switch_group_proxy_with_secret(
     clash_secret: Option<&str>,
 ) -> Result<(), String> {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -1854,6 +1891,7 @@ pub async fn fetch_clash_connections(
     clash_secret: Option<&str>,
 ) -> Result<ClashConnectionsPayload, String> {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -1878,6 +1916,7 @@ pub async fn close_clash_connection(
     conn_id: &str,
 ) -> Result<(), String> {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -1900,6 +1939,7 @@ pub async fn close_all_clash_connections(
     clash_secret: Option<&str>,
 ) -> Result<(), String> {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -2043,6 +2083,27 @@ pub async fn upgrade_core_with_rollback(
             Err(err)
         }
     }
+}
+
+#[test]
+fn cumulative_stats_use_elapsed_time_and_reset_on_resubscribe() {
+    let mut counter = TrafficCounter::default();
+    let t = Instant::now();
+    assert_eq!(counter.sample(t, 9000, 15000), (0, 0));
+    assert_eq!(
+        counter.sample(t + Duration::from_millis(500), 9100, 15200),
+        (200, 400)
+    );
+    assert_eq!(
+        counter.sample(t + Duration::from_millis(2500), 9400, 15300),
+        (150, 50)
+    );
+    assert_eq!(counter.sample(t + Duration::from_secs(3), 0, 0), (0, 0));
+    counter.last = None;
+    assert_eq!(
+        counter.sample(t + Duration::from_secs(90), 99999, 99999),
+        (0, 0)
+    );
 }
 
 #[cfg(test)]

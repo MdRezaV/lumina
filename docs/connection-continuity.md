@@ -10,9 +10,13 @@ A Setup runs one core with its own local listeners. On the canvas, an Input Endp
 
 In sing-box, Lumina replaces reachable automatic URLTest groups with live selectors at startup. It adds one authenticated loopback-only probe listener per core. Probe traffic is routed to its explicit outbound before user routing rules, and unmatched requests on the private listener are rejected. Candidate checks traverse their compiled upstream detours. For a fixed downstream chain, probe-only copies of the downstream hops route through each candidate, so the test can reach the exit without changing the live selector. Changes to a monitored upstream selector invalidate dependent health observations.
 
-Active checks and discovery have separate process-wide concurrency limits. The supervisor keeps a small set of backups fresh, explores the rest in bounded batches, and backs off on repeated failures. It ranks healthy choices using recent loss, smoothed latency, and jitter. Sustained upload with zero download can wake the check early. Routine failover uses the core's existing selector and never changes the local SOCKS or HTTP address. The Home view reads the actual sing-box selection. Recovery decisions are recorded in Logs.
+Active checks and discovery have separate process-wide concurrency limits. The supervisor keeps a small set of backups fresh, explores the rest in bounded batches, and backs off on repeated failures. It ranks healthy choices using recent loss, smoothed latency, and jitter. Sustained upload with zero download can wake the check early. After an active probe fails, historical successes can put up to two standbys at the front of the next probe queue, even after an idle interval. Only a successful probe in the current round qualifies a standby to take over. Routine failover uses the core's existing selector and never changes the local SOCKS or HTTP address. The Home view reads the actual sing-box selection. Recovery decisions are recorded in Logs.
 
 ## Applying changes
+
+Choosing a profile, a server or Auto on Home or Proxies switches the default setup away from its group. A rejected selection leaves the saved preference in place. For a manual change within a running sing-box profile, Lumina updates the live selector and its rollback snapshot together. An explicit return to Auto can then restore the automatic route.
+
+Editing a local endpoint takes effect on **Apply changes**. Proxy ports and controller ports must be distinct across setups. A live listener or TUN change may need a core restart. If a settings change fails partway through several setups, Lumina tries to restore the previous configuration for those already changed.
 
 Canvas edits save automatically. Incomplete wiring is stored as a separate draft and survives reopening the editor. The applied graph and running processes stay in place until the wiring validates. The compiler checks wired Setup paths before saving, and the installed core validates proposed runtime configurations before Lumina stops a live process. Identical runtime configurations keep the existing process. If a replacement fails to start or bind, Lumina attempts to restore the previous configuration and its compatible live choices. Unexpected core exits trigger a restart with last-known-good configuration and backoff. A deliberate disconnect clears that restart state.
 
@@ -23,7 +27,7 @@ Subscription refreshes retain stable member identities and preferences. Reorderi
 Run the suite with local core binaries and no external probe service:
 
 ```bash
-LUMINA_TEST_SING_BOX=/path/to/sing-box LUMINA_TEST_XRAY=/path/to/xray \
+LUMINA_TEST_PATTCORE=/path/to/pattcore LUMINA_TEST_SING_BOX=/path/to/sing-box LUMINA_TEST_XRAY=/path/to/xray \
   cargo test --workspace --locked -- --nocapture
 ```
 

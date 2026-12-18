@@ -811,6 +811,7 @@ pub(crate) async fn supervise(
     let mut active_benchmark: Option<usize> = None;
     let mut previous_policies: HashMap<String, BenchmarkPolicy> = HashMap::new();
     let mut next_scan: HashMap<String, Instant> = HashMap::new();
+    let mut stalled = false;
     // A tag can be shared by groups using different probe destinations.
     let mut history: Vec<HashMap<usize, Evidence>> =
         (0..plan.groups.len()).map(|_| HashMap::new()).collect();
@@ -990,26 +991,29 @@ pub(crate) async fn supervise(
             } else {
                 healthy_interval
             };
-            if active_sample.is_none_or(|sample| sample.due(active_interval)) {
+            if active_sample.is_none_or(|sample| {
+                sample.due(active_interval) || (stalled && sample.due(FAILURE_RETRY))
+            }) {
                 active_tests.push((id, active));
             }
-            let mut fresh: Vec<_> = group
-                .members
-                .iter()
-                .copied()
-                .filter(|member| {
-                    *member != active && evidence.get(member).is_some_and(Evidence::fresh)
-                })
-                .collect();
-            let policy = policies.get(&group.tag);
-            fresh.sort_by(|a, b| compare_candidates(&evidence[a], &evidence[b], policy));
             let suspect = active_sample.is_some_and(|sample| sample.failures > 0);
+            let mut priority = Vec::new();
             if suspect {
-                for member in fresh.iter().take(BACKUPS).copied() {
-                    if evidence[&member].due(FAILURE_RETRY) {
-                        active_tests.push((id, member));
-                    }
-                }
+                // The idle scan interval can exceed FRESH. Historical successes
+                // decide which paths to recheck, never which path may win.
+                // Only verified results from this round can trigger a switch.
+                let policy = policies.get(&group.tag);
+                priority.extend(group.members.iter().copied().filter(|member| {
+                    *member != active
+                        && evidence.get(member).is_some_and(|sample| {
+                            sample.failures == 0
+                                && sample.sample.is_some()
+                                && sample.due(FAILURE_RETRY)
+                        })
+                }));
+                priority.sort_by(|a, b| compare_candidates(&evidence[a], &evidence[b], policy));
+                priority.truncate(BACKUPS);
+                active_tests.extend(priority.iter().map(|&member| (id, member)));
             }
             // Probe the active path continuously, but only discover promising
             // standbys at a bounded rate. Without this pace, a large profile
@@ -1037,6 +1041,7 @@ pub(crate) async fn supervise(
                 let member = group.members[group.cursor];
                 group.cursor = (group.cursor + 1) % group.members.len();
                 if member == active
+                    || priority.contains(&member)
                     || evidence.get(&member).is_some_and(|sample| {
                         let backoff = if sample.failures > 0 {
                             Duration::from_secs(2 << sample.failures.min(7))
@@ -1059,6 +1064,7 @@ pub(crate) async fn supervise(
                 }
             }
         }
+        stalled = false;
         let mut any_switched = false;
         for (active, targets) in [(true, active_tests), (false, backups)] {
             let mut results = stream::iter(targets)
@@ -1334,7 +1340,7 @@ pub(crate) async fn supervise(
             };
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
-                _ = activity.notified() => {}
+                _ = activity.notified() => { stalled = true; }
             }
         }
     }
