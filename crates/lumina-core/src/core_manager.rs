@@ -736,12 +736,126 @@ fn format_startup_error(base: &str, lines: &[String], tun_mode: bool, bin: &Path
     });
     if tun_mode && perm_denied {
         format!(
-            "{detail}. TUN mode requires CAP_NET_ADMIN on {} (e.g. `sudo setcap cap_net_admin,cap_net_bind_service+ep {}`).",
+            "{detail}. TUN mode requires CAP_NET_ADMIN on {} (run: sudo setcap cap_net_admin+ep {})",
             bin.display(),
             bin.display()
         )
     } else {
         detail
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_effective_root() -> bool {
+    let Ok(status) = fs::read_to_string("/proc/self/status") else {
+        return false;
+    };
+    status.lines().find_map(|line| {
+        line.strip_prefix("Uid:")?
+            .split_whitespace()
+            .nth(1)
+            .map(|euid| euid == "0")
+    }) == Some(true)
+}
+
+#[cfg(target_os = "linux")]
+fn find_system_tool(candidates: &[&str]) -> Option<PathBuf> {
+    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn getcap_has_net_admin(output: &str, bin: &Path) -> bool {
+    let bin_prefix = bin.to_string_lossy();
+    output.lines().any(|line| {
+        let rest = line
+            .strip_prefix(bin_prefix.as_ref())
+            .map(str::trim)
+            .unwrap_or_else(|| line.trim());
+        let rest = rest.strip_prefix('=').map(str::trim).unwrap_or(rest);
+        rest.split_whitespace().any(|clause| {
+            let (names, flags) = if let Some(pair) = clause.split_once('=') {
+                pair
+            } else if let Some(pair) = clause.split_once('+') {
+                pair
+            } else {
+                return false;
+            };
+            let has_name = names.split(',').any(|name| name.trim() == "cap_net_admin");
+            has_name && flags.contains('e') && flags.contains('p')
+        })
+    })
+}
+
+async fn ensure_tun_capabilities(bin: &Path) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        if is_effective_root() {
+            return Ok(());
+        }
+        let target = fs::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf());
+        let Some(getcap) = find_system_tool(&["/usr/bin/getcap", "/sbin/getcap", "/usr/sbin/getcap"])
+        else {
+            return Ok(());
+        };
+        let Ok(check) = Command::new(&getcap)
+            .arg(&target)
+            .stdin(Stdio::null())
+            .output()
+            .await
+        else {
+            return Ok(());
+        };
+        if check.status.success()
+            && getcap_has_net_admin(&String::from_utf8_lossy(&check.stdout), &target)
+        {
+            return Ok(());
+        }
+        let setcap = find_system_tool(&["/usr/bin/setcap", "/sbin/setcap", "/usr/sbin/setcap"])
+            .ok_or_else(|| {
+                format!(
+                    "TUN mode requires CAP_NET_ADMIN on {}, but setcap is not installed.",
+                    target.display()
+                )
+            })?;
+        let pkexec = find_system_tool(&["/usr/bin/pkexec"]).ok_or_else(|| {
+            format!(
+                "TUN mode requires CAP_NET_ADMIN on {}. Run: sudo setcap cap_net_admin+ep {}",
+                target.display(),
+                target.display()
+            )
+        })?;
+        let output = tokio::time::timeout(
+            Duration::from_secs(60),
+            Command::new(&pkexec)
+                .arg(&setcap)
+                .arg("cap_net_admin+ep")
+                .arg(&target)
+                .stdin(Stdio::null())
+                .output(),
+        )
+        .await
+        .map_err(|_| "Timed out waiting for administrator authorization for TUN mode.".to_string())?
+        .map_err(|err| format!("Failed to request administrator authorization for TUN mode: {err}"))?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            let err = err.trim();
+            let reason = if err.is_empty() {
+                "authorization was cancelled or failed"
+            } else {
+                err
+            };
+            return Err(format!(
+                "TUN mode requires CAP_NET_ADMIN on {} ({reason}). You can also run: sudo setcap cap_net_admin+ep {}",
+                target.display(),
+                target.display()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = bin;
+        Ok(())
     }
 }
 
@@ -976,6 +1090,9 @@ pub async fn start_core(
     // Validation, binary resolution and configuration I/O all happen before
     // touching the live listeners. Prepare rollback before committing too.
     let prepared = PreparedCore::new(app_data_dir, &proposed, retained).await?;
+    if proposed.settings.proxy_mode == ProxyMode::Tun {
+        ensure_tun_capabilities(&prepared.bin).await?;
+    }
     let rollback = match previous.as_ref() {
         Some(previous) => Some(PreparedCore::new(app_data_dir, previous, live_choices).await?),
         None => None,
@@ -2325,6 +2442,38 @@ mod group_switch_tests {
             strip_ansi(raw),
             "FATAL[0000] initialize outbound[51]: uTLS is required by reality client"
         );
+    }
+
+    #[test]
+    fn getcap_has_net_admin_parses_libcap_formats() {
+        let bin = Path::new("/home/ed/.local/share/app.lumina.client/bin/xray");
+        assert!(getcap_has_net_admin(
+            "/home/ed/.local/share/app.lumina.client/bin/xray cap_net_admin=ep\n",
+            bin
+        ));
+        assert!(getcap_has_net_admin(
+            "/home/ed/.local/share/app.lumina.client/bin/xray cap_net_bind_service,cap_net_admin=ep",
+            bin
+        ));
+        assert!(getcap_has_net_admin(
+            "/home/ed/.local/share/app.lumina.client/bin/xray = cap_net_admin+ep",
+            bin
+        ));
+        assert!(getcap_has_net_admin(
+            "/home/ed/.local/share/app.lumina.client/bin/xray cap_net_raw=ep cap_net_admin+ep",
+            bin
+        ));
+        assert!(!getcap_has_net_admin("", bin));
+        assert!(!getcap_has_net_admin(
+            "/home/ed/.local/share/app.lumina.client/bin/xray cap_net_admin=p",
+            bin
+        ));
+        assert!(!getcap_has_net_admin(
+            "/home/ed/.local/share/app.lumina.client/bin/xray cap_net_raw=ep",
+            bin
+        ));
+        let spaced = Path::new("/tmp/my cap_net_admin/xray");
+        assert!(!getcap_has_net_admin("/tmp/my cap_net_admin/xray", spaced));
     }
 
     #[test]
