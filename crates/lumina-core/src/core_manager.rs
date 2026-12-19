@@ -18,7 +18,7 @@ use zip::ZipArchive;
 use crate::health::{self, Control, HealthPlan};
 use crate::models::{
     AppSettings, ConnectionSnapshot, ConnectionStatus, CoreBinaryInfo, CoreInfo, CoreType,
-    LogEntry, LogLevel, LuminaEvent, TrafficStats,
+    LogEntry, LogLevel, LuminaEvent, ProxyMode, TrafficStats,
 };
 use crate::system_proxy::clear_system_proxy_if_matches;
 
@@ -706,6 +706,43 @@ fn strip_ansi(text: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+fn format_startup_error(base: &str, lines: &[String], tun_mode: bool, bin: &Path) -> String {
+    let clean: Vec<String> = lines
+        .iter()
+        .map(|l| strip_ansi(l).trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let best = clean
+        .iter()
+        .rev()
+        .find(|l| {
+            let lower = l.to_ascii_lowercase();
+            lower.contains("failed to start")
+                || lower.contains("fatal")
+                || lower.contains("error")
+                || lower.contains("operation not permitted")
+                || lower.contains("permission denied")
+        })
+        .or_else(|| clean.last());
+    let detail = match best {
+        Some(line) => format!("{base}: {line}"),
+        None => base.to_string(),
+    };
+    let perm_denied = clean.iter().any(|l| {
+        let lower = l.to_ascii_lowercase();
+        lower.contains("operation not permitted") || lower.contains("permission denied")
+    });
+    if tun_mode && perm_denied {
+        format!(
+            "{detail}. TUN mode requires CAP_NET_ADMIN on {} (e.g. `sudo setcap cap_net_admin,cap_net_bind_service+ep {}`).",
+            bin.display(),
+            bin.display()
+        )
+    } else {
+        detail
+    }
 }
 
 fn core_command(bin: &Path, core_type: &CoreType) -> Command {
@@ -1405,26 +1442,42 @@ async fn launch_core(
         .spawn()
         .map_err(|e| format!("Failed to spawn {label}: {e}"))?;
 
+    let startup_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut reader_tasks = Vec::new();
     if let Some(stdout) = child.stdout.take() {
         let core_clone = Arc::clone(core);
         let events_clone = events.clone();
+        let startup_clone = Arc::clone(&startup_lines);
         let src = label;
-        tokio::spawn(async move {
+        reader_tasks.push(tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
+                {
+                    let mut buf = startup_clone.lock().await;
+                    if buf.len() < 32 {
+                        buf.push(line.clone());
+                    }
+                }
                 let mut guard = core_clone.lock().await;
                 push_log(&mut guard, Some(&events_clone), LogLevel::Info, src, line);
             }
-        });
+        }));
     }
 
     if let Some(stderr) = child.stderr.take() {
         let core_clone = Arc::clone(core);
         let events_clone = events.clone();
+        let startup_clone = Arc::clone(&startup_lines);
         let src = label;
-        tokio::spawn(async move {
+        reader_tasks.push(tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
+                {
+                    let mut buf = startup_clone.lock().await;
+                    if buf.len() < 32 {
+                        buf.push(line.clone());
+                    }
+                }
                 let level =
                     if line.contains("ERROR") || line.contains("FATAL") || line.contains("[Error]")
                     {
@@ -1437,13 +1490,26 @@ async fn launch_core(
                 let mut guard = core_clone.lock().await;
                 push_log(&mut guard, Some(&events_clone), level, src, line);
             }
-        });
+        }));
     }
 
     if let Err(error) = prepared.ready(&mut child).await {
         let _ = child.kill().await;
+        // Let stdout/stderr reader tasks flush the final error lines before formatting.
+        let _ = tokio::time::timeout(
+            Duration::from_millis(200),
+            futures::future::join_all(reader_tasks),
+        )
+        .await;
+        let captured = startup_lines.lock().await.clone();
+        let detail = format_startup_error(
+            &error,
+            &captured,
+            settings.proxy_mode == ProxyMode::Tun,
+            &bin,
+        );
         let mut state = core.lock().await;
-        let message = format!("{label} failed to start: {error}");
+        let message = format!("{label} failed to start: {detail}");
         push_log(
             &mut state,
             Some(events),
@@ -2258,6 +2324,41 @@ mod group_switch_tests {
         assert_eq!(
             strip_ansi(raw),
             "FATAL[0000] initialize outbound[51]: uTLS is required by reality client"
+        );
+    }
+
+    #[test]
+    fn format_startup_error_surfaces_tun_permission_error_and_hint() {
+        let lines = vec![
+            "Xray 26.11.9".to_string(),
+            "Failed to start: app/proxyman/inbound: failed to start proxy > operation not permitted"
+                .to_string(),
+        ];
+        let msg = format_startup_error(
+            "core exited during startup (exit status: 255)",
+            &lines,
+            true,
+            Path::new("/usr/local/bin/xray"),
+        );
+        assert!(msg.contains("operation not permitted"));
+        assert!(msg.contains("CAP_NET_ADMIN"));
+        assert!(msg.contains("setcap"));
+    }
+
+    #[test]
+    fn format_startup_error_picks_fatal_line_and_strips_ansi() {
+        let lines = vec![
+            "\x1b[31mFATAL\x1b[0m[0000] bind: address already in use".to_string(),
+        ];
+        let msg = format_startup_error(
+            "core exited during startup (exit status: 1)",
+            &lines,
+            false,
+            Path::new("/usr/local/bin/sing-box"),
+        );
+        assert_eq!(
+            msg,
+            "core exited during startup (exit status: 1): FATAL[0000] bind: address already in use"
         );
     }
 }

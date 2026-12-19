@@ -66,12 +66,52 @@ pub fn node_tag(node: &ProxyNode) -> String {
     format!("node-{}", node.id)
 }
 
+fn sanitize_url_path(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = String::with_capacity(path.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = path[i..].chars().next().unwrap();
+        if ch == '%' {
+            let valid_escape = i + 2 < bytes.len()
+                && bytes[i + 1].is_ascii_hexdigit()
+                && bytes[i + 2].is_ascii_hexdigit();
+            if valid_escape {
+                out.push('%');
+            } else {
+                // sing-box parses transport paths as URLs and rejects bare '%'.
+                out.push_str("%25");
+            }
+        } else {
+            out.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn is_supported_singbox_utls_fp(fp: &str) -> bool {
+    matches!(
+        fp,
+        "chrome"
+            | "firefox"
+            | "edge"
+            | "safari"
+            | "360"
+            | "qq"
+            | "ios"
+            | "android"
+            | "random"
+            | "randomized"
+    )
+}
+
 fn build_transport(node: &ProxyNode) -> Option<Value> {
     match node.transport.network.as_str() {
         "ws" => {
             let mut ws = json!({ "type": "ws" });
             if let Some(path) = &node.transport.path {
-                ws["path"] = json!(path);
+                ws["path"] = json!(sanitize_url_path(path));
             }
             if let Some(host) = &node.transport.host {
                 ws["headers"] = json!({ "Host": host });
@@ -88,7 +128,7 @@ fn build_transport(node: &ProxyNode) -> Option<Value> {
         "http" | "h2" => {
             let mut http = json!({ "type": "http" });
             if let Some(path) = &node.transport.path {
-                http["path"] = json!(path);
+                http["path"] = json!(sanitize_url_path(path));
             }
             if let Some(host) = &node.transport.host {
                 http["host"] = json!([host]);
@@ -98,7 +138,7 @@ fn build_transport(node: &ProxyNode) -> Option<Value> {
         "httpupgrade" => {
             let mut hu = json!({ "type": "httpupgrade" });
             if let Some(path) = &node.transport.path {
-                hu["path"] = json!(path);
+                hu["path"] = json!(sanitize_url_path(path));
             }
             if let Some(host) = &node.transport.host {
                 hu["host"] = json!(host);
@@ -135,10 +175,10 @@ fn build_tls(node: &ProxyNode, settings: &AppSettings) -> Option<Value> {
         .tls
         .fingerprint
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && is_supported_singbox_utls_fp(s))
         // sing-box rejects reality outbounds unless uTLS is enabled.
-        .or(reality_pbk.map(|_| "chrome"));
+        .or_else(|| reality_pbk.map(|_| "chrome".to_string()));
     if let Some(fp) = fingerprint {
         tls["utls"] = json!({
             "enabled": true,
@@ -1135,6 +1175,55 @@ mod tests {
             .unwrap();
         assert_eq!(node["tls"]["enabled"], true);
         assert!(node["tls"].get("utls").is_none());
+    }
+
+    #[test]
+    fn escapes_bare_percent_in_ws_path_while_keeping_valid_escapes() {
+        assert_eq!(
+            sanitize_url_path("/%------MTMVPN--?ed=2560"),
+            "/%25------MTMVPN--?ed=2560"
+        );
+        assert_eq!(sanitize_url_path("/api%20v1/%2Fws?x=%"), "/api%20v1/%2Fws?x=%25");
+        assert_eq!(sanitize_url_path("/%2g/test"), "/%252g/test");
+
+        let mut profile = sample_profile();
+        profile.nodes[0].transport.network = "ws".into();
+        profile.nodes[0].transport.path = Some("/%------MTMVPN--?ed=2560".into());
+        let cfg = generate_singbox_config(
+            &profile,
+            std::slice::from_ref(&profile),
+            &AppSettings::default(),
+            &[],
+            &[],
+            None,
+        );
+        let node = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|ob| ob["tag"] == "node-n1")
+            .unwrap();
+        assert_eq!(node["transport"]["path"], "/%25------MTMVPN--?ed=2560");
+    }
+
+    #[test]
+    fn drops_unsupported_singbox_utls_fingerprint_and_falls_back_for_reality() {
+        let mut profile = sample_profile();
+        profile.nodes[0].tls.fingerprint = Some("unsafe".into());
+        profile.nodes[1].tls.fingerprint = Some("unsafe".into());
+        let cfg = generate_singbox_config(
+            &profile,
+            std::slice::from_ref(&profile),
+            &AppSettings::default(),
+            &[],
+            &[],
+            None,
+        );
+        let outbounds = cfg["outbounds"].as_array().unwrap();
+        let reality = outbounds.iter().find(|ob| ob["tag"] == "node-n1").unwrap();
+        assert_eq!(reality["tls"]["utls"]["fingerprint"], "chrome");
+        let plain = outbounds.iter().find(|ob| ob["tag"] == "node-n2").unwrap();
+        assert!(plain["tls"].get("utls").is_none());
     }
 
     #[test]
