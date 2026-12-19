@@ -31,7 +31,7 @@ See the [connection continuity guide](docs/connection-continuity.md) for the run
 
 ## Screenshots
 
-The Home, Proxies and mobile examples use sample servers and traffic.
+The Home, Proxies, Connections and mobile examples use sample servers and traffic.
 
 | Home | Proxies |
 | --- | --- |
@@ -84,10 +84,18 @@ with the same profile.
 - **Quick search** opens with Ctrl K or Command K. Search the active profile
   by name, address, protocol, transport or country code. Only the first 60
   matches appear at once. Add a term to narrow the results.
-- **Proxies** supports country and protocol filters, sorting and an active
-  server limit. **Fastest** selects the lowest measured latency among the
-  matching active servers. If none has a reading, it runs a latency test first.
-  Choosing a server or Auto replaces the default setup’s group selection.
+- **Proxies** lets you sort by server name, protocol, speed or latency. Click
+  a column again to reverse it, or use the sort menu on a narrow screen.
+  Untested servers stay last. Choose **Original order** to reset the list.
+  Sorting keeps the same servers in the active pool.
+- **Fastest** selects the compatible active server with the lowest measured
+  latency across the current filters. If none has a reading, it runs a latency
+  test first. Choosing a server or Auto replaces the default setup’s group
+  selection. Hysteria2 and TUIC servers require sing-box in Lumina.
+- **[Connections](docs/screenshots/connections.png)** lets you inspect and
+  close individual connections on sing-box. The Breakdown tab groups traffic
+  by host and outbound chain. On Xray and PattCore, the default setup shows
+  transfer rates, total traffic and uptime.
 - **Latency & speed tests** — per-node ping with TLS diagnostics, a
   Hiddify-style speed-test dialog that measures download and upload throughput,
   and a background "ping all" that keeps running while you browse. The check on

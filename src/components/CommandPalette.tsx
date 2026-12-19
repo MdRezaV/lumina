@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { defaultFilter } from "cmdk";
 import { displayName, formatEndpoint } from "@/lib/format";
+import { requiresSingBox } from "@/lib/proxyList";
 import { serverMatcher } from "@/lib/serverSearch";
 import {
   Activity,
@@ -58,6 +59,8 @@ export function CommandPalette() {
     groups,
     setActiveGroup,
     activeProfile,
+    settings,
+    selectingNodeId,
     selectProxyNode,
     testAllLatencies,
     updateProfileSubscription,
@@ -238,7 +241,9 @@ export function CommandPalette() {
                   <CommandItem
                     key={node.id}
                     value={`server:${node.id}`}
-                    disabled={feedInterrupted}
+                    disabled={
+                      feedInterrupted || !!selectingNodeId || requiresSingBox(node, settings.coreType)
+                    }
                     onSelect={() => runAndClose(() => selectProxyNode(activeProfile.id, node.id))}
                   >
                     <Server className="size-4" aria-hidden="true" />
@@ -248,7 +253,11 @@ export function CommandPalette() {
                         {formatEndpoint(node.server, node.port)}
                       </span>
                     </span>
-                    {node.latencyMs != null && <CommandShortcut>{node.latencyMs} ms</CommandShortcut>}
+                    {requiresSingBox(node, settings.coreType) ? (
+                      <CommandShortcut>Needs sing-box</CommandShortcut>
+                    ) : (
+                      node.latencyMs != null && <CommandShortcut>{node.latencyMs} ms</CommandShortcut>
+                    )}
                   </CommandItem>
                 ))}
               </CommandGroup>

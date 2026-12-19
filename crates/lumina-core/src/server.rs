@@ -959,6 +959,12 @@ async fn handle_command(
     }
 }
 
+fn resync_event(skipped: u64) -> Event {
+    Event::default()
+        .event("resync")
+        .data(json!({ "skipped": skipped }).to_string())
+}
+
 async fn sse_events(
     State(rt): State<Arc<LuminaRuntime>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -974,13 +980,13 @@ async fn sse_events(
                 LuminaEvent::Stats(_) => "stats",
                 LuminaEvent::Log(_) => "log",
                 LuminaEvent::SpeedProgress(_) => "speed-progress",
+                LuminaEvent::Resync => return Some(Ok(resync_event(0))),
             };
             let json = serde_json::to_string(&ev).unwrap_or_default();
             Some(Ok(Event::default().event(name).data(json)))
         }
         Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
-            let payload = serde_json::json!({ "skipped": skipped }).to_string();
-            Some(Ok(Event::default().event("resync").data(payload)))
+            Some(Ok(resync_event(skipped)))
         }
     });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))

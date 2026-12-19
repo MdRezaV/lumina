@@ -1170,6 +1170,8 @@ pub enum LuminaEvent {
     Stats(TrafficStats),
     Log(LogEntry),
     SpeedProgress(SpeedTestProgress),
+    /// Ask dashboards to reload after a change to the available servers.
+    Resync,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

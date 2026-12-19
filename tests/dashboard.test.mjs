@@ -3,6 +3,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { displayName, formatEndpoint } from "../src/lib/format.ts";
+import {
+  initialOrder,
+  nextOrder,
+  requiresSingBox,
+  selectionFailure,
+  sortServers,
+  splitServers,
+} from "../src/lib/proxyList.ts";
 import { serverMatcher } from "../src/lib/serverSearch.ts";
 import { visiblePoll } from "../src/lib/visiblePoll.ts";
 import { getStatsSnapshot, resetTraffic, setLiveStats } from "../src/store/liveStore.ts";
@@ -182,4 +190,72 @@ test("server search matches decorated names, transport and address across the su
   assert.deepEqual(nodes.filter(serverMatcher("speed 2500 NL ws vless")), [nodes[2499]]);
   assert.deepEqual(nodes.filter(serverMatcher("edge-185.example.net:443")), [nodes[185]]);
   assert.equal(nodes.filter(serverMatcher("")).length, 2500);
+});
+
+test("server and protocol columns sort naturally, keep ties stable and preserve subscription order", () => {
+  const nodes = Object.freeze([
+    { name: "Edge 10", protocol: "vless" },
+    { name: "🇳🇱 𝐄𝐝𝐠𝐞 𝟐", protocol: "vmess" },
+    { name: "edge 2", protocol: "trojan" },
+    { name: "Edge 1", protocol: "vless" },
+  ]);
+  const [a, b, c, d] = nodes;
+  assert.deepEqual(sortServers(nodes, "name-asc"), [d, b, c, a]);
+  assert.deepEqual(sortServers(nodes, "name-desc"), [a, b, c, d]);
+  assert.deepEqual(sortServers(nodes, "protocol-asc"), [c, a, d, b]);
+  assert.deepEqual(sortServers(nodes, "protocol-desc"), [b, a, d, c]);
+  assert.equal(sortServers(nodes, "default"), nodes);
+});
+
+test("both numeric sorts keep untested servers last and include zero and upload-only results", () => {
+  const a = { speedMbps: null, latencyMs: null };
+  const b = { speedMbps: 0, uploadMbps: 12, latencyMs: 140 };
+  const c = { uploadMbps: 5, latencyMs: 0 };
+  const d = { speedMbps: 17, latencyMs: 15 };
+  const e = {};
+  const nodes = [a, b, c, d, e];
+  assert.deepEqual(sortServers(nodes, "latency-asc"), [c, d, b, a, e]);
+  assert.deepEqual(sortServers(nodes, "latency-desc"), [b, d, c, a, e]);
+  assert.deepEqual(sortServers(nodes, "speed-desc"), [d, c, b, a, e]);
+  assert.deepEqual(sortServers(nodes, "speed-asc"), [b, c, d, a, e]);
+});
+
+test("column clicks toggle direction and saved choices respect a changed default", () => {
+  assert.equal(nextOrder("speed", "name-asc"), "speed-desc");
+  assert.equal(nextOrder("speed", "speed-desc"), "speed-asc");
+  assert.equal(nextOrder("latency", "speed-asc"), "latency-asc");
+  assert.equal(nextOrder("latency", "latency-asc"), "latency-desc");
+  assert.equal(initialOrder("default", "default/protocol-desc"), "protocol-desc");
+  assert.equal(initialOrder("latency", "default/protocol-desc"), "latency-asc");
+  assert.equal(initialOrder("name", "name/unknown"), "name-asc");
+  assert.equal(initialOrder("speed", null), "speed-desc");
+});
+
+test("reversing a column with an active limit keeps the same eligible servers", () => {
+  const slow = { latencyMs: 400 };
+  const fast = { latencyMs: 20 };
+  const other = { latencyMs: 50 };
+  const failed = { latencyMs: 3, lastError: "Timeout" };
+  const incompatible = { latencyMs: 1, protocol: "tuic" };
+  const nodes = [slow, other, failed, fast, incompatible];
+  const { activeList, restingList } = splitServers(nodes, 2, "xray");
+  assert.deepEqual(sortServers(activeList, "latency-asc"), [fast, other]);
+  assert.deepEqual(sortServers(activeList, "latency-desc"), [other, fast]);
+  assert.deepEqual(restingList, [slow, failed, incompatible]);
+  assert.deepEqual(splitServers(nodes, 2, "singBox").activeList, [fast, incompatible]);
+  assert.equal(splitServers(nodes, 0, "xray").activeList, nodes);
+});
+
+test("server selection blocks incompatible protocols and explains failed switches", () => {
+  for (const protocol of ["hysteria2", "tuic"]) {
+    assert.equal(requiresSingBox({ protocol }, "xray"), true);
+    assert.equal(requiresSingBox({ protocol }, "pattCore"), true);
+    assert.equal(requiresSingBox({ protocol }, "singBox"), false);
+  }
+  assert.equal(requiresSingBox({ protocol: "vless" }, "xray"), false);
+  assert.match(selectionFailure(new Error("API ERROR")), /did not confirm/);
+  assert.match(selectionFailure(new Error("Request failed (503)"), 503), /HTTP 503/);
+  assert.match(selectionFailure(new Error("Failed to fetch")), /Lost contact/);
+  assert.equal(selectionFailure("ApiError: Node not found"), "Node not found");
+  assert.equal(selectionFailure(new Error("Core rejected the switch")), "Core rejected the switch");
 });

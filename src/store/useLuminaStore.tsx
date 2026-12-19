@@ -1,3 +1,4 @@
+import { selectionFailure } from "../lib/proxyList";
 import { visiblePoll } from "../lib/visiblePoll";
 import React, {
   createContext,
@@ -287,6 +288,7 @@ interface LuminaContextValue {
   ) => Promise<void>;
   deleteProfile: (profileId: string) => Promise<void>;
   setActiveProfile: (profileId: string) => Promise<void>;
+  selectingNodeId: string | null;
   selectProxyNode: (profileId: string, nodeId: string) => Promise<void>;
   testNodeLatency: (profileId: string, nodeId: string) => Promise<LatencyTestResult>;
   testSetupLatency: (setupId: string) => Promise<LatencyTestResult>;
@@ -419,6 +421,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
   const [rules, setRules] = useState<RouteRule[]>([]);
   const [setups, setSetups] = useState<SetupView[]>([]);
   // Read inside the event handlers, which are set up once.
@@ -521,6 +525,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         ...loadLocalUiPrefs(),
         ...stripUndefined(data.settings),
       };
+      settingsRef.current = mergedSettings;
       setSettings(mergedSettings);
       setRules(data.rules);
       const nextSetups = data.setups ?? [];
@@ -807,8 +812,18 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
 
   const profilesRef = useRef<Profile[]>(profiles);
   profilesRef.current = profiles;
-  const settingsRef = useRef<AppSettings>(settings);
-  settingsRef.current = settings;
+
+  // All three operations update autoSelect. A filter save or subscription
+  // resync must not restore an old value after a confirmed switch.
+  const settingsQueue = useRef(Promise.resolve());
+  const enqueueSettingsUpdate = useCallback((operation: () => Promise<void>) => {
+    const write = settingsQueue.current.then(() => {
+      if (serverUrl !== getServerUrl()) throw new Error("Service changed before settings could be saved.");
+      return operation();
+    });
+    settingsQueue.current = write.catch(() => {});
+    return write;
+  }, [serverUrl]);
 
   const wakeGroups = useRef<(() => void) | undefined>(undefined);
   const wakeRoute = useRef<(() => void) | undefined>(undefined);
@@ -830,7 +845,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         resetTraffic();
         setSpeedTestProgress(null);
       }),
-      onResyncEvent(() => { void refreshBootstrap(); }),
+      onResyncEvent(() => {
+        void enqueueSettingsUpdate(refreshBootstrap).catch(() => {});
+      }),
       onStatusEvent((snap) => {
         const setupId = snap.setupId ?? defaultSetupIdRef.current;
         statusDuringRefresh.current?.set(setupId ?? "", snap);
@@ -998,7 +1015,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       }
       unlisteners.forEach((unlisten) => unlisten());
     };
-  }, [isAuthorized, serverUrl, showToast, refreshBootstrap]);
+  }, [isAuthorized, serverUrl, showToast, refreshBootstrap, enqueueSettingsUpdate]);
 
   useEffect(() => {
     applyThemeClass(settings.theme);
@@ -1202,31 +1219,49 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     [refreshSetups]
   );
 
+  const selecting = useRef(false);
+  const [selectingNodeId, setSelectingNodeId] = useState<string | null>(null);
   const selectProxyNode = useCallback(
     async (profileId: string, nodeId: string) => {
-      await api.selectProxyNode(profileId, nodeId);
-      setActiveProfileId(profileId);
-      const isAuto = nodeId === "auto";
-      setSettings((prev) => ({ ...prev, autoSelect: isAuto }));
-      setActiveGroupId(null);
-      setConnection((prev) => ({
-        ...prev,
-        activeGroupId: null,
-        activeGroupName: null,
-      }));
-      if (isAuto) {
-        setResolvedAutoNode(null);
-        wakeRoute.current?.();
-      } else {
-        setProfiles((prev) =>
-          prev.map((p) =>
-            p.id === profileId ? { ...p, activeNodeId: nodeId } : p
-          )
-        );
+      if (selecting.current) return;
+      selecting.current = true;
+      setSelectingNodeId(nodeId);
+      try {
+        await enqueueSettingsUpdate(async () => {
+          await api.selectProxyNode(profileId, nodeId);
+          const isAuto = nodeId === "auto";
+          settingsRef.current = { ...settingsRef.current, autoSelect: isAuto };
+          setSettings(settingsRef.current);
+          setActiveProfileId(profileId);
+          setActiveGroupId(null);
+          setConnection((prev) => ({ ...prev, activeGroupId: null, activeGroupName: null }));
+          if (isAuto) {
+            setResolvedAutoNode(null);
+            wakeRoute.current?.();
+          } else {
+            setProfiles((prev) => prev.map((p) =>
+              p.id === profileId ? { ...p, activeNodeId: nodeId } : p
+            ));
+          }
+          void refreshSetups().catch(() => {});
+        });
+      } catch (error) {
+        const status = error instanceof ApiError ? error.status : undefined;
+        const message = selectionFailure(error, status);
+        const stale = /^(node|profile) not found\.?$/i.test(message);
+        if ((stale || status === 0) && getServerUrl() === serverUrl) {
+          // A lost response may hide a successful switch. Read back the
+          // authoritative state without ever replaying the mutation.
+          await enqueueSettingsUpdate(refreshBootstrap);
+          if (stale) throw new Error("The subscription changed. Choose a server from the updated list.");
+        }
+        throw new Error(message);
+      } finally {
+        selecting.current = false;
+        setSelectingNodeId(null);
       }
-      void refreshSetups().catch(() => {});
     },
-    [refreshSetups]
+    [enqueueSettingsUpdate, refreshSetups, refreshBootstrap, serverUrl]
   );
 
   function normalizeLatencyResult(raw: unknown): LatencyTestResult {
@@ -1504,10 +1539,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     await api.cancelSpeedTest();
   }, []);
 
-  const settingsWrites = useRef(Promise.resolve());
   const saveSettings = useCallback((patch: Partial<AppSettings>) => {
-    const write = settingsWrites.current.then(async () => {
-      if (serverUrl !== getServerUrl()) throw new Error("Service changed before settings could be saved.");
+    return enqueueSettingsUpdate(async () => {
       const prev = settingsRef.current;
       const next = { ...prev, ...patch };
       const coreConfigChanged =
@@ -1527,9 +1560,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         void api.getCoreInfo().then(setCoreInfo).catch(() => {});
       }
     });
-    settingsWrites.current = write.catch(() => {});
-    return write;
-  }, [serverUrl]);
+  }, [enqueueSettingsUpdate]);
 
   const saveRouteRules = useCallback(
     async (next: RouteRule[], setupId?: string) => {
@@ -1914,6 +1945,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       updateProfileMeta,
       deleteProfile,
       setActiveProfile,
+      selectingNodeId,
       selectProxyNode,
       testNodeLatency,
       testSetupLatency,
@@ -2009,6 +2041,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
       updateProfileMeta,
       deleteProfile,
       setActiveProfile,
+      selectingNodeId,
       selectProxyNode,
       testNodeLatency,
       testSetupLatency,

@@ -8,6 +8,7 @@ interface PageHeaderProps {
   description?: ReactNode
   /** Actions rendered on the trailing edge of the header. */
   actions?: ReactNode
+  actionsClassName?: string
   /** A back affordance rendered before the title. */
   onBack?: () => void
   backLabel?: string
@@ -22,6 +23,7 @@ export function PageHeader({
   title,
   description,
   actions,
+  actionsClassName,
   onBack,
   backLabel = "Back",
   className,
@@ -70,7 +72,9 @@ export function PageHeader({
       </div>
 
       {actions && (
-        <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:gap-2">{actions}</div>
+        <div className={cn("flex max-w-full flex-wrap items-center gap-1.5 sm:gap-2", actionsClassName)}>
+          {actions}
+        </div>
       )}
     </header>
   )

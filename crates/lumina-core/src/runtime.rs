@@ -1082,76 +1082,6 @@ impl LuminaRuntime {
         // reconnect live Setups. Serialize them so a failed refresh cannot
         // roll back over a newer refresh.
         let _update_guard = self.subscription_update_lock.lock().await;
-        let (updated, previous, membership_changed) = self
-            .update_profile_subscription_inner(profile_id.clone())
-            .await?;
-        if !membership_changed {
-            return Ok(updated);
-        }
-        let groups = self.groups.lock().await.clone();
-        let graph = self.graph.lock().await.clone();
-        let mut affected = crate::graph::setup_ids_using_profile_in_graph(&graph, &profile_id);
-        for setup in self.setup_list().await {
-            if setup.profile_id.as_deref() == Some(&profile_id) || setup.profile_id.is_none() {
-                affected.insert(setup.id);
-            }
-        }
-        for group in groups
-            .iter()
-            .filter(|group| group.profile_ids.contains(&profile_id))
-        {
-            affected.extend(self.setups_using_group(&group.id).await);
-            affected.extend(self.setups_using_group_as_hop(&group.id).await);
-        }
-        let affected: Vec<_> = affected.into_iter().collect();
-        let failures = self.reconnect_connected_setups(affected.clone()).await;
-        if !failures.is_empty() {
-            // A profile refresh is committed only when every running Setup
-            // can consume it. Restore just subscription-owned fields, keeping
-            // concurrent edits to profile name and URL intact.
-            {
-                let mut profiles = self.profiles.lock().await;
-                let profile = profiles
-                    .iter_mut()
-                    .find(|profile| profile.id == profile_id)
-                    .ok_or_else(|| {
-                        "Profile disappeared while rolling back its subscription update."
-                            .to_string()
-                    })?;
-                profile.nodes = previous.nodes;
-                profile.subscription_info = previous.subscription_info;
-                profile.auto_update_hours = previous.auto_update_hours;
-                profile.last_updated = previous.last_updated;
-                let active_selection_unchanged = profile.active_node_id == updated.active_node_id;
-                let active_selection_missing = !profile
-                    .nodes
-                    .iter()
-                    .any(|node| Some(&node.id) == profile.active_node_id.as_ref());
-                if active_selection_unchanged || active_selection_missing {
-                    profile.active_node_id = previous.active_node_id;
-                }
-                self.storage.save_profiles(&profiles)?;
-            }
-            let rollback_failures = self.reconnect_connected_setups(affected).await;
-            let mut message = format!(
-                "Subscription update was rolled back because a running Setup could not apply it: {}",
-                failures.join("; ")
-            );
-            if !rollback_failures.is_empty() {
-                message.push_str(&format!(
-                    " The previous configuration also failed to reapply to: {}.",
-                    rollback_failures.join("; ")
-                ));
-            }
-            return Err(message);
-        }
-        Ok(updated)
-    }
-
-    async fn update_profile_subscription_inner(
-        &self,
-        profile_id: String,
-    ) -> Result<(Profile, Profile, bool), String> {
         let sub_url = {
             let profiles = self.profiles.lock().await;
             profiles
@@ -1164,6 +1094,22 @@ impl LuminaRuntime {
         let ua = self.settings.lock().await.subscription_user_agent.clone();
         let (nodes, sub_info, _, update_interval) = Self::fetch_subscription(&sub_url, &ua).await?;
 
+        self.apply_subscription(profile_id, sub_url, nodes, sub_info, update_interval)
+            .await
+    }
+
+    async fn apply_subscription(
+        &self,
+        profile_id: String,
+        sub_url: String,
+        nodes: Vec<ProxyNode>,
+        sub_info: Option<SubscriptionInfo>,
+        update_interval: u32,
+    ) -> Result<Profile, String> {
+        // Fetch outside the configuration lock. Keep it from the membership
+        // change through core reloads and rollback, so a manual switch can
+        // never select a temporary ID or be overwritten by a failed refresh.
+        let edit = self.config_change.lock().await;
         let mut profiles = self.profiles.lock().await;
         let profile = profiles
             .iter_mut()
@@ -1243,7 +1189,83 @@ impl LuminaRuntime {
         profile.last_updated = Utc::now().to_rfc3339();
         let updated = profile.clone();
         self.storage.save_profiles(&profiles)?;
-        Ok((updated, previous, membership_changed))
+        drop(profiles);
+        if !membership_changed {
+            return Ok(updated);
+        }
+        self.reload_subscription_setups(updated, previous, &edit)
+            .await
+    }
+
+    async fn reload_subscription_setups(
+        &self,
+        updated: Profile,
+        previous: Profile,
+        edit: &tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<Profile, String> {
+        let profile_id = updated.id.clone();
+        let groups = self.groups.lock().await.clone();
+        let graph = self.graph.lock().await.clone();
+        let mut affected = crate::graph::setup_ids_using_profile_in_graph(&graph, &profile_id);
+        for setup in self.setup_list().await {
+            if setup.profile_id.as_deref() == Some(&profile_id) || setup.profile_id.is_none() {
+                affected.insert(setup.id);
+            }
+        }
+        for group in groups
+            .iter()
+            .filter(|group| group.profile_ids.contains(&profile_id))
+        {
+            affected.extend(self.setups_using_group(&group.id).await);
+            affected.extend(self.setups_using_group_as_hop(&group.id).await);
+        }
+        let affected: Vec<_> = affected.into_iter().collect();
+        let failures = self
+            .reconnect_connected_setups(affected.clone(), edit)
+            .await;
+        if !failures.is_empty() {
+            // Restore subscription-owned fields only. A name or URL edit may
+            // have happened while the cores were reloading.
+            {
+                let mut profiles = self.profiles.lock().await;
+                let profile = profiles
+                    .iter_mut()
+                    .find(|profile| profile.id == profile_id)
+                    .ok_or_else(|| {
+                        "Profile disappeared while rolling back its subscription update."
+                            .to_string()
+                    })?;
+                profile.nodes = previous.nodes;
+                profile.subscription_info = previous.subscription_info;
+                profile.auto_update_hours = previous.auto_update_hours;
+                profile.last_updated = previous.last_updated;
+                let active_selection_unchanged = profile.active_node_id == updated.active_node_id;
+                let active_selection_missing = !profile
+                    .nodes
+                    .iter()
+                    .any(|node| Some(&node.id) == profile.active_node_id.as_ref());
+                if active_selection_unchanged || active_selection_missing {
+                    profile.active_node_id = previous.active_node_id;
+                }
+                self.storage.save_profiles(&profiles)?;
+            }
+            let rollback_failures = self.reconnect_connected_setups(affected, edit).await;
+            let mut message = format!(
+                "Subscription update was rolled back because a running Setup could not apply it: {}",
+                failures.join("; ")
+            );
+            if !rollback_failures.is_empty() {
+                message.push_str(&format!(
+                    " The previous configuration also failed to reapply to: {}.",
+                    rollback_failures.join("; ")
+                ));
+            }
+            return Err(message);
+        }
+        // A scheduled refresh can replace node IDs while the dashboard is
+        // still open. Notify clients only after all affected cores accepted it.
+        let _ = self.events.send(LuminaEvent::Resync);
+        Ok(updated)
     }
 
     pub async fn update_profile_meta(
@@ -1304,6 +1326,7 @@ impl LuminaRuntime {
     }
 
     pub async fn delete_profile(&self, profile_id: String) -> Result<(), String> {
+        let _edit = self.config_change.lock().await;
         let mut profiles = self.profiles.lock().await;
         profiles.retain(|p| p.id != profile_id);
         self.storage.save_profiles(&profiles)?;
@@ -1362,14 +1385,30 @@ impl LuminaRuntime {
             if profile.nodes.is_empty() {
                 return Err("This profile has no servers.".into());
             }
+            let xray = matches!(settings.core_type, CoreType::Xray | CoreType::PattCore);
+            if xray
+                && manual.is_none()
+                && !profile
+                    .nodes
+                    .iter()
+                    .any(crate::xray_config::is_xray_supported)
+            {
+                return Err("This profile requires sing-box. Change the core in Settings before selecting it.".into());
+            }
             manual
                 .map(|id| {
-                    profile
+                    let node = profile
                         .nodes
                         .iter()
                         .find(|n| n.id == id)
-                        .map(|node| (node_tag(node), node.name.clone()))
-                        .ok_or("Node not found")
+                        .ok_or("Node not found")?;
+                    if xray && !crate::xray_config::is_xray_supported(node) {
+                        return Err(format!(
+                            "{} requires sing-box. Change the core in Settings or select a different server.",
+                            node.protocol.as_str()
+                        ));
+                    }
+                    Ok((node_tag(node), node.name.clone()))
                 })
                 .transpose()?
         };
@@ -3250,7 +3289,15 @@ impl LuminaRuntime {
     }
 
     pub async fn connect_setup(&self, setup_id: &str) -> Result<(), String> {
-        let _edit = self.config_change.lock().await;
+        let edit = self.config_change.lock().await;
+        self.connect_setup_locked(setup_id, &edit).await
+    }
+
+    async fn connect_setup_locked(
+        &self,
+        setup_id: &str,
+        _edit: &tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<(), String> {
         let setup = self
             .setup_by_id(setup_id)
             .await
@@ -3871,7 +3918,11 @@ impl LuminaRuntime {
             .collect()
     }
 
-    async fn reconnect_connected_setups(&self, setup_ids: Vec<String>) -> Vec<String> {
+    async fn reconnect_connected_setups(
+        &self,
+        setup_ids: Vec<String>,
+        edit: &tokio::sync::MutexGuard<'_, ()>,
+    ) -> Vec<String> {
         let mut failures = Vec::new();
         for setup_id in setup_ids {
             let core = self.core_for(&setup_id).await;
@@ -3880,7 +3931,7 @@ impl LuminaRuntime {
                 guard.connection.status == ConnectionStatus::Connected
             };
             if connected {
-                if let Err(error) = self.connect_setup(&setup_id).await {
+                if let Err(error) = self.connect_setup_locked(&setup_id, edit).await {
                     failures.push(format!("Setup {setup_id}: {error}"));
                 }
             }
@@ -4678,8 +4729,11 @@ impl LuminaRuntime {
             .ok_or_else(|| "Group not found.".to_string())?;
         group.chain = chain;
         self.store_groups(groups).await?;
-        self.reconnect_connected_setups(self.setups_using_group(&group_id).await)
-            .await;
+        {
+            let edit = self.config_change.lock().await;
+            self.reconnect_connected_setups(self.setups_using_group(&group_id).await, &edit)
+                .await;
+        }
         self.group_view(&group_id)
             .await
             .ok_or_else(|| "Group not found.".to_string())
@@ -7113,6 +7167,89 @@ mod tests {
         );
         assert_eq!(rt.storage.load_setups()[0].http_port, next_port);
         rt.disconnect_setup(&setup.id).await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn subscription_changes_resync_dashboards_and_reject_stale_choices() {
+        let dir = temp_dir("refresh-choices");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        let url = "https://example.com/sub".to_string();
+        let mut saved = profile(vec![node("old", "First")]);
+        saved.url = Some(url.clone());
+        saved.active_node_id = Some("old".into());
+        rt.profiles.lock().await.push(saved);
+        let mut events = rt.events.subscribe();
+
+        let unchanged = rt
+            .apply_subscription(
+                "p1".into(),
+                url.clone(),
+                vec![node("same", "First")],
+                None,
+                0,
+            )
+            .await
+            .unwrap();
+        assert_eq!(unchanged.nodes[0].id, "old");
+        assert!(events.try_recv().is_err());
+
+        let mut replacement = node("new", "First");
+        replacement.port = 8443;
+        rt.apply_subscription("p1".into(), url, vec![replacement], None, 0)
+            .await
+            .unwrap();
+        assert!(matches!(events.try_recv(), Ok(LuminaEvent::Resync)));
+        let error = rt
+            .select_proxy_node("p1".into(), "old".into())
+            .await
+            .unwrap_err();
+        assert_eq!(error, "Node not found");
+        assert_eq!(
+            rt.storage.load_profiles()[0].active_node_id.as_deref(),
+            Some("new")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn incompatible_manual_servers_never_replace_a_saved_choice() {
+        let dir = temp_dir("reject-unsupported-manual-server");
+        let rt = LuminaRuntime::init(dir.clone()).unwrap();
+        let mut hy = node("hy", "QUIC 1");
+        hy.protocol = ProxyProtocol::Hysteria2;
+        let mut tuic = node("tuic", "QUIC 2");
+        tuic.protocol = ProxyProtocol::Tuic;
+        rt.profiles
+            .lock()
+            .await
+            .push(profile(vec![hy, tuic, node("ok", "Working")]));
+        for engine in [CoreType::Xray, CoreType::PattCore] {
+            rt.settings.lock().await.core_type = engine;
+            rt.select_proxy_node("p1".into(), "ok".into())
+                .await
+                .unwrap();
+            for id in ["hy", "tuic"] {
+                let error = rt
+                    .select_proxy_node("p1".into(), id.into())
+                    .await
+                    .unwrap_err();
+                assert!(error.contains("sing-box"));
+                assert_eq!(
+                    rt.storage.load_profiles()[0].active_node_id.as_deref(),
+                    Some("ok")
+                );
+                assert!(!rt.settings.lock().await.auto_select);
+            }
+        }
+        rt.settings.lock().await.core_type = CoreType::SingBox;
+        rt.select_proxy_node("p1".into(), "hy".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            rt.storage.load_profiles()[0].active_node_id.as_deref(),
+            Some("hy")
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
