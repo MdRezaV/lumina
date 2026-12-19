@@ -125,22 +125,32 @@ fn build_tls(node: &ProxyNode, settings: &AppSettings) -> Option<Value> {
     if !node.tls.alpn.is_empty() {
         tls["alpn"] = json!(node.tls.alpn);
     }
-    if let Some(fp) = &node.tls.fingerprint {
-        if !fp.is_empty() {
-            tls["utls"] = json!({
-                "enabled": true,
-                "fingerprint": fp
-            });
-        }
+    let reality_pbk = node
+        .tls
+        .reality_public_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let fingerprint = node
+        .tls
+        .fingerprint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        // sing-box rejects reality outbounds unless uTLS is enabled.
+        .or(reality_pbk.map(|_| "chrome"));
+    if let Some(fp) = fingerprint {
+        tls["utls"] = json!({
+            "enabled": true,
+            "fingerprint": fp
+        });
     }
-    if let Some(pbk) = &node.tls.reality_public_key {
-        if !pbk.is_empty() {
-            tls["reality"] = json!({
-                "enabled": true,
-                "public_key": pbk,
-                "short_id": node.tls.reality_short_id.clone().unwrap_or_default()
-            });
-        }
+    if let Some(pbk) = reality_pbk {
+        tls["reality"] = json!({
+            "enabled": true,
+            "public_key": pbk,
+            "short_id": node.tls.reality_short_id.clone().unwrap_or_default()
+        });
     }
     if settings.tls_fragment {
         tls["fragment"] = json!(true);
@@ -1079,6 +1089,52 @@ mod tests {
             cfg["experimental"]["clash_api"]["external_controller"],
             "127.0.0.1:16756"
         );
+    }
+
+    #[test]
+    fn defaults_reality_utls_fingerprint_to_chrome_when_missing() {
+        let mut profile = sample_profile();
+        for missing in [None, Some(String::new()), Some("  ".into())] {
+            profile.nodes[0].tls.fingerprint = missing;
+            let cfg = generate_singbox_config(
+                &profile,
+                std::slice::from_ref(&profile),
+                &AppSettings::default(),
+                &[],
+                &[],
+                None,
+            );
+            let node = cfg["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|ob| ob["tag"] == "node-n1")
+                .unwrap();
+            assert_eq!(node["tls"]["reality"]["enabled"], true);
+            assert_eq!(node["tls"]["utls"]["enabled"], true);
+            assert_eq!(node["tls"]["utls"]["fingerprint"], "chrome");
+        }
+    }
+
+    #[test]
+    fn omits_utls_for_plain_tls_without_fingerprint() {
+        let profile = sample_profile();
+        let cfg = generate_singbox_config(
+            &profile,
+            std::slice::from_ref(&profile),
+            &AppSettings::default(),
+            &[],
+            &[],
+            None,
+        );
+        let node = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|ob| ob["tag"] == "node-n2")
+            .unwrap();
+        assert_eq!(node["tls"]["enabled"], true);
+        assert!(node["tls"].get("utls").is_none());
     }
 
     #[test]

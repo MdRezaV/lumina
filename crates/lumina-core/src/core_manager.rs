@@ -690,6 +690,24 @@ impl Drop for PreparedCore {
     }
 }
 
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for seq in chars.by_ref() {
+                if ('@'..='~').contains(&seq) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn core_command(bin: &Path, core_type: &CoreType) -> Command {
     let mut cmd = Command::new(bin);
     cmd.kill_on_drop(true);
@@ -794,6 +812,7 @@ impl PreparedCore {
                 &output.stderr
             };
             let details = String::from_utf8_lossy(details);
+            let details = strip_ansi(&details);
             let details: String = details.trim().chars().take(1800).collect();
             return Err(format!("{label} rejected the configuration: {details}"));
         }
@@ -2231,5 +2250,14 @@ mod group_switch_tests {
         assert_eq!(choices.lock().await["first"], "old-a");
         assert_eq!(core.lock().await.live_choices["first"], "old-a");
         task.abort();
+    }
+
+    #[test]
+    fn strip_ansi_removes_color_sequences_from_core_errors() {
+        let raw = "\x1b[31mFATAL\x1b[0m[0000] initialize outbound[51]: uTLS is required by reality client";
+        assert_eq!(
+            strip_ansi(raw),
+            "FATAL[0000] initialize outbound[51]: uTLS is required by reality client"
+        );
     }
 }
