@@ -1035,7 +1035,7 @@ function GroupInspector({
   };
 
   const handleRunSpeedTest = async () => {
-    if (!gv) return;
+    if (!gv || gv.group.auto.pick === "latency") return;
     setSpeedRunning(true);
     try {
       await startGroupSpeedTest(
@@ -1215,12 +1215,16 @@ function GroupInspector({
             })()}
 
             <details className="rounded-md border border-hairline">
-              <summary className="cursor-pointer px-2.5 py-2 text-xs font-medium">Diagnostics and benchmark</summary>
+              <summary className="cursor-pointer px-2.5 py-2 text-xs font-medium">
+                {gv.group.auto.pick === "latency"
+                  ? "Diagnostics"
+                  : "Diagnostics and benchmark"}
+              </summary>
               <div className="flex flex-col gap-2 px-2.5 pb-2.5">
                 <p className="text-xs text-muted-foreground">
-                  These on-demand tests measure candidates without changing live selection.
-                  Benchmarks use the size, server limit, timeout, and test URLs from Settings.
-                  Automatic recovery runs separate tests through the Setup path.
+                  {gv.group.auto.pick === "latency"
+                    ? "This on-demand test measures latency without changing live selection."
+                    : "These on-demand tests measure candidates without changing live selection. Benchmarks use the size, server limit, timeout, and test URLs from Settings. Automatic recovery runs separate tests through the Setup path."}
                 </p>
                 <Button
                   size="sm"
@@ -1233,26 +1237,30 @@ function GroupInspector({
                   <Activity data-icon="inline-start" />
                   {running || gv.running ? "Cancel latency test" : "Measure latency"}
                 </Button>
-                <Label htmlFor="group-benchmark-direction">Benchmark direction</Label>
-                <Select value={benchmarkDirection} onValueChange={(value) => setBenchmarkDirection(value as SpeedTestDirection)}>
-                  <SelectTrigger id="group-benchmark-direction" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="download">Download</SelectItem>
-                    <SelectItem value="upload">Upload</SelectItem>
-                    <SelectItem value="both">Download and upload</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={speedRunning || Boolean(speedTestProgress?.running) || !gv.servers.length}
-                  onClick={() => void handleRunSpeedTest()}
-                >
-                  <Gauge data-icon="inline-start" />
-                  Run benchmark
-                </Button>
+                {gv.group.auto.pick !== "latency" && (
+                  <>
+                    <Label htmlFor="group-benchmark-direction">Benchmark direction</Label>
+                    <Select value={benchmarkDirection} onValueChange={(value) => setBenchmarkDirection(value as SpeedTestDirection)}>
+                      <SelectTrigger id="group-benchmark-direction" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="download">Download</SelectItem>
+                        <SelectItem value="upload">Upload</SelectItem>
+                        <SelectItem value="both">Download and upload</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={speedRunning || Boolean(speedTestProgress?.running) || !gv.servers.length}
+                      onClick={() => void handleRunSpeedTest()}
+                    >
+                      <Gauge data-icon="inline-start" />
+                      Run benchmark
+                    </Button>
+                  </>
+                )}
               </div>
             </details>
           </div>

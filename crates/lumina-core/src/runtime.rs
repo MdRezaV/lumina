@@ -2571,6 +2571,11 @@ impl LuminaRuntime {
             .find(|g| g.id == group_id)
             .ok_or_else(|| "Group not found.".to_string())?
             .clone();
+        if group.auto.pick == GroupPick::Latency {
+            return Err(
+                "Speed test is disabled while recovery preference is Low latency.".to_string(),
+            );
+        }
         let servers = group_servers(&group, &profiles);
         let group_chain = group.chain.clone();
         let group_plans = build_group_plans(&groups, &profiles);

@@ -50,6 +50,9 @@ async fn benchmark_policies(context: &HealthContext) -> HashMap<String, Benchmar
     let settings = context.settings.lock().await.clone();
     let mut policies = HashMap::new();
     for group in groups {
+        if group.auto.pick == GroupPick::Latency {
+            continue;
+        }
         let upload = group.auto.pick == GroupPick::UploadSpeed;
         let policy = BenchmarkPolicy {
             pick: group.auto.pick,
