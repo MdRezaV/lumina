@@ -141,19 +141,33 @@ impl CoreState {
         if self.connection.status != ConnectionStatus::Connected {
             return None;
         }
-        let inbounds = self.applied.as_ref()?.config["inbounds"].as_array()?;
-        // A shared port uses the single mixed inbound, which also speaks HTTP.
-        let inbound = inbounds
-            .iter()
-            .find(|inbound| inbound["tag"] == "http-in")
-            .or_else(|| inbounds.iter().find(|inbound| inbound["tag"] == "mixed-in"))?;
-        let port = inbound["listen_port"]
+        let config = &self.applied.as_ref()?.config;
+        if let Some(inbounds) = config["inbounds"].as_array() {
+            // A shared port uses the single mixed inbound, which also speaks HTTP.
+            let inbound = inbounds
+                .iter()
+                .find(|inbound| inbound["tag"] == "http-in")
+                .or_else(|| inbounds.iter().find(|inbound| inbound["tag"] == "mixed-in"))?;
+            let port = inbound["listen_port"]
+                .as_u64()
+                .or_else(|| inbound["port"].as_u64())
+                .and_then(|port| u16::try_from(port).ok())
+                .filter(|port| *port > 0)?;
+            let host: std::net::IpAddr = match inbound["listen"].as_str().unwrap_or_default() {
+                "" | "0.0.0.0" => std::net::Ipv4Addr::LOCALHOST.into(),
+                "::" => std::net::Ipv6Addr::LOCALHOST.into(),
+                host => host.parse().ok()?,
+            };
+            return Some(std::net::SocketAddr::new(host, port));
+        }
+        // Mihomo defines top-level `port` / `mixed-port` + `bind-address`.
+        let port = config["port"]
             .as_u64()
-            .or_else(|| inbound["port"].as_u64())
+            .or_else(|| config["mixed-port"].as_u64())
             .and_then(|port| u16::try_from(port).ok())
             .filter(|port| *port > 0)?;
-        let host: std::net::IpAddr = match inbound["listen"].as_str().unwrap_or_default() {
-            "" | "0.0.0.0" => std::net::Ipv4Addr::LOCALHOST.into(),
+        let host: std::net::IpAddr = match config["bind-address"].as_str().unwrap_or_default() {
+            "" | "*" | "0.0.0.0" => std::net::Ipv4Addr::LOCALHOST.into(),
             "::" => std::net::Ipv6Addr::LOCALHOST.into(),
             host => host.parse().ok()?,
         };
@@ -219,6 +233,7 @@ pub fn core_label(core_type: &CoreType) -> &'static str {
         CoreType::Xray => "xray",
         CoreType::PattCore => "pattcore",
         CoreType::Leaf => "leaf",
+        CoreType::Mihomo => "mihomo",
     }
 }
 
@@ -232,6 +247,8 @@ fn bin_name(core_type: &CoreType) -> &'static str {
         (CoreType::PattCore, false) => "pattcore",
         (CoreType::Leaf, true) => "leaf.exe",
         (CoreType::Leaf, false) => "leaf",
+        (CoreType::Mihomo, true) => "mihomo.exe",
+        (CoreType::Mihomo, false) => "mihomo",
     }
 }
 
@@ -259,6 +276,7 @@ pub fn validate_custom_core_path(core_type: &CoreType, raw: &str) -> Result<Path
         CoreType::Xray => fname.starts_with("xray"),
         CoreType::PattCore => fname.starts_with("xray") || fname.starts_with("pattcore"),
         CoreType::Leaf => fname.starts_with("leaf"),
+        CoreType::Mihomo => fname.starts_with("mihomo") || fname.starts_with("clash"),
     };
     if !valid_name {
         return Err(format!(
@@ -279,6 +297,7 @@ pub fn find_core_binary(
         CoreType::Xray => settings.custom_xray_path.as_deref(),
         CoreType::PattCore => settings.custom_pattcore_path.as_deref(),
         CoreType::Leaf => settings.custom_leaf_path.as_deref(),
+        CoreType::Mihomo => settings.custom_mihomo_path.as_deref(),
     };
     if let Some(custom_path) = custom {
         let trimmed = custom_path.trim();
@@ -319,6 +338,7 @@ fn query_binary_info(
 
     let version_arg = match core_type {
         CoreType::Leaf => "-V",
+        CoreType::Mihomo => "-v",
         _ => "version",
     };
     let version = std::process::Command::new(&path)
@@ -341,6 +361,13 @@ fn query_binary_info(
                     .next()
                     .unwrap_or(l.trim())
                     .to_string(),
+                CoreType::Mihomo => l
+                    .trim()
+                    .strip_prefix("Mihomo Meta ")
+                    .or_else(|| l.trim().strip_prefix("Mihomo "))
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .unwrap_or(l.trim())
+                    .to_string(),
             })
         });
 
@@ -356,11 +383,13 @@ pub fn get_core_info(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
     let xray = query_binary_info(app_data_dir, settings, &CoreType::Xray);
     let pattcore = query_binary_info(app_data_dir, settings, &CoreType::PattCore);
     let leaf = query_binary_info(app_data_dir, settings, &CoreType::Leaf);
+    let mihomo = query_binary_info(app_data_dir, settings, &CoreType::Mihomo);
     let active = match settings.core_type {
         CoreType::SingBox => &singbox,
         CoreType::Xray => &xray,
         CoreType::PattCore => &pattcore,
         CoreType::Leaf => &leaf,
+        CoreType::Mihomo => &mihomo,
     };
 
     CoreInfo {
@@ -372,6 +401,7 @@ pub fn get_core_info(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
         xray,
         pattcore,
         leaf,
+        mihomo,
     }
 }
 
@@ -428,6 +458,30 @@ fn leaf_asset_name() -> Result<&'static str, String> {
     Err("Unsupported OS/architecture for automatic Leaf download".to_string())
 }
 
+fn mihomo_asset_prefixes() -> Result<(&'static [&'static str], &'static str), String> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    return Ok((
+        &["mihomo-linux-amd64-compatible-", "mihomo-linux-amd64-"],
+        ".gz",
+    ));
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    return Ok((&["mihomo-linux-arm64-"], ".gz"));
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    return Ok((
+        &["mihomo-darwin-amd64-compatible-", "mihomo-darwin-amd64-"],
+        ".gz",
+    ));
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return Ok((&["mihomo-darwin-arm64-"], ".gz"));
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    return Ok((
+        &["mihomo-windows-amd64-compatible-", "mihomo-windows-amd64-"],
+        ".zip",
+    ));
+    #[allow(unreachable_code)]
+    Err("Unsupported OS/architecture for automatic Mihomo download".to_string())
+}
+
 fn extract_from_zip(
     bytes: &[u8],
     bin_dir: &Path,
@@ -451,7 +505,11 @@ fn extract_from_zip(
             continue;
         };
 
-        if name == expected_bin {
+        if name == expected_bin
+            || (expected_bin == "mihomo.exe"
+                && name.starts_with("mihomo")
+                && name.ends_with(".exe"))
+        {
             let mut buf = Vec::new();
             file.read_to_end(&mut buf)
                 .map_err(|e| format!("Failed to extract {expected_bin}: {e}"))?;
@@ -488,6 +546,7 @@ pub async fn download_core_binary(
         CoreType::Xray => "XTLS/Xray-core",
         CoreType::PattCore => "patterniha/Xray-core",
         CoreType::Leaf => "eycorsican/leaf",
+        CoreType::Mihomo => "MetaCubeX/mihomo",
     };
     let repo_url = match tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => {
@@ -560,6 +619,23 @@ pub async fn download_core_binary(
                 .find(|a| a.name == exact)
                 .ok_or_else(|| format!("No {label} asset found named {exact}"))?
         }
+        CoreType::Mihomo => {
+            let (prefixes, suffix) = mihomo_asset_prefixes()?;
+            prefixes
+                .iter()
+                .find_map(|prefix| {
+                    release.assets.iter().find(|a| {
+                        a.name.starts_with(prefix)
+                            && a.name.ends_with(suffix)
+                            && !a.name.contains("go120")
+                            && !a.name.contains("go122")
+                            && !a.name.contains("go124")
+                    })
+                })
+                .ok_or_else(|| {
+                    format!("No {label} asset found matching {:?}*{suffix}", prefixes)
+                })?
+        }
     };
 
     {
@@ -600,6 +676,8 @@ pub async fn download_core_binary(
         (CoreType::Xray | CoreType::PattCore, false) => "xray",
         (CoreType::Leaf, true) => "leaf.exe",
         (CoreType::Leaf, false) => "leaf",
+        (CoreType::Mihomo, true) => "mihomo.exe",
+        (CoreType::Mihomo, false) => "mihomo",
     };
     let target_bin = bin_dir.join(bin_name(&core_type));
 
@@ -643,7 +721,7 @@ pub async fn download_core_binary(
         } else if asset_name.ends_with(".zip") {
             let extra = match core_type_for_extract {
                 CoreType::Xray | CoreType::PattCore => &["geoip.dat", "geosite.dat"][..],
-                CoreType::SingBox | CoreType::Leaf => &[][..],
+                CoreType::SingBox | CoreType::Leaf | CoreType::Mihomo => &[][..],
             };
             extract_from_zip(
                 bytes_for_extract.as_ref(),
@@ -721,6 +799,7 @@ impl AppliedCore {
             && a.custom_xray_path == b.custom_xray_path
             && a.custom_pattcore_path == b.custom_pattcore_path
             && a.custom_leaf_path == b.custom_leaf_path
+            && a.custom_mihomo_path == b.custom_mihomo_path
             && a.core_memory_limit_mb == b.core_memory_limit_mb
             && a.core_max_threads == b.core_max_threads
             && a.core_gc_percent == b.core_gc_percent
@@ -939,7 +1018,7 @@ impl PreparedCore {
         let health = match core_type {
             CoreType::SingBox => HealthPlan::attach(&mut config)?,
             CoreType::Xray | CoreType::PattCore => HealthPlan::attach_xray(&mut config)?,
-            CoreType::Leaf => None,
+            CoreType::Leaf | CoreType::Mihomo => None,
         };
         for outbound in config["outbounds"].as_array_mut().into_iter().flatten() {
             if outbound["type"] == "selector" {
@@ -956,15 +1035,21 @@ impl PreparedCore {
                 }
             }
         }
-        let clash_secret = config
-            .get_mut("experimental")
-            .and_then(|value| value.get_mut("clash_api"))
-            .and_then(serde_json::Value::as_object_mut)
-            .map(|api| {
-                let secret = uuid::Uuid::new_v4().to_string();
-                api.insert("secret".into(), serde_json::json!(secret));
-                secret
-            });
+        let clash_secret = if *core_type == CoreType::Mihomo {
+            let secret = uuid::Uuid::new_v4().to_string();
+            config["secret"] = serde_json::json!(secret);
+            Some(secret)
+        } else {
+            config
+                .get_mut("experimental")
+                .and_then(|value| value.get_mut("clash_api"))
+                .and_then(serde_json::Value::as_object_mut)
+                .map(|api| {
+                    let secret = uuid::Uuid::new_v4().to_string();
+                    api.insert("secret".into(), serde_json::json!(secret));
+                    secret
+                })
+        };
         let mut listeners = if *core_type == CoreType::Leaf {
             Vec::new()
         } else {
@@ -995,6 +1080,27 @@ impl PreparedCore {
                 listeners.push((address.to_string(), port));
             }
         }
+        if *core_type == CoreType::Mihomo {
+            let bind_host = match config["bind-address"].as_str().unwrap_or_default() {
+                "" | "*" | "0.0.0.0" => "127.0.0.1",
+                "::" => "::1",
+                addr => addr,
+            };
+            for key in ["mixed-port", "socks-port", "port"] {
+                if let Some(port) = config[key]
+                    .as_u64()
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|p| *p != 0)
+                {
+                    if !listeners
+                        .iter()
+                        .any(|(host, p)| host == bind_host && *p == port)
+                    {
+                        listeners.push((bind_host.to_string(), port));
+                    }
+                }
+            }
+        }
         let prepared = Self {
             bin,
             path: app_data_dir.join(format!("runtime-config-{}.json", uuid::Uuid::new_v4())),
@@ -1006,24 +1112,35 @@ impl PreparedCore {
         let bytes = serde_json::to_vec(&config).map_err(|err| err.to_string())?;
         crate::storage::write_atomic_bytes(&prepared.path, &bytes)?;
         let mut check = core_command(&prepared.bin, core_type);
-        match core_type {
+        let check_future = match core_type {
             CoreType::SingBox => {
-                check.arg("check");
+                check.arg("check").arg("-c").arg(&prepared.path);
+                check.output()
             }
             CoreType::Xray | CoreType::PattCore => {
-                check.args(["run", "-test"]);
+                check.args(["run", "-test"]).arg("-c").arg(&prepared.path);
+                check.output()
             }
             CoreType::Leaf => {
-                check.arg("-T");
+                check.arg("-T").arg("-c").arg(&prepared.path);
+                check.output()
             }
-        }
-        let output = tokio::time::timeout(
-            Duration::from_secs(8),
-            check.arg("-c").arg(&prepared.path).output(),
-        )
-        .await
-        .map_err(|_| format!("{label} configuration validation timed out."))?
-        .map_err(|err| format!("{label} configuration check failed: {err}"))?;
+            CoreType::Mihomo => {
+                let mihomo_dir = app_data_dir.join("mihomo");
+                let _ = fs::create_dir_all(&mihomo_dir);
+                check
+                    .arg("-t")
+                    .arg("-d")
+                    .arg(&mihomo_dir)
+                    .arg("-f")
+                    .arg(&prepared.path);
+                check.output()
+            }
+        };
+        let output = tokio::time::timeout(Duration::from_secs(8), check_future)
+            .await
+            .map_err(|_| format!("{label} configuration validation timed out."))?
+            .map_err(|err| format!("{label} configuration check failed: {err}"))?;
         if !output.status.success() {
             let details = if output.stderr.is_empty() {
                 &output.stdout
@@ -1448,6 +1565,38 @@ pub(crate) async fn switch_configured_group(
                 targets.push((group.to_string(), member.to_string()));
             }
         }
+        for pg in applied.config["proxy-groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(group) = pg["name"].as_str() else {
+                continue;
+            };
+            if !aliases.iter().any(|alias| {
+                group == alias
+                    || group
+                        .strip_prefix(alias)
+                        .and_then(|suffix| suffix.strip_prefix('-'))
+                        .is_some_and(|suffix| suffix.parse::<usize>().is_ok())
+            }) {
+                continue;
+            }
+            if let Some(member) = pg["proxies"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .find(|tag| {
+                    tag.ends_with(&format!("-{node_id}"))
+                        || tag.rsplit_once('-').is_some_and(|(tag, suffix)| {
+                            suffix.parse::<usize>().is_ok() && tag.ends_with(&format!("-{node_id}"))
+                        })
+                })
+            {
+                targets.push((group.to_string(), member.to_string()));
+            }
+        }
         (Control::new(state.clash_api_port, secret.clone()), targets)
     };
     if targets.is_empty() {
@@ -1604,13 +1753,23 @@ async fn launch_core(
     }
 
     let mut cmd = core_command(bin, &core_type);
-    if core_type != CoreType::Leaf {
-        cmd.arg("run");
+    match core_type {
+        CoreType::Leaf => {
+            cmd.arg("-c").arg(&prepared.path);
+        }
+        CoreType::Mihomo => {
+            if let Some(parent) = prepared.path.parent() {
+                let mihomo_dir = parent.join("mihomo");
+                let _ = fs::create_dir_all(&mihomo_dir);
+                cmd.arg("-d").arg(mihomo_dir);
+            }
+            cmd.arg("-f").arg(&prepared.path);
+        }
+        _ => {
+            cmd.arg("run").arg("-c").arg(&prepared.path);
+        }
     }
-    cmd.arg("-c")
-        .arg(&prepared.path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
     if core_type != CoreType::Leaf {
         if settings.core_memory_limit_mb > 0 {
@@ -1774,7 +1933,7 @@ async fn launch_core(
         };
 
         match stats_core_type {
-            CoreType::SingBox => {
+            CoreType::SingBox | CoreType::Mihomo => {
                 // The traffic endpoint is a stream that stays open, so the
                 // client gets a limit for the connection but not for the
                 // whole answer: a limit for the answer would end the stream
@@ -1947,7 +2106,9 @@ async fn launch_core(
         guard.applied = Some(apply);
         guard.live_choices = std::mem::take(&mut prepared.live_choices);
         let control = match (&core_type, clash_secret) {
-            (CoreType::SingBox, Some(secret)) => Some(Control::new(api_port, secret)),
+            (CoreType::SingBox | CoreType::Mihomo, Some(secret)) => {
+                Some(Control::new(api_port, secret))
+            }
             (CoreType::Xray | CoreType::PattCore, _) => Some(Control::new_xray(api_port)),
             _ => None,
         };
@@ -2245,6 +2406,7 @@ pub fn core_github_repo(core_type: &CoreType) -> &'static str {
         CoreType::Xray => "XTLS/Xray-core",
         CoreType::PattCore => "patterniha/Xray-core",
         CoreType::Leaf => "eycorsican/leaf",
+        CoreType::Mihomo => "MetaCubeX/mihomo",
     }
 }
 

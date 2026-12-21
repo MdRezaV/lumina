@@ -90,6 +90,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   customXrayPath: null,
   customPattcorePath: null,
   customLeafPath: null,
+  customMihomoPath: null,
   allowInsecure: false,
   autoSelect: true,
   maxActiveServers: 0,
@@ -442,6 +443,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     xray: { installed: false },
     pattcore: { installed: false },
     leaf: { installed: false },
+    mihomo: { installed: false },
   });
   const [resolvedAutoNode, setResolvedAutoNode] = useState<ActiveAutoNode | null>(null);
   const [pingingAll, setPingingAll] = useState(false);
@@ -1550,7 +1552,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         prev.customCorePath !== next.customCorePath ||
         prev.customXrayPath !== next.customXrayPath ||
         prev.customPattcorePath !== next.customPattcorePath ||
-        prev.customLeafPath !== next.customLeafPath;
+        prev.customLeafPath !== next.customLeafPath ||
+        prev.customMihomoPath !== next.customMihomoPath;
       const saved = await api.saveSettings(next);
       const merged = { ...DEFAULT_SETTINGS, ...next, ...stripUndefined(saved) };
       settingsRef.current = merged;
@@ -1809,7 +1812,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
             ? "pattcore"
             : target === "leaf"
               ? "leaf"
-              : "sing-box";
+              : target === "mihomo"
+                ? "mihomo"
+                : "sing-box";
       try {
         showToast(
           `Downloading ${label} ${tag ?? "core"}...`,
@@ -1824,7 +1829,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
               ? info.pattcore?.version
               : target === "leaf"
                 ? info.leaf?.version
-                : info.singbox?.version;
+                : target === "mihomo"
+                  ? info.mihomo?.version
+                  : info.singbox?.version;
         showToast(`${label} ${ver ?? ""} installed`, "success");
       } catch (err) {
         showToast(String(err), "error");

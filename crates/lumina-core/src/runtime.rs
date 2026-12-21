@@ -35,6 +35,7 @@ use crate::latency::{
     test_upload_via_http_proxy,
 };
 use crate::leaf_config::{compile_graph_to_leaf, generate_leaf_config};
+use crate::mihomo_config::{compile_graph_to_mihomo, generate_mihomo_config};
 use crate::models::{
     ActiveAutoNode, ActiveConnection, ActiveConnectionsSnapshot, AppSettings, AppliedProxy,
     BackupBundle, BootstrapState, ChainConfig, ChainMode, ChainStatus, ConnectionSnapshot,
@@ -2121,10 +2122,19 @@ impl LuminaRuntime {
                 &[],
                 None,
             )?,
+            CoreType::Mihomo => generate_mihomo_config(
+                &profile,
+                &all_profiles,
+                &eph_settings,
+                &[],
+                None,
+                &[],
+                None,
+            ),
         };
         let (mut child, file) =
             spawn_ephemeral_core(&self.app_data_dir(), &eph_settings, config, "single").await?;
-        if eph_settings.core_type == CoreType::SingBox {
+        if matches!(eph_settings.core_type, CoreType::SingBox | CoreType::Mihomo) {
             switch_active_proxy(ports[2], &target_tag).await?;
         }
 
@@ -2906,7 +2916,7 @@ impl LuminaRuntime {
         }
 
         match active_core {
-            CoreType::SingBox => {
+            CoreType::SingBox | CoreType::Mihomo => {
                 let Some(secret) = clash_secret else {
                     return Ok(None);
                 };
@@ -3228,6 +3238,9 @@ impl LuminaRuntime {
                 }
                 CoreType::Leaf => {
                     compile_graph_to_leaf(&graph, setup, &profiles, &groups, &effective)
+                }
+                CoreType::Mihomo => {
+                    compile_graph_to_mihomo(&graph, setup, &profiles, &groups, &effective)
                 }
             };
             if let Err(message) = compiled {
@@ -3600,6 +3613,9 @@ impl LuminaRuntime {
             CoreType::Leaf => {
                 compile_graph_to_leaf(&graph, setup, &all_profiles, &groups, &settings)?
             }
+            CoreType::Mihomo => {
+                compile_graph_to_mihomo(&graph, setup, &all_profiles, &groups, &settings)?
+            }
         };
 
         if graph_compiled.is_none() {
@@ -3709,6 +3725,15 @@ impl LuminaRuntime {
                         &plans,
                         group_id.as_deref(),
                     )?,
+                    CoreType::Mihomo => generate_mihomo_config(
+                        profile,
+                        &all_profiles,
+                        &settings,
+                        &rules,
+                        xray_group.as_ref(),
+                        &plans,
+                        group_id.as_deref(),
+                    ),
                 };
 
                 let mut configured_nodes: HashSet<String> =
@@ -3921,6 +3946,14 @@ impl LuminaRuntime {
         {
             crate::core_manager::validate_custom_core_path(&CoreType::Leaf, p)?;
         }
+        if let Some(p) = settings
+            .custom_mihomo_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            crate::core_manager::validate_custom_core_path(&CoreType::Mihomo, p)?;
+        }
         let _edit = self.config_change.lock().await;
         let previous = self.settings.lock().await.clone();
         let auto_tuning_changed = previous.auto_select != settings.auto_select
@@ -4055,6 +4088,9 @@ impl LuminaRuntime {
             CoreType::Leaf => {
                 compile_graph_to_leaf(&graph, &setup, &profiles, &groups, &settings)?
             }
+            CoreType::Mihomo => {
+                compile_graph_to_mihomo(&graph, &setup, &profiles, &groups, &settings)?
+            }
         };
         if let Some((cfg, _)) = graph_compiled {
             return serde_json::to_string_pretty(&cfg)
@@ -4125,6 +4161,15 @@ impl LuminaRuntime {
                 &plans,
                 active_group_id.as_deref(),
             )?,
+            CoreType::Mihomo => generate_mihomo_config(
+                &profile,
+                &profiles,
+                &settings,
+                &rules,
+                xray_group.as_ref(),
+                &plans,
+                active_group_id.as_deref(),
+            ),
         };
         serde_json::to_string_pretty(&cfg).map_err(|e| format!("Serialization failed: {e}"))
     }
@@ -5246,7 +5291,7 @@ impl LuminaRuntime {
                 state.active_core.clone()
             };
             let result = match active_core {
-                CoreType::SingBox => {
+                CoreType::SingBox | CoreType::Mihomo => {
                     let mut setup_aliases = aliases.clone();
                     if hops.contains(&id) {
                         setup_aliases.extend(["unblocker-out".into(), "extra-security-out".into()]);
@@ -5778,7 +5823,7 @@ impl LuminaRuntime {
             )
         };
 
-        if active_core != CoreType::SingBox {
+        if !matches!(active_core, CoreType::SingBox | CoreType::Mihomo) {
             return Ok(ActiveConnectionsSnapshot {
                 setup_id: setup.id,
                 core_type: active_core,
@@ -5864,8 +5909,10 @@ impl LuminaRuntime {
                 guard.clash_secret.clone(),
             )
         };
-        if active_core != CoreType::SingBox {
-            return Err("Live connection closing is only supported on sing-box".to_string());
+        if !matches!(active_core, CoreType::SingBox | CoreType::Mihomo) {
+            return Err(
+                "Live connection closing is only supported on sing-box and Mihomo".to_string(),
+            );
         }
         if status != ConnectionStatus::Connected {
             return Err("Setup is not connected".to_string());
@@ -5885,8 +5932,10 @@ impl LuminaRuntime {
                 guard.clash_secret.clone(),
             )
         };
-        if active_core != CoreType::SingBox {
-            return Err("Live connection closing is only supported on sing-box".to_string());
+        if !matches!(active_core, CoreType::SingBox | CoreType::Mihomo) {
+            return Err(
+                "Live connection closing is only supported on sing-box and Mihomo".to_string(),
+            );
         }
         if status != ConnectionStatus::Connected {
             return Err("Setup is not connected".to_string());
@@ -6151,6 +6200,7 @@ impl LuminaRuntime {
         settings.custom_xray_path = None;
         settings.custom_pattcore_path = None;
         settings.custom_leaf_path = None;
+        settings.custom_mihomo_path = None;
         settings.allow_lan = false;
         settings.proxy_listen_host = "127.0.0.1".to_string();
         settings.allow_insecure = false;
@@ -6274,12 +6324,20 @@ async fn spawn_ephemeral_core(
         .map_err(|e| format!("Failed to write speedtest config: {e}"))?;
 
     let mut cmd = tokio::process::Command::new(&bin);
-    if settings.core_type != CoreType::Leaf {
-        cmd.arg("run");
+    match settings.core_type {
+        CoreType::Leaf => {
+            cmd.arg("-c").arg(&config_path.0);
+        }
+        CoreType::Mihomo => {
+            let mihomo_dir = app_data_dir.join("mihomo");
+            let _ = std::fs::create_dir_all(&mihomo_dir);
+            cmd.arg("-d").arg(mihomo_dir).arg("-f").arg(&config_path.0);
+        }
+        _ => {
+            cmd.arg("run").arg("-c").arg(&config_path.0);
+        }
     }
-    cmd.arg("-c")
-        .arg(&config_path.0)
-        .stdout(std::process::Stdio::null())
+    cmd.stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
     if matches!(settings.core_type, CoreType::Xray | CoreType::PattCore) {

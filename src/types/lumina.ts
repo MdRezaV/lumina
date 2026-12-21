@@ -222,7 +222,7 @@ export interface WarpConfig {
   mtu: number;
 }
 
-export type CoreType = "singBox" | "xray" | "pattCore" | "leaf";
+export type CoreType = "singBox" | "xray" | "pattCore" | "leaf" | "mihomo";
 
 export type Ipv6Mode = "disable" | "preferIpv4" | "preferIpv6" | "ipv6Only";
 
@@ -255,6 +255,7 @@ export interface AppSettings {
   customXrayPath?: string | null;
   customPattcorePath?: string | null;
   customLeafPath?: string | null;
+  customMihomoPath?: string | null;
   allowInsecure: boolean;
   autoSelect: boolean;
   maxActiveServers: number;
@@ -374,6 +375,7 @@ export interface CoreInfo {
   xray: CoreBinaryInfo;
   pattcore: CoreBinaryInfo;
   leaf: CoreBinaryInfo;
+  mihomo: CoreBinaryInfo;
 }
 
 export interface AuthStatus {

@@ -7,6 +7,7 @@ mod health;
 pub mod kill_switch;
 pub mod latency;
 pub mod leaf_config;
+pub mod mihomo_config;
 pub mod models;
 pub mod network_monitor;
 pub mod parser;

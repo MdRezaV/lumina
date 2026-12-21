@@ -193,7 +193,9 @@ export function LogsPage() {
               ? "pattcore"
               : settings.coreType === "leaf"
                 ? "leaf"
-                : "sing-box"
+                : settings.coreType === "mihomo"
+                  ? "mihomo"
+                  : "sing-box"
         } core output and connection diagnostics.`}
         actions={
           <>

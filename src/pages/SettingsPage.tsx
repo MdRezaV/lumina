@@ -198,7 +198,9 @@ export function SettingsPage() {
             ? "PattCore"
             : draft.coreType === "leaf"
               ? "Leaf"
-              : "sing-box";
+              : draft.coreType === "mihomo"
+                ? "Mihomo"
+                : "sing-box";
       showToast(`Active ${label} JSON copied to the clipboard`, "success");
       if (copiedTimerRef.current !== null) {
         clearTimeout(copiedTimerRef.current);
@@ -228,7 +230,9 @@ export function SettingsPage() {
         ? "pattcore"
         : draft.coreType === "leaf"
           ? "leaf"
-          : "sing-box";
+          : draft.coreType === "mihomo"
+            ? "mihomo"
+            : "sing-box";
 
   return (
     <div className="flex h-full flex-col">
@@ -1462,6 +1466,11 @@ export function SettingsPage() {
                           label: "Leaf",
                           desc: "Lightweight Rust proxy core",
                         },
+                        {
+                          id: "mihomo" as CoreType,
+                          label: "Mihomo",
+                          desc: "Clash Meta core & API",
+                        },
                       ] as const
                     ).map((c) => {
                       const active = draft.coreType === c.id;
@@ -1487,7 +1496,7 @@ export function SettingsPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                   {(
                     [
                       {
@@ -1509,6 +1518,11 @@ export function SettingsPage() {
                         id: "leaf" as CoreType,
                         label: "leaf",
                         info: coreInfo.leaf,
+                      },
+                      {
+                        id: "mihomo" as CoreType,
+                        label: "mihomo",
+                        info: coreInfo.mihomo,
                       },
                     ] as const
                   ).map((item) => (
@@ -1586,7 +1600,9 @@ export function SettingsPage() {
                           ? (draft.customPattcorePath ?? "")
                           : draft.coreType === "leaf"
                             ? (draft.customLeafPath ?? "")
-                            : (draft.customCorePath ?? "")
+                            : draft.coreType === "mihomo"
+                              ? (draft.customMihomoPath ?? "")
+                              : (draft.customCorePath ?? "")
                     }
                     onChange={(e) =>
                       update(
@@ -1596,7 +1612,9 @@ export function SettingsPage() {
                             ? "customPattcorePath"
                             : draft.coreType === "leaf"
                               ? "customLeafPath"
-                              : "customCorePath",
+                              : draft.coreType === "mihomo"
+                                ? "customMihomoPath"
+                                : "customCorePath",
                         e.target.value || null,
                       )
                     }
@@ -1607,7 +1625,9 @@ export function SettingsPage() {
                           ? "/usr/bin/pattcore"
                           : draft.coreType === "leaf"
                             ? "/usr/bin/leaf"
-                            : "/usr/bin/sing-box"
+                            : draft.coreType === "mihomo"
+                              ? "/usr/bin/mihomo"
+                              : "/usr/bin/sing-box"
                     }
                     className="font-mono text-xs"
                   />
@@ -2014,7 +2034,9 @@ export function SettingsPage() {
                   ? "PattCore"
                   : draft.coreType === "leaf"
                     ? "Leaf"
-                    : "sing-box"}{" "}
+                    : draft.coreType === "mihomo"
+                      ? "Mihomo"
+                      : "sing-box"}{" "}
               configuration
             </DialogTitle>
             <DialogDescription>

@@ -455,7 +455,9 @@ export function ConnectionsPage() {
       ? "PattCore"
       : snapshot?.coreType === "leaf"
         ? "Leaf"
-        : "Xray";
+        : snapshot?.coreType === "mihomo"
+          ? "Mihomo"
+          : "Xray";
   const canInspect = isConnected && supported && !feedInterrupted;
   const showActions = canInspect && (!!snapshot || !!readError);
 
