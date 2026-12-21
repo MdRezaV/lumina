@@ -61,6 +61,12 @@ async fn generate_wg_keypair(
     let args: &[&str] = match core_type {
         CoreType::SingBox => &["generate", "wg-keypair"],
         CoreType::Xray | CoreType::PattCore => &["x25519"],
+        CoreType::Leaf => {
+            return Err(
+                "Leaf cannot generate WireGuard keypairs. Switch to sing-box or Xray first."
+                    .to_string(),
+            )
+        }
     };
     let output = tokio::time::timeout(
         Duration::from_secs(10),

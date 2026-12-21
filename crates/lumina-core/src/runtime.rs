@@ -34,6 +34,7 @@ use crate::latency::{
     classify_error, test_all_nodes, test_latency_via_http_proxy, test_speed_via_http_proxy,
     test_upload_via_http_proxy,
 };
+use crate::leaf_config::{compile_graph_to_leaf, generate_leaf_config};
 use crate::models::{
     ActiveAutoNode, ActiveConnection, ActiveConnectionsSnapshot, AppSettings, AppliedProxy,
     BackupBundle, BootstrapState, ChainConfig, ChainMode, ChainStatus, ConnectionSnapshot,
@@ -2110,6 +2111,16 @@ impl LuminaRuntime {
                 &[],
                 None,
             )?,
+            CoreType::Leaf => generate_leaf_config(
+                &profile,
+                &all_profiles,
+                &eph_settings,
+                &[],
+                None,
+                None,
+                &[],
+                None,
+            )?,
         };
         let (mut child, file) =
             spawn_ephemeral_core(&self.app_data_dir(), &eph_settings, config, "single").await?;
@@ -2969,6 +2980,17 @@ impl LuminaRuntime {
                 }
                 Ok(None)
             }
+            CoreType::Leaf => {
+                if let Some(nid) = active_node_id.as_deref() {
+                    let profiles = self.profiles.lock().await;
+                    return Ok(resolve_auto_node(
+                        &profiles,
+                        active_profile_id.as_deref(),
+                        nid,
+                    ));
+                }
+                Ok(None)
+            }
         }
     }
 
@@ -3203,6 +3225,9 @@ impl LuminaRuntime {
                 }
                 CoreType::Xray | CoreType::PattCore => {
                     compile_graph_to_xray(&graph, setup, &profiles, &groups, &effective)
+                }
+                CoreType::Leaf => {
+                    compile_graph_to_leaf(&graph, setup, &profiles, &groups, &effective)
                 }
             };
             if let Err(message) = compiled {
@@ -3572,6 +3597,9 @@ impl LuminaRuntime {
             CoreType::Xray | CoreType::PattCore => {
                 compile_graph_to_xray(&graph, setup, &all_profiles, &groups, &settings)?
             }
+            CoreType::Leaf => {
+                compile_graph_to_leaf(&graph, setup, &all_profiles, &groups, &settings)?
+            }
         };
 
         if graph_compiled.is_none() {
@@ -3662,6 +3690,16 @@ impl LuminaRuntime {
                         group_id.as_deref(),
                     ),
                     CoreType::Xray | CoreType::PattCore => generate_xray_config(
+                        profile,
+                        &all_profiles,
+                        &settings,
+                        &rules,
+                        group_node.as_ref(),
+                        xray_group.as_ref(),
+                        &plans,
+                        group_id.as_deref(),
+                    )?,
+                    CoreType::Leaf => generate_leaf_config(
                         profile,
                         &all_profiles,
                         &settings,
@@ -3875,6 +3913,14 @@ impl LuminaRuntime {
         {
             crate::core_manager::validate_custom_core_path(&CoreType::PattCore, p)?;
         }
+        if let Some(p) = settings
+            .custom_leaf_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            crate::core_manager::validate_custom_core_path(&CoreType::Leaf, p)?;
+        }
         let _edit = self.config_change.lock().await;
         let previous = self.settings.lock().await.clone();
         let auto_tuning_changed = previous.auto_select != settings.auto_select
@@ -4006,6 +4052,9 @@ impl LuminaRuntime {
             CoreType::Xray | CoreType::PattCore => {
                 compile_graph_to_xray(&graph, &setup, &profiles, &groups, &settings)?
             }
+            CoreType::Leaf => {
+                compile_graph_to_leaf(&graph, &setup, &profiles, &groups, &settings)?
+            }
         };
         if let Some((cfg, _)) = graph_compiled {
             return serde_json::to_string_pretty(&cfg)
@@ -4057,6 +4106,16 @@ impl LuminaRuntime {
                 active_group_id.as_deref(),
             ),
             CoreType::Xray | CoreType::PattCore => generate_xray_config(
+                &profile,
+                &profiles,
+                &settings,
+                &rules,
+                group_node.as_ref(),
+                xray_group.as_ref(),
+                &plans,
+                active_group_id.as_deref(),
+            )?,
+            CoreType::Leaf => generate_leaf_config(
                 &profile,
                 &profiles,
                 &settings,
@@ -5210,6 +5269,13 @@ impl LuminaRuntime {
                         }
                     }
                 }
+                CoreType::Leaf => match self.connect_setup(&id).await {
+                    Ok(()) => {
+                        reloaded_setups.push(id.clone());
+                        Ok(None)
+                    }
+                    Err(error) => Err(error),
+                },
                 _ => Err(
                     "This core controls automatic groups. Use Fixed server for manual selection."
                         .into(),
@@ -6084,6 +6150,7 @@ impl LuminaRuntime {
         settings.custom_core_path = None;
         settings.custom_xray_path = None;
         settings.custom_pattcore_path = None;
+        settings.custom_leaf_path = None;
         settings.allow_lan = false;
         settings.proxy_listen_host = "127.0.0.1".to_string();
         settings.allow_insecure = false;
@@ -6207,8 +6274,10 @@ async fn spawn_ephemeral_core(
         .map_err(|e| format!("Failed to write speedtest config: {e}"))?;
 
     let mut cmd = tokio::process::Command::new(&bin);
-    cmd.arg("run")
-        .arg("-c")
+    if settings.core_type != CoreType::Leaf {
+        cmd.arg("run");
+    }
+    cmd.arg("-c")
         .arg(&config_path.0)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

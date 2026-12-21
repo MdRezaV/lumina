@@ -196,7 +196,9 @@ export function SettingsPage() {
           ? "Xray"
           : draft.coreType === "pattCore"
             ? "PattCore"
-            : "sing-box";
+            : draft.coreType === "leaf"
+              ? "Leaf"
+              : "sing-box";
       showToast(`Active ${label} JSON copied to the clipboard`, "success");
       if (copiedTimerRef.current !== null) {
         clearTimeout(copiedTimerRef.current);
@@ -224,7 +226,9 @@ export function SettingsPage() {
       ? "xray"
       : draft.coreType === "pattCore"
         ? "pattcore"
-        : "sing-box";
+        : draft.coreType === "leaf"
+          ? "leaf"
+          : "sing-box";
 
   return (
     <div className="flex h-full flex-col">
@@ -1435,7 +1439,7 @@ export function SettingsPage() {
 
                 <div className="flex flex-col gap-2">
                   <FieldLabel>Active proxy core</FieldLabel>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
                     {(
                       [
                         {
@@ -1452,6 +1456,11 @@ export function SettingsPage() {
                           id: "pattCore" as CoreType,
                           label: "PattCore",
                           desc: "The patterniha Xray fork",
+                        },
+                        {
+                          id: "leaf" as CoreType,
+                          label: "Leaf",
+                          desc: "Lightweight Rust proxy core",
                         },
                       ] as const
                     ).map((c) => {
@@ -1478,7 +1487,7 @@ export function SettingsPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   {(
                     [
                       {
@@ -1495,6 +1504,11 @@ export function SettingsPage() {
                         id: "pattCore" as CoreType,
                         label: "pattcore",
                         info: coreInfo.pattcore,
+                      },
+                      {
+                        id: "leaf" as CoreType,
+                        label: "leaf",
+                        info: coreInfo.leaf,
                       },
                     ] as const
                   ).map((item) => (
@@ -1570,7 +1584,9 @@ export function SettingsPage() {
                         ? (draft.customXrayPath ?? "")
                         : draft.coreType === "pattCore"
                           ? (draft.customPattcorePath ?? "")
-                          : (draft.customCorePath ?? "")
+                          : draft.coreType === "leaf"
+                            ? (draft.customLeafPath ?? "")
+                            : (draft.customCorePath ?? "")
                     }
                     onChange={(e) =>
                       update(
@@ -1578,7 +1594,9 @@ export function SettingsPage() {
                           ? "customXrayPath"
                           : draft.coreType === "pattCore"
                             ? "customPattcorePath"
-                            : "customCorePath",
+                            : draft.coreType === "leaf"
+                              ? "customLeafPath"
+                              : "customCorePath",
                         e.target.value || null,
                       )
                     }
@@ -1587,7 +1605,9 @@ export function SettingsPage() {
                         ? "/usr/bin/xray"
                         : draft.coreType === "pattCore"
                           ? "/usr/bin/pattcore"
-                          : "/usr/bin/sing-box"
+                          : draft.coreType === "leaf"
+                            ? "/usr/bin/leaf"
+                            : "/usr/bin/sing-box"
                     }
                     className="font-mono text-xs"
                   />
@@ -1992,7 +2012,9 @@ export function SettingsPage() {
                 ? "Xray"
                 : draft.coreType === "pattCore"
                   ? "PattCore"
-                  : "sing-box"}{" "}
+                  : draft.coreType === "leaf"
+                    ? "Leaf"
+                    : "sing-box"}{" "}
               configuration
             </DialogTitle>
             <DialogDescription>

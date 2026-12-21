@@ -89,6 +89,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   customCorePath: null,
   customXrayPath: null,
   customPattcorePath: null,
+  customLeafPath: null,
   allowInsecure: false,
   autoSelect: true,
   maxActiveServers: 0,
@@ -440,6 +441,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     singbox: { installed: false },
     xray: { installed: false },
     pattcore: { installed: false },
+    leaf: { installed: false },
   });
   const [resolvedAutoNode, setResolvedAutoNode] = useState<ActiveAutoNode | null>(null);
   const [pingingAll, setPingingAll] = useState(false);
@@ -1547,7 +1549,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         prev.coreType !== next.coreType ||
         prev.customCorePath !== next.customCorePath ||
         prev.customXrayPath !== next.customXrayPath ||
-        prev.customPattcorePath !== next.customPattcorePath;
+        prev.customPattcorePath !== next.customPattcorePath ||
+        prev.customLeafPath !== next.customLeafPath;
       const saved = await api.saveSettings(next);
       const merged = { ...DEFAULT_SETTINGS, ...next, ...stripUndefined(saved) };
       settingsRef.current = merged;
@@ -1804,7 +1807,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
           ? "xray"
           : target === "pattCore"
             ? "pattcore"
-            : "sing-box";
+            : target === "leaf"
+              ? "leaf"
+              : "sing-box";
       try {
         showToast(
           `Downloading ${label} ${tag ?? "core"}...`,
@@ -1817,7 +1822,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
             ? info.xray?.version
             : target === "pattCore"
               ? info.pattcore?.version
-              : info.singbox?.version;
+              : target === "leaf"
+                ? info.leaf?.version
+                : info.singbox?.version;
         showToast(`${label} ${ver ?? ""} installed`, "success");
       } catch (err) {
         showToast(String(err), "error");

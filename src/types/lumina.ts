@@ -222,7 +222,7 @@ export interface WarpConfig {
   mtu: number;
 }
 
-export type CoreType = "singBox" | "xray" | "pattCore";
+export type CoreType = "singBox" | "xray" | "pattCore" | "leaf";
 
 export type Ipv6Mode = "disable" | "preferIpv4" | "preferIpv6" | "ipv6Only";
 
@@ -254,6 +254,7 @@ export interface AppSettings {
   customCorePath?: string | null;
   customXrayPath?: string | null;
   customPattcorePath?: string | null;
+  customLeafPath?: string | null;
   allowInsecure: boolean;
   autoSelect: boolean;
   maxActiveServers: number;
@@ -372,6 +373,7 @@ export interface CoreInfo {
   singbox: CoreBinaryInfo;
   xray: CoreBinaryInfo;
   pattcore: CoreBinaryInfo;
+  leaf: CoreBinaryInfo;
 }
 
 export interface AuthStatus {

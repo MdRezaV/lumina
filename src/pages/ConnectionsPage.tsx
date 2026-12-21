@@ -450,7 +450,12 @@ export function ConnectionsPage() {
         : [],
     [snapshot?.connections, viewTab],
   );
-  const coreLabel = snapshot?.coreType === "pattCore" ? "PattCore" : "Xray";
+  const coreLabel =
+    snapshot?.coreType === "pattCore"
+      ? "PattCore"
+      : snapshot?.coreType === "leaf"
+        ? "Leaf"
+        : "Xray";
   const canInspect = isConnected && supported && !feedInterrupted;
   const showActions = canInspect && (!!snapshot || !!readError);
 

@@ -219,7 +219,7 @@ function TunnelPanel() {
   const status = connection.status;
   const connected = status === "connected";
   const coreType = connected ? (defaultSetup?.coreType ?? settings.coreType) : settings.coreType;
-  const core = { singBox: "sing-box", pattCore: "PattCore", xray: "Xray" }[coreType];
+  const core = { singBox: "sing-box", pattCore: "PattCore", xray: "Xray", leaf: "Leaf" }[coreType];
   const ready = (activeGroup?.servers.length ?? activeProfile?.nodes.length ?? 0) > 0;
   const color =
     feedInterrupted || status === "connecting" || status === "disconnecting"

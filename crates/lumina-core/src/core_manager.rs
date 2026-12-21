@@ -218,6 +218,7 @@ pub fn core_label(core_type: &CoreType) -> &'static str {
         CoreType::SingBox => "sing-box",
         CoreType::Xray => "xray",
         CoreType::PattCore => "pattcore",
+        CoreType::Leaf => "leaf",
     }
 }
 
@@ -229,6 +230,8 @@ fn bin_name(core_type: &CoreType) -> &'static str {
         (CoreType::Xray, false) => "xray",
         (CoreType::PattCore, true) => "pattcore.exe",
         (CoreType::PattCore, false) => "pattcore",
+        (CoreType::Leaf, true) => "leaf.exe",
+        (CoreType::Leaf, false) => "leaf",
     }
 }
 
@@ -255,6 +258,7 @@ pub fn validate_custom_core_path(core_type: &CoreType, raw: &str) -> Result<Path
         CoreType::SingBox => fname.starts_with("sing-box"),
         CoreType::Xray => fname.starts_with("xray"),
         CoreType::PattCore => fname.starts_with("xray") || fname.starts_with("pattcore"),
+        CoreType::Leaf => fname.starts_with("leaf"),
     };
     if !valid_name {
         return Err(format!(
@@ -274,6 +278,7 @@ pub fn find_core_binary(
         CoreType::SingBox => settings.custom_core_path.as_deref(),
         CoreType::Xray => settings.custom_xray_path.as_deref(),
         CoreType::PattCore => settings.custom_pattcore_path.as_deref(),
+        CoreType::Leaf => settings.custom_leaf_path.as_deref(),
     };
     if let Some(custom_path) = custom {
         let trimmed = custom_path.trim();
@@ -312,8 +317,12 @@ fn query_binary_info(
         return CoreBinaryInfo::default();
     };
 
+    let version_arg = match core_type {
+        CoreType::Leaf => "-V",
+        _ => "version",
+    };
     let version = std::process::Command::new(&path)
-        .arg("version")
+        .arg(version_arg)
         .output()
         .ok()
         .and_then(|out| {
@@ -324,6 +333,12 @@ fn query_binary_info(
                     .trim()
                     .strip_prefix("Xray ")
                     .and_then(|rest| rest.split_whitespace().next())
+                    .unwrap_or(l.trim())
+                    .to_string(),
+                CoreType::Leaf => l
+                    .trim()
+                    .split_whitespace()
+                    .next()
                     .unwrap_or(l.trim())
                     .to_string(),
             })
@@ -340,10 +355,12 @@ pub fn get_core_info(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
     let singbox = query_binary_info(app_data_dir, settings, &CoreType::SingBox);
     let xray = query_binary_info(app_data_dir, settings, &CoreType::Xray);
     let pattcore = query_binary_info(app_data_dir, settings, &CoreType::PattCore);
+    let leaf = query_binary_info(app_data_dir, settings, &CoreType::Leaf);
     let active = match settings.core_type {
         CoreType::SingBox => &singbox,
         CoreType::Xray => &xray,
         CoreType::PattCore => &pattcore,
+        CoreType::Leaf => &leaf,
     };
 
     CoreInfo {
@@ -354,6 +371,7 @@ pub fn get_core_info(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
         singbox,
         xray,
         pattcore,
+        leaf,
     }
 }
 
@@ -393,6 +411,21 @@ fn xray_asset_name() -> Result<&'static str, String> {
     return Ok("Xray-windows-64.zip");
     #[allow(unreachable_code)]
     Err("Unsupported OS/architecture for automatic Xray download".to_string())
+}
+
+fn leaf_asset_name() -> Result<&'static str, String> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    return Ok("leaf-x86_64-unknown-linux-musl.gz");
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    return Ok("leaf-aarch64-unknown-linux-musl.gz");
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    return Ok("leaf-x86_64-apple-darwin.gz");
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return Ok("leaf-aarch64-apple-darwin.gz");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    return Ok("leaf-x86_64-pc-windows-gnu.zip");
+    #[allow(unreachable_code)]
+    Err("Unsupported OS/architecture for automatic Leaf download".to_string())
 }
 
 fn extract_from_zip(
@@ -454,6 +487,7 @@ pub async fn download_core_binary(
         CoreType::SingBox => "SagerNet/sing-box",
         CoreType::Xray => "XTLS/Xray-core",
         CoreType::PattCore => "patterniha/Xray-core",
+        CoreType::Leaf => "eycorsican/leaf",
     };
     let repo_url = match tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => {
@@ -518,6 +552,14 @@ pub async fn download_core_binary(
                 .find(|a| a.name == exact)
                 .ok_or_else(|| format!("No {label} asset found named {exact}"))?
         }
+        CoreType::Leaf => {
+            let exact = leaf_asset_name()?;
+            release
+                .assets
+                .iter()
+                .find(|a| a.name == exact)
+                .ok_or_else(|| format!("No {label} asset found named {exact}"))?
+        }
     };
 
     {
@@ -556,6 +598,8 @@ pub async fn download_core_binary(
         (CoreType::SingBox, false) => "sing-box",
         (CoreType::Xray | CoreType::PattCore, true) => "xray.exe",
         (CoreType::Xray | CoreType::PattCore, false) => "xray",
+        (CoreType::Leaf, true) => "leaf.exe",
+        (CoreType::Leaf, false) => "leaf",
     };
     let target_bin = bin_dir.join(bin_name(&core_type));
 
@@ -599,7 +643,7 @@ pub async fn download_core_binary(
         } else if asset_name.ends_with(".zip") {
             let extra = match core_type_for_extract {
                 CoreType::Xray | CoreType::PattCore => &["geoip.dat", "geosite.dat"][..],
-                CoreType::SingBox => &[][..],
+                CoreType::SingBox | CoreType::Leaf => &[][..],
             };
             extract_from_zip(
                 bytes_for_extract.as_ref(),
@@ -608,6 +652,14 @@ pub async fn download_core_binary(
                 &target_bin_for_extract,
                 extra,
             )?;
+        } else if asset_name.ends_with(".gz") {
+            let mut decoder = GzDecoder::new(bytes_for_extract.as_ref());
+            let mut buf = Vec::new();
+            decoder
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("Failed to decompress {label}: {e}"))?;
+            fs::write(&target_bin_for_extract, &buf)
+                .map_err(|e| format!("Failed to write {label} binary: {e}"))?;
         } else {
             return Err(format!("Unsupported archive format: {asset_name}"));
         }
@@ -668,6 +720,7 @@ impl AppliedCore {
             && a.custom_core_path == b.custom_core_path
             && a.custom_xray_path == b.custom_xray_path
             && a.custom_pattcore_path == b.custom_pattcore_path
+            && a.custom_leaf_path == b.custom_leaf_path
             && a.core_memory_limit_mb == b.core_memory_limit_mb
             && a.core_max_threads == b.core_max_threads
             && a.core_gc_percent == b.core_gc_percent
@@ -886,6 +939,7 @@ impl PreparedCore {
         let health = match core_type {
             CoreType::SingBox => HealthPlan::attach(&mut config)?,
             CoreType::Xray | CoreType::PattCore => HealthPlan::attach_xray(&mut config)?,
+            CoreType::Leaf => None,
         };
         for outbound in config["outbounds"].as_array_mut().into_iter().flatten() {
             if outbound["type"] == "selector" {
@@ -911,7 +965,11 @@ impl PreparedCore {
                 api.insert("secret".into(), serde_json::json!(secret));
                 secret
             });
-        let mut listeners = vec![("127.0.0.1".into(), settings.clash_api_port)];
+        let mut listeners = if *core_type == CoreType::Leaf {
+            Vec::new()
+        } else {
+            vec![("127.0.0.1".into(), settings.clash_api_port)]
+        };
         for inbound in config["inbounds"].as_array().into_iter().flatten() {
             let Some(port) = inbound["listen_port"]
                 .as_u64()
@@ -920,7 +978,11 @@ impl PreparedCore {
             else {
                 continue;
             };
-            let address = match inbound["listen"].as_str().unwrap_or_default() {
+            let address = match inbound["listen"]
+                .as_str()
+                .or_else(|| inbound["address"].as_str())
+                .unwrap_or_default()
+            {
                 "" | "0.0.0.0" => "127.0.0.1",
                 "::" => "::1",
                 address => address,
@@ -944,10 +1006,16 @@ impl PreparedCore {
         let bytes = serde_json::to_vec(&config).map_err(|err| err.to_string())?;
         crate::storage::write_atomic_bytes(&prepared.path, &bytes)?;
         let mut check = core_command(&prepared.bin, core_type);
-        if *core_type == CoreType::SingBox {
-            check.arg("check");
-        } else {
-            check.args(["run", "-test"]);
+        match core_type {
+            CoreType::SingBox => {
+                check.arg("check");
+            }
+            CoreType::Xray | CoreType::PattCore => {
+                check.args(["run", "-test"]);
+            }
+            CoreType::Leaf => {
+                check.arg("-T");
+            }
         }
         let output = tokio::time::timeout(
             Duration::from_secs(8),
@@ -1536,23 +1604,27 @@ async fn launch_core(
     }
 
     let mut cmd = core_command(bin, &core_type);
-    cmd.arg("run")
-        .arg("-c")
+    if core_type != CoreType::Leaf {
+        cmd.arg("run");
+    }
+    cmd.arg("-c")
         .arg(&prepared.path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    if settings.core_memory_limit_mb > 0 {
-        let limit_mb = settings.core_memory_limit_mb.clamp(16, 16384);
-        cmd.env("GOMEMLIMIT", format!("{limit_mb}MiB"));
-    }
-    if settings.core_max_threads > 0 {
-        let threads = settings.core_max_threads.clamp(1, 64);
-        cmd.env("GOMAXPROCS", threads.to_string());
-    }
-    if settings.core_gc_percent > 0 && settings.core_gc_percent != 100 {
-        let gc = settings.core_gc_percent.clamp(20, 400);
-        cmd.env("GOGC", gc.to_string());
+    if core_type != CoreType::Leaf {
+        if settings.core_memory_limit_mb > 0 {
+            let limit_mb = settings.core_memory_limit_mb.clamp(16, 16384);
+            cmd.env("GOMEMLIMIT", format!("{limit_mb}MiB"));
+        }
+        if settings.core_max_threads > 0 {
+            let threads = settings.core_max_threads.clamp(1, 64);
+            cmd.env("GOMAXPROCS", threads.to_string());
+        }
+        if settings.core_gc_percent > 0 && settings.core_gc_percent != 100 {
+            let gc = settings.core_gc_percent.clamp(20, 400);
+            cmd.env("GOGC", gc.to_string());
+        }
     }
 
     let mut child = cmd
@@ -1855,6 +1927,15 @@ async fn launch_core(
                         uptime_secs: uptime,
                         setup_id: stats_setup_id.clone(),
                     }));
+                }
+            }
+            CoreType::Leaf => {
+                // Leaf has no Clash/Xray stats API; just watch for unexpected exit.
+                loop {
+                    tokio::time::sleep(Duration::from_millis(stats_interval_ms.max(1000))).await;
+                    if !check_child_exit().await {
+                        break;
+                    }
                 }
             }
         }
@@ -2163,6 +2244,7 @@ pub fn core_github_repo(core_type: &CoreType) -> &'static str {
         CoreType::SingBox => "SagerNet/sing-box",
         CoreType::Xray => "XTLS/Xray-core",
         CoreType::PattCore => "patterniha/Xray-core",
+        CoreType::Leaf => "eycorsican/leaf",
     }
 }
 

@@ -191,7 +191,9 @@ export function LogsPage() {
             ? "xray"
             : settings.coreType === "pattCore"
               ? "pattcore"
-              : "sing-box"
+              : settings.coreType === "leaf"
+                ? "leaf"
+                : "sing-box"
         } core output and connection diagnostics.`}
         actions={
           <>

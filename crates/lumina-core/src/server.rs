@@ -534,6 +534,9 @@ async fn handle_command(
                             .is_some_and(|p| !p.trim().is_empty())
                         || s.custom_pattcore_path
                             .as_deref()
+                            .is_some_and(|p| !p.trim().is_empty())
+                        || s.custom_leaf_path
+                            .as_deref()
                             .is_some_and(|p| !p.trim().is_empty());
                     if touches_custom_paths && !addr.ip().is_loopback() && !rt.auth.is_enabled() {
                         Err("Modifying custom core paths from a remote address requires authentication to be enabled.".to_string())
