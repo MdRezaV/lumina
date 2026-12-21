@@ -91,6 +91,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   customPattcorePath: null,
   customLeafPath: null,
   customMihomoPath: null,
+  customConcordPath: null,
   allowInsecure: false,
   autoSelect: true,
   maxActiveServers: 0,
@@ -444,6 +445,7 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
     pattcore: { installed: false },
     leaf: { installed: false },
     mihomo: { installed: false },
+    concord: { installed: false },
   });
   const [resolvedAutoNode, setResolvedAutoNode] = useState<ActiveAutoNode | null>(null);
   const [pingingAll, setPingingAll] = useState(false);
@@ -1553,7 +1555,8 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
         prev.customXrayPath !== next.customXrayPath ||
         prev.customPattcorePath !== next.customPattcorePath ||
         prev.customLeafPath !== next.customLeafPath ||
-        prev.customMihomoPath !== next.customMihomoPath;
+        prev.customMihomoPath !== next.customMihomoPath ||
+        prev.customConcordPath !== next.customConcordPath;
       const saved = await api.saveSettings(next);
       const merged = { ...DEFAULT_SETTINGS, ...next, ...stripUndefined(saved) };
       settingsRef.current = merged;
@@ -1814,7 +1817,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
               ? "leaf"
               : target === "mihomo"
                 ? "mihomo"
-                : "sing-box";
+                : target === "concord"
+                  ? "concord"
+                  : "sing-box";
       try {
         showToast(
           `Downloading ${label} ${tag ?? "core"}...`,
@@ -1831,7 +1836,9 @@ export function LuminaProvider({ children }: { children: React.ReactNode }) {
                 ? info.leaf?.version
                 : target === "mihomo"
                   ? info.mihomo?.version
-                  : info.singbox?.version;
+                  : target === "concord"
+                    ? info.concord?.version
+                    : info.singbox?.version;
         showToast(`${label} ${ver ?? ""} installed`, "success");
       } catch (err) {
         showToast(String(err), "error");

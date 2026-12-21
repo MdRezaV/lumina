@@ -200,7 +200,9 @@ export function SettingsPage() {
               ? "Leaf"
               : draft.coreType === "mihomo"
                 ? "Mihomo"
-                : "sing-box";
+                : draft.coreType === "concord"
+                  ? "Concord"
+                  : "sing-box";
       showToast(`Active ${label} JSON copied to the clipboard`, "success");
       if (copiedTimerRef.current !== null) {
         clearTimeout(copiedTimerRef.current);
@@ -232,7 +234,9 @@ export function SettingsPage() {
           ? "leaf"
           : draft.coreType === "mihomo"
             ? "mihomo"
-            : "sing-box";
+            : draft.coreType === "concord"
+              ? "concord"
+              : "sing-box";
 
   return (
     <div className="flex h-full flex-col">
@@ -1471,6 +1475,11 @@ export function SettingsPage() {
                           label: "Mihomo",
                           desc: "Clash Meta core & API",
                         },
+                        {
+                          id: "concord" as CoreType,
+                          label: "Concord",
+                          desc: "Fast Rust Clash core",
+                        },
                       ] as const
                     ).map((c) => {
                       const active = draft.coreType === c.id;
@@ -1496,7 +1505,7 @@ export function SettingsPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {(
                     [
                       {
@@ -1523,6 +1532,11 @@ export function SettingsPage() {
                         id: "mihomo" as CoreType,
                         label: "mihomo",
                         info: coreInfo.mihomo,
+                      },
+                      {
+                        id: "concord" as CoreType,
+                        label: "concord",
+                        info: coreInfo.concord,
                       },
                     ] as const
                   ).map((item) => (
@@ -1602,7 +1616,9 @@ export function SettingsPage() {
                             ? (draft.customLeafPath ?? "")
                             : draft.coreType === "mihomo"
                               ? (draft.customMihomoPath ?? "")
-                              : (draft.customCorePath ?? "")
+                              : draft.coreType === "concord"
+                                ? (draft.customConcordPath ?? "")
+                                : (draft.customCorePath ?? "")
                     }
                     onChange={(e) =>
                       update(
@@ -1614,7 +1630,9 @@ export function SettingsPage() {
                               ? "customLeafPath"
                               : draft.coreType === "mihomo"
                                 ? "customMihomoPath"
-                                : "customCorePath",
+                                : draft.coreType === "concord"
+                                  ? "customConcordPath"
+                                  : "customCorePath",
                         e.target.value || null,
                       )
                     }
@@ -1627,7 +1645,9 @@ export function SettingsPage() {
                             ? "/usr/bin/leaf"
                             : draft.coreType === "mihomo"
                               ? "/usr/bin/mihomo"
-                              : "/usr/bin/sing-box"
+                              : draft.coreType === "concord"
+                                ? "/usr/bin/concord"
+                                : "/usr/bin/sing-box"
                     }
                     className="font-mono text-xs"
                   />
@@ -2036,7 +2056,9 @@ export function SettingsPage() {
                     ? "Leaf"
                     : draft.coreType === "mihomo"
                       ? "Mihomo"
-                      : "sing-box"}{" "}
+                      : draft.coreType === "concord"
+                        ? "Concord"
+                        : "sing-box"}{" "}
               configuration
             </DialogTitle>
             <DialogDescription>

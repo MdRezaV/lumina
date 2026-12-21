@@ -234,6 +234,7 @@ pub fn core_label(core_type: &CoreType) -> &'static str {
         CoreType::PattCore => "pattcore",
         CoreType::Leaf => "leaf",
         CoreType::Mihomo => "mihomo",
+        CoreType::Concord => "concord",
     }
 }
 
@@ -249,6 +250,8 @@ fn bin_name(core_type: &CoreType) -> &'static str {
         (CoreType::Leaf, false) => "leaf",
         (CoreType::Mihomo, true) => "mihomo.exe",
         (CoreType::Mihomo, false) => "mihomo",
+        (CoreType::Concord, true) => "concord.exe",
+        (CoreType::Concord, false) => "concord",
     }
 }
 
@@ -277,6 +280,7 @@ pub fn validate_custom_core_path(core_type: &CoreType, raw: &str) -> Result<Path
         CoreType::PattCore => fname.starts_with("xray") || fname.starts_with("pattcore"),
         CoreType::Leaf => fname.starts_with("leaf"),
         CoreType::Mihomo => fname.starts_with("mihomo") || fname.starts_with("clash"),
+        CoreType::Concord => fname.starts_with("concord"),
     };
     if !valid_name {
         return Err(format!(
@@ -298,6 +302,7 @@ pub fn find_core_binary(
         CoreType::PattCore => settings.custom_pattcore_path.as_deref(),
         CoreType::Leaf => settings.custom_leaf_path.as_deref(),
         CoreType::Mihomo => settings.custom_mihomo_path.as_deref(),
+        CoreType::Concord => settings.custom_concord_path.as_deref(),
     };
     if let Some(custom_path) = custom {
         let trimmed = custom_path.trim();
@@ -339,6 +344,7 @@ fn query_binary_info(
     let version_arg = match core_type {
         CoreType::Leaf => "-V",
         CoreType::Mihomo => "-v",
+        CoreType::Concord => "--version",
         _ => "version",
     };
     let version = std::process::Command::new(&path)
@@ -368,6 +374,13 @@ fn query_binary_info(
                     .and_then(|rest| rest.split_whitespace().next())
                     .unwrap_or(l.trim())
                     .to_string(),
+                CoreType::Concord => l
+                    .trim()
+                    .strip_prefix("concord ")
+                    .or_else(|| l.trim().strip_prefix("Concord "))
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .unwrap_or(l.trim())
+                    .to_string(),
             })
         });
 
@@ -384,12 +397,14 @@ pub fn get_core_info(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
     let pattcore = query_binary_info(app_data_dir, settings, &CoreType::PattCore);
     let leaf = query_binary_info(app_data_dir, settings, &CoreType::Leaf);
     let mihomo = query_binary_info(app_data_dir, settings, &CoreType::Mihomo);
+    let concord = query_binary_info(app_data_dir, settings, &CoreType::Concord);
     let active = match settings.core_type {
         CoreType::SingBox => &singbox,
         CoreType::Xray => &xray,
         CoreType::PattCore => &pattcore,
         CoreType::Leaf => &leaf,
         CoreType::Mihomo => &mihomo,
+        CoreType::Concord => &concord,
     };
 
     CoreInfo {
@@ -402,6 +417,7 @@ pub fn get_core_info(app_data_dir: &Path, settings: &AppSettings) -> CoreInfo {
         pattcore,
         leaf,
         mihomo,
+        concord,
     }
 }
 
@@ -482,6 +498,27 @@ fn mihomo_asset_prefixes() -> Result<(&'static [&'static str], &'static str), St
     Err("Unsupported OS/architecture for automatic Mihomo download".to_string())
 }
 
+fn concord_asset_suffixes() -> Result<&'static [&'static str], String> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    return Ok(&[
+        "-x86_64-unknown-linux-musl.tar.gz",
+        "-x86_64-unknown-linux-gnu.tar.gz",
+    ]);
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    return Ok(&[
+        "-aarch64-unknown-linux-musl.tar.gz",
+        "-aarch64-unknown-linux-gnu.tar.gz",
+    ]);
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    return Ok(&["-x86_64-apple-darwin.tar.gz"]);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return Ok(&["-aarch64-apple-darwin.tar.gz"]);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    return Ok(&["-x86_64-pc-windows-msvc.zip"]);
+    #[allow(unreachable_code)]
+    Err("Unsupported OS/architecture for automatic Concord download".to_string())
+}
+
 fn extract_from_zip(
     bytes: &[u8],
     bin_dir: &Path,
@@ -547,6 +584,7 @@ pub async fn download_core_binary(
         CoreType::PattCore => "patterniha/Xray-core",
         CoreType::Leaf => "eycorsican/leaf",
         CoreType::Mihomo => "MetaCubeX/mihomo",
+        CoreType::Concord => "concord-net/concord",
     };
     let repo_url = match tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => {
@@ -636,6 +674,18 @@ pub async fn download_core_binary(
                     format!("No {label} asset found matching {:?}*{suffix}", prefixes)
                 })?
         }
+        CoreType::Concord => {
+            let suffixes = concord_asset_suffixes()?;
+            suffixes
+                .iter()
+                .find_map(|suffix| {
+                    release
+                        .assets
+                        .iter()
+                        .find(|a| a.name.starts_with("concord-") && a.name.ends_with(suffix))
+                })
+                .ok_or_else(|| format!("No {label} asset found matching concord-*{:?}", suffixes))?
+        }
     };
 
     {
@@ -678,6 +728,8 @@ pub async fn download_core_binary(
         (CoreType::Leaf, false) => "leaf",
         (CoreType::Mihomo, true) => "mihomo.exe",
         (CoreType::Mihomo, false) => "mihomo",
+        (CoreType::Concord, true) => "concord.exe",
+        (CoreType::Concord, false) => "concord",
     };
     let target_bin = bin_dir.join(bin_name(&core_type));
 
@@ -721,7 +773,7 @@ pub async fn download_core_binary(
         } else if asset_name.ends_with(".zip") {
             let extra = match core_type_for_extract {
                 CoreType::Xray | CoreType::PattCore => &["geoip.dat", "geosite.dat"][..],
-                CoreType::SingBox | CoreType::Leaf | CoreType::Mihomo => &[][..],
+                CoreType::SingBox | CoreType::Leaf | CoreType::Mihomo | CoreType::Concord => &[][..],
             };
             extract_from_zip(
                 bytes_for_extract.as_ref(),
@@ -800,6 +852,7 @@ impl AppliedCore {
             && a.custom_pattcore_path == b.custom_pattcore_path
             && a.custom_leaf_path == b.custom_leaf_path
             && a.custom_mihomo_path == b.custom_mihomo_path
+            && a.custom_concord_path == b.custom_concord_path
             && a.core_memory_limit_mb == b.core_memory_limit_mb
             && a.core_max_threads == b.core_max_threads
             && a.core_gc_percent == b.core_gc_percent
@@ -1018,7 +1071,7 @@ impl PreparedCore {
         let health = match core_type {
             CoreType::SingBox => HealthPlan::attach(&mut config)?,
             CoreType::Xray | CoreType::PattCore => HealthPlan::attach_xray(&mut config)?,
-            CoreType::Leaf | CoreType::Mihomo => None,
+            CoreType::Leaf | CoreType::Mihomo | CoreType::Concord => None,
         };
         for outbound in config["outbounds"].as_array_mut().into_iter().flatten() {
             if outbound["type"] == "selector" {
@@ -1035,7 +1088,7 @@ impl PreparedCore {
                 }
             }
         }
-        let clash_secret = if *core_type == CoreType::Mihomo {
+        let clash_secret = if matches!(*core_type, CoreType::Mihomo | CoreType::Concord) {
             let secret = uuid::Uuid::new_v4().to_string();
             config["secret"] = serde_json::json!(secret);
             Some(secret)
@@ -1080,7 +1133,7 @@ impl PreparedCore {
                 listeners.push((address.to_string(), port));
             }
         }
-        if *core_type == CoreType::Mihomo {
+        if matches!(*core_type, CoreType::Mihomo | CoreType::Concord) {
             let bind_host = match config["bind-address"].as_str().unwrap_or_default() {
                 "" | "*" | "0.0.0.0" => "127.0.0.1",
                 "::" => "::1",
@@ -1133,6 +1186,17 @@ impl PreparedCore {
                     .arg("-d")
                     .arg(&mihomo_dir)
                     .arg("-f")
+                    .arg(&prepared.path);
+                check.output()
+            }
+            CoreType::Concord => {
+                let concord_dir = app_data_dir.join("concord");
+                let _ = fs::create_dir_all(&concord_dir);
+                check
+                    .arg("-t")
+                    .arg("-d")
+                    .arg(&concord_dir)
+                    .arg("-c")
                     .arg(&prepared.path);
                 check.output()
             }
@@ -1765,13 +1829,22 @@ async fn launch_core(
             }
             cmd.arg("-f").arg(&prepared.path);
         }
+        CoreType::Concord => {
+            cmd.arg("run");
+            if let Some(parent) = prepared.path.parent() {
+                let concord_dir = parent.join("concord");
+                let _ = fs::create_dir_all(&concord_dir);
+                cmd.arg("-d").arg(concord_dir);
+            }
+            cmd.arg("-c").arg(&prepared.path);
+        }
         _ => {
             cmd.arg("run").arg("-c").arg(&prepared.path);
         }
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-    if core_type != CoreType::Leaf {
+    if !matches!(core_type, CoreType::Leaf | CoreType::Concord) {
         if settings.core_memory_limit_mb > 0 {
             let limit_mb = settings.core_memory_limit_mb.clamp(16, 16384);
             cmd.env("GOMEMLIMIT", format!("{limit_mb}MiB"));
@@ -1933,7 +2006,7 @@ async fn launch_core(
         };
 
         match stats_core_type {
-            CoreType::SingBox | CoreType::Mihomo => {
+            CoreType::SingBox | CoreType::Mihomo | CoreType::Concord => {
                 // The traffic endpoint is a stream that stays open, so the
                 // client gets a limit for the connection but not for the
                 // whole answer: a limit for the answer would end the stream
@@ -2106,7 +2179,7 @@ async fn launch_core(
         guard.applied = Some(apply);
         guard.live_choices = std::mem::take(&mut prepared.live_choices);
         let control = match (&core_type, clash_secret) {
-            (CoreType::SingBox | CoreType::Mihomo, Some(secret)) => {
+            (CoreType::SingBox | CoreType::Mihomo | CoreType::Concord, Some(secret)) => {
                 Some(Control::new(api_port, secret))
             }
             (CoreType::Xray | CoreType::PattCore, _) => Some(Control::new_xray(api_port)),
@@ -2407,6 +2480,7 @@ pub fn core_github_repo(core_type: &CoreType) -> &'static str {
         CoreType::PattCore => "patterniha/Xray-core",
         CoreType::Leaf => "eycorsican/leaf",
         CoreType::Mihomo => "MetaCubeX/mihomo",
+        CoreType::Concord => "concord-net/concord",
     }
 }
 

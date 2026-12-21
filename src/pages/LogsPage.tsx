@@ -195,7 +195,9 @@ export function LogsPage() {
                 ? "leaf"
                 : settings.coreType === "mihomo"
                   ? "mihomo"
-                  : "sing-box"
+                  : settings.coreType === "concord"
+                    ? "concord"
+                    : "sing-box"
         } core output and connection diagnostics.`}
         actions={
           <>

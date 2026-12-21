@@ -2122,7 +2122,7 @@ impl LuminaRuntime {
                 &[],
                 None,
             )?,
-            CoreType::Mihomo => generate_mihomo_config(
+            CoreType::Mihomo | CoreType::Concord => generate_mihomo_config(
                 &profile,
                 &all_profiles,
                 &eph_settings,
@@ -2134,7 +2134,7 @@ impl LuminaRuntime {
         };
         let (mut child, file) =
             spawn_ephemeral_core(&self.app_data_dir(), &eph_settings, config, "single").await?;
-        if matches!(eph_settings.core_type, CoreType::SingBox | CoreType::Mihomo) {
+        if matches!(eph_settings.core_type, CoreType::SingBox | CoreType::Mihomo | CoreType::Concord) {
             switch_active_proxy(ports[2], &target_tag).await?;
         }
 
@@ -2916,7 +2916,7 @@ impl LuminaRuntime {
         }
 
         match active_core {
-            CoreType::SingBox | CoreType::Mihomo => {
+            CoreType::SingBox | CoreType::Mihomo | CoreType::Concord => {
                 let Some(secret) = clash_secret else {
                     return Ok(None);
                 };
@@ -3239,7 +3239,7 @@ impl LuminaRuntime {
                 CoreType::Leaf => {
                     compile_graph_to_leaf(&graph, setup, &profiles, &groups, &effective)
                 }
-                CoreType::Mihomo => {
+                CoreType::Mihomo | CoreType::Concord => {
                     compile_graph_to_mihomo(&graph, setup, &profiles, &groups, &effective)
                 }
             };
@@ -3613,7 +3613,7 @@ impl LuminaRuntime {
             CoreType::Leaf => {
                 compile_graph_to_leaf(&graph, setup, &all_profiles, &groups, &settings)?
             }
-            CoreType::Mihomo => {
+            CoreType::Mihomo | CoreType::Concord => {
                 compile_graph_to_mihomo(&graph, setup, &all_profiles, &groups, &settings)?
             }
         };
@@ -3725,7 +3725,7 @@ impl LuminaRuntime {
                         &plans,
                         group_id.as_deref(),
                     )?,
-                    CoreType::Mihomo => generate_mihomo_config(
+                    CoreType::Mihomo | CoreType::Concord => generate_mihomo_config(
                         profile,
                         &all_profiles,
                         &settings,
@@ -3954,6 +3954,14 @@ impl LuminaRuntime {
         {
             crate::core_manager::validate_custom_core_path(&CoreType::Mihomo, p)?;
         }
+        if let Some(p) = settings
+            .custom_concord_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            crate::core_manager::validate_custom_core_path(&CoreType::Concord, p)?;
+        }
         let _edit = self.config_change.lock().await;
         let previous = self.settings.lock().await.clone();
         let auto_tuning_changed = previous.auto_select != settings.auto_select
@@ -4088,7 +4096,7 @@ impl LuminaRuntime {
             CoreType::Leaf => {
                 compile_graph_to_leaf(&graph, &setup, &profiles, &groups, &settings)?
             }
-            CoreType::Mihomo => {
+            CoreType::Mihomo | CoreType::Concord => {
                 compile_graph_to_mihomo(&graph, &setup, &profiles, &groups, &settings)?
             }
         };
@@ -4161,7 +4169,7 @@ impl LuminaRuntime {
                 &plans,
                 active_group_id.as_deref(),
             )?,
-            CoreType::Mihomo => generate_mihomo_config(
+            CoreType::Mihomo | CoreType::Concord => generate_mihomo_config(
                 &profile,
                 &profiles,
                 &settings,
@@ -5291,7 +5299,7 @@ impl LuminaRuntime {
                 state.active_core.clone()
             };
             let result = match active_core {
-                CoreType::SingBox | CoreType::Mihomo => {
+                CoreType::SingBox | CoreType::Mihomo | CoreType::Concord => {
                     let mut setup_aliases = aliases.clone();
                     if hops.contains(&id) {
                         setup_aliases.extend(["unblocker-out".into(), "extra-security-out".into()]);
@@ -5823,7 +5831,7 @@ impl LuminaRuntime {
             )
         };
 
-        if !matches!(active_core, CoreType::SingBox | CoreType::Mihomo) {
+        if !matches!(active_core, CoreType::SingBox | CoreType::Mihomo | CoreType::Concord) {
             return Ok(ActiveConnectionsSnapshot {
                 setup_id: setup.id,
                 core_type: active_core,
@@ -5909,9 +5917,9 @@ impl LuminaRuntime {
                 guard.clash_secret.clone(),
             )
         };
-        if !matches!(active_core, CoreType::SingBox | CoreType::Mihomo) {
+        if !matches!(active_core, CoreType::SingBox | CoreType::Mihomo | CoreType::Concord) {
             return Err(
-                "Live connection closing is only supported on sing-box and Mihomo".to_string(),
+                "Live connection closing is only supported on sing-box, Mihomo, and Concord".to_string(),
             );
         }
         if status != ConnectionStatus::Connected {
@@ -5932,9 +5940,9 @@ impl LuminaRuntime {
                 guard.clash_secret.clone(),
             )
         };
-        if !matches!(active_core, CoreType::SingBox | CoreType::Mihomo) {
+        if !matches!(active_core, CoreType::SingBox | CoreType::Mihomo | CoreType::Concord) {
             return Err(
-                "Live connection closing is only supported on sing-box and Mihomo".to_string(),
+                "Live connection closing is only supported on sing-box, Mihomo, and Concord".to_string(),
             );
         }
         if status != ConnectionStatus::Connected {
@@ -6201,6 +6209,7 @@ impl LuminaRuntime {
         settings.custom_pattcore_path = None;
         settings.custom_leaf_path = None;
         settings.custom_mihomo_path = None;
+        settings.custom_concord_path = None;
         settings.allow_lan = false;
         settings.proxy_listen_host = "127.0.0.1".to_string();
         settings.allow_insecure = false;
@@ -6332,6 +6341,15 @@ async fn spawn_ephemeral_core(
             let mihomo_dir = app_data_dir.join("mihomo");
             let _ = std::fs::create_dir_all(&mihomo_dir);
             cmd.arg("-d").arg(mihomo_dir).arg("-f").arg(&config_path.0);
+        }
+        CoreType::Concord => {
+            let concord_dir = app_data_dir.join("concord");
+            let _ = std::fs::create_dir_all(&concord_dir);
+            cmd.arg("run")
+                .arg("-d")
+                .arg(concord_dir)
+                .arg("-c")
+                .arg(&config_path.0);
         }
         _ => {
             cmd.arg("run").arg("-c").arg(&config_path.0);

@@ -589,6 +589,7 @@ pub enum CoreType {
     PattCore,
     Leaf,
     Mihomo,
+    Concord,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -729,6 +730,8 @@ pub struct AppSettings {
     pub custom_leaf_path: Option<String>,
     #[serde(default)]
     pub custom_mihomo_path: Option<String>,
+    #[serde(default)]
+    pub custom_concord_path: Option<String>,
     #[serde(default)]
     pub allow_insecure: bool,
     #[serde(default = "default_true")]
@@ -881,6 +884,7 @@ impl Default for AppSettings {
             custom_pattcore_path: None,
             custom_leaf_path: None,
             custom_mihomo_path: None,
+            custom_concord_path: None,
             allow_insecure: false,
             auto_select: true,
             max_active_servers: 0,
@@ -1128,6 +1132,8 @@ pub struct CoreInfo {
     pub leaf: CoreBinaryInfo,
     #[serde(default)]
     pub mihomo: CoreBinaryInfo,
+    #[serde(default)]
+    pub concord: CoreBinaryInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
