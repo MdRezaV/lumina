@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::config_gen::{effective_listen_addr, node_tag, select_auto_candidates};
 use crate::models::{
@@ -964,6 +964,69 @@ pub fn generate_xray_config(
     Ok(config)
 }
 
+/// Builds a multi-inbound Xray/PattCore config that maps each HTTP inbound
+/// `127.0.0.1:{ports[i]}` directly to `nodes[i]`, returning the config JSON and
+/// a map of `node_id -> error` for nodes whose outbound could not be built.
+pub(crate) fn build_xray_latency_probe_config(
+    nodes: &[ProxyNode],
+    ports: &[u16],
+    settings: &AppSettings,
+) -> (Value, HashMap<String, String>) {
+    let mut probe_settings = settings.clone();
+    probe_settings.enable_mux = false;
+
+    let mut dns_hosts: BTreeMap<String, String> = BTreeMap::new();
+    let mut inbounds: Vec<Value> = Vec::new();
+    let mut outbounds: Vec<Value> = Vec::new();
+    let mut rules: Vec<Value> = Vec::new();
+    let mut errors: HashMap<String, String> = HashMap::new();
+
+    for (i, (node, &port)) in nodes.iter().zip(ports.iter()).enumerate() {
+        let in_tag = format!("in-{i}");
+        let out_tag = format!("out-{i}");
+        match build_xray_node_outbound(&out_tag, node, &probe_settings, None, &mut dns_hosts) {
+            Ok(outbound) => {
+                inbounds.push(json!({
+                    "tag": in_tag,
+                    "listen": "127.0.0.1",
+                    "port": port,
+                    "protocol": "http",
+                }));
+                outbounds.push(outbound);
+                rules.push(json!({
+                    "type": "field",
+                    "inboundTag": [in_tag],
+                    "outboundTag": out_tag,
+                }));
+            }
+            Err(err) => {
+                errors.insert(node.id.clone(), err);
+            }
+        }
+    }
+
+    let mut dns = json!({
+        "servers": ["localhost"],
+    });
+    if !dns_hosts.is_empty() {
+        dns["hosts"] = json!(dns_hosts);
+    }
+
+    let config = json!({
+        "log": {
+            "loglevel": "warning",
+        },
+        "dns": dns,
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "routing": {
+            "domainStrategy": "AsIs",
+            "rules": rules,
+        },
+    });
+    (config, errors)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1484,5 +1547,32 @@ mod tests {
         assert_eq!(auto_tags, vec!["g-auto-n-fast", "g-auto-n1"]);
         let default_rule = cfg["routing"]["rules"].as_array().unwrap().last().unwrap();
         assert_eq!(default_rule["balancerTag"], "bal-auto");
+    }
+
+    #[test]
+    fn latency_probe_config_builds_per_node_inbounds_and_records_unsupported_errors() {
+        let mut vless = sample_profile().nodes[0].clone();
+        vless.id = "n-vless".into();
+        vless.method = Some("mlkem768x25519plus.native.0rtt.abc".into());
+
+        let mut hy2 = sample_profile().nodes[0].clone();
+        hy2.id = "n-hy2".into();
+        hy2.protocol = ProxyProtocol::Hysteria2;
+
+        let (cfg, errs) =
+            build_xray_latency_probe_config(&[vless, hy2], &[30001, 30002], &AppSettings::default());
+
+        assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 1);
+        assert_eq!(cfg["outbounds"].as_array().unwrap().len(), 1);
+        assert_eq!(cfg["routing"]["rules"].as_array().unwrap().len(), 1);
+
+        let outbound = &cfg["outbounds"][0];
+        assert_eq!(
+            outbound["settings"]["encryption"],
+            "mlkem768x25519plus.native.0rtt.abc"
+        );
+        assert!(outbound["settings"]["vnext"].is_array());
+        assert!(errs.contains_key("n-hy2"));
+        assert!(!errs.contains_key("n-vless"));
     }
 }

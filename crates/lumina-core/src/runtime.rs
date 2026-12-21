@@ -10,7 +10,10 @@ use tokio::sync::{broadcast, Mutex};
 use uuid::Uuid;
 
 use crate::auth::AuthManager;
-use crate::config_gen::{effective_listen_addr, generate_singbox_config, node_tag};
+use crate::config_gen::{
+    effective_listen_addr, generate_singbox_config, is_singbox_supported, node_tag,
+    SINGBOX_VLESS_ENC_ERR,
+};
 use crate::core_manager::{
     close_all_clash_connections, close_clash_connection, download_core_binary, emit_status,
     fetch_clash_connections, find_core_binary, get_core_info_async, has_xray_group_balancer,
@@ -28,7 +31,8 @@ use crate::groups::{
     group_tag, node_fingerprint, pick_test_servers,
 };
 use crate::latency::{
-    classify_error, test_all_nodes, test_speed_via_http_proxy, test_upload_via_http_proxy,
+    classify_error, test_all_nodes, test_latency_via_http_proxy, test_speed_via_http_proxy,
+    test_upload_via_http_proxy,
 };
 use crate::models::{
     ActiveAutoNode, ActiveConnection, ActiveConnectionsSnapshot, AppSettings, AppliedProxy,
@@ -50,7 +54,7 @@ use crate::system_proxy::{
     apply_system_proxy, clear_system_proxy_if_matches, system_proxy_matches,
 };
 use crate::warp::register_warp;
-use crate::xray_config::generate_xray_config;
+use crate::xray_config::{build_xray_latency_probe_config, generate_xray_config};
 
 pub struct LuminaRuntime {
     pub storage: Arc<Storage>,
@@ -1652,7 +1656,7 @@ impl LuminaRuntime {
             }
         };
 
-        let (test_url, timeout_ms, concurrency, retries, prefer_tcp) = {
+        let (test_url, timeout_ms, concurrency, retries, prefer_tcp, core_type) = {
             let s = self.settings.lock().await;
             (
                 s.connection_test_url.clone(),
@@ -1660,6 +1664,7 @@ impl LuminaRuntime {
                 s.latency_test_concurrency as usize,
                 s.latency_test_retries as usize,
                 s.prefer_tcp_ping,
+                s.core_type.clone(),
             )
         };
         let default_chain_active = self.default_group_id().await;
@@ -1680,16 +1685,38 @@ impl LuminaRuntime {
             clash_port
         };
         let node_name = node.name.clone();
-        let result = crate::latency::test_all_nodes_with_secret(
-            &[node],
-            effective_clash_port,
-            clash_secret.as_deref(),
-            timeout_ms,
-            &test_url,
-            concurrency,
-            retries,
-        )
-        .await;
+        let result = if effective_clash_port.is_none()
+            && !prefer_tcp
+            && matches!(core_type, CoreType::Xray | CoreType::PattCore)
+        {
+            self.probe_latencies_via_ephemeral_xray(
+                std::slice::from_ref(&node),
+                timeout_ms,
+                &test_url,
+                concurrency,
+                retries,
+            )
+            .await
+        } else if effective_clash_port.is_some() && !is_singbox_supported(&node) {
+            HashMap::from([(
+                node.id.clone(),
+                LatencyTestResult {
+                    latency_ms: None,
+                    error: Some(SINGBOX_VLESS_ENC_ERR.to_string()),
+                },
+            )])
+        } else {
+            crate::latency::test_all_nodes_with_secret(
+                &[node],
+                effective_clash_port,
+                clash_secret.as_deref(),
+                timeout_ms,
+                &test_url,
+                concurrency,
+                retries,
+            )
+            .await
+        };
         let res = result.get(&node_id).cloned().unwrap_or(LatencyTestResult {
             latency_ms: None,
             error: Some("No test result".to_string()),
@@ -1752,7 +1779,7 @@ impl LuminaRuntime {
             }
         };
 
-        let (test_url, timeout_ms, concurrency, retries, prefer_tcp) = {
+        let (test_url, timeout_ms, concurrency, retries, prefer_tcp, core_type) = {
             let s = self.settings.lock().await;
             (
                 s.connection_test_url.clone(),
@@ -1760,6 +1787,7 @@ impl LuminaRuntime {
                 s.latency_test_concurrency as usize,
                 s.latency_test_retries as usize,
                 s.prefer_tcp_ping,
+                s.core_type.clone(),
             )
         };
         let default_chain_active = self.default_group_id().await;
@@ -1779,16 +1807,61 @@ impl LuminaRuntime {
         } else {
             clash_port
         };
-        let results = crate::latency::test_all_nodes_with_secret(
-            &nodes,
-            effective_clash_port,
-            clash_secret.as_deref(),
-            timeout_ms,
-            &test_url,
-            concurrency,
-            retries,
-        )
-        .await;
+        let results = if effective_clash_port.is_none()
+            && !prefer_tcp
+            && matches!(core_type, CoreType::Xray | CoreType::PattCore)
+        {
+            self.probe_latencies_via_ephemeral_xray(
+                &nodes,
+                timeout_ms,
+                &test_url,
+                concurrency,
+                retries,
+            )
+            .await
+        } else if effective_clash_port.is_some() {
+            let mut combined = HashMap::new();
+            let mut supported = Vec::new();
+            for n in &nodes {
+                if !is_singbox_supported(n) {
+                    combined.insert(
+                        n.id.clone(),
+                        LatencyTestResult {
+                            latency_ms: None,
+                            error: Some(SINGBOX_VLESS_ENC_ERR.to_string()),
+                        },
+                    );
+                } else {
+                    supported.push(n.clone());
+                }
+            }
+            if !supported.is_empty() {
+                combined.extend(
+                    crate::latency::test_all_nodes_with_secret(
+                        &supported,
+                        effective_clash_port,
+                        clash_secret.as_deref(),
+                        timeout_ms,
+                        &test_url,
+                        concurrency,
+                        retries,
+                    )
+                    .await,
+                );
+            }
+            combined
+        } else {
+            crate::latency::test_all_nodes_with_secret(
+                &nodes,
+                effective_clash_port,
+                clash_secret.as_deref(),
+                timeout_ms,
+                &test_url,
+                concurrency,
+                retries,
+            )
+            .await
+        };
 
         let mut fail_count = 0usize;
         let mut first_error: Option<String> = None;
@@ -1836,6 +1909,118 @@ impl LuminaRuntime {
         Ok(results)
     }
 
+    async fn probe_latencies_via_ephemeral_xray(
+        &self,
+        nodes: &[ProxyNode],
+        timeout_ms: u64,
+        test_url: &str,
+        concurrency: usize,
+        retries: usize,
+    ) -> HashMap<String, LatencyTestResult> {
+        let mut results: HashMap<String, LatencyTestResult> = HashMap::new();
+        if nodes.is_empty() {
+            return results;
+        }
+        let settings = self.settings.lock().await.clone();
+        let app_data_dir = self.app_data_dir();
+        let max_attempts = retries.clamp(1, 5);
+        let max_concurrency = concurrency.clamp(1, 64);
+
+        for chunk in nodes.chunks(64) {
+            let ports = match pick_free_ports(chunk.len()) {
+                Ok(p) => p,
+                Err(err) => {
+                    for n in chunk {
+                        results.insert(
+                            n.id.clone(),
+                            LatencyTestResult {
+                                latency_ms: None,
+                                error: Some(err.clone()),
+                            },
+                        );
+                    }
+                    continue;
+                }
+            };
+
+            let (cfg, build_errors) = build_xray_latency_probe_config(chunk, &ports, &settings);
+            let mut targets: Vec<(String, u16)> = Vec::new();
+            for (node, &port) in chunk.iter().zip(ports.iter()) {
+                if let Some(err) = build_errors.get(&node.id) {
+                    results.insert(
+                        node.id.clone(),
+                        LatencyTestResult {
+                            latency_ms: None,
+                            error: Some(err.clone()),
+                        },
+                    );
+                } else {
+                    targets.push((node.id.clone(), port));
+                }
+            }
+            if targets.is_empty() {
+                continue;
+            }
+
+            let (mut child, config_file) =
+                match spawn_ephemeral_core(&app_data_dir, &settings, cfg, "latency").await {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        for (nid, _) in targets {
+                            results.insert(
+                                nid,
+                                LatencyTestResult {
+                                    latency_ms: None,
+                                    error: Some(err.clone()),
+                                },
+                            );
+                        }
+                        continue;
+                    }
+                };
+
+            let chunk_results: Vec<(String, LatencyTestResult)> = futures::stream::iter(targets)
+                .map(|(nid, port)| {
+                    let url = test_url.to_string();
+                    async move {
+                        let mut last_res = Err("No test attempt".to_string());
+                        for _ in 0..max_attempts {
+                            let res = test_latency_via_http_proxy(port, timeout_ms, &url).await;
+                            if res.is_ok() {
+                                last_res = res;
+                                break;
+                            }
+                            last_res = res;
+                        }
+                        let dto = match last_res {
+                            Ok(ms) => LatencyTestResult {
+                                latency_ms: Some(ms),
+                                error: None,
+                            },
+                            Err(err) => LatencyTestResult {
+                                latency_ms: None,
+                                error: Some(err),
+                            },
+                        };
+                        (nid, dto)
+                    }
+                })
+                .buffer_unordered(max_concurrency)
+                .collect()
+                .await;
+
+            for (nid, dto) in chunk_results {
+                results.insert(nid, dto);
+            }
+
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            drop(config_file);
+        }
+
+        results
+    }
+
     pub async fn test_node_speed(
         &self,
         profile_id: String,
@@ -1866,8 +2051,36 @@ impl LuminaRuntime {
         let up_url = eph_settings.speed_test_upload_url.clone();
         eph_settings.auto_select = node_id == "auto";
         if !eph_settings.auto_select {
-            if !profile.nodes.iter().any(|node| node.id == node_id) {
-                return Err("Server not found in this profile.".into());
+            let target_node = profile
+                .nodes
+                .iter()
+                .find(|node| node.id == node_id)
+                .ok_or("Server not found in this profile.")?;
+            if eph_settings.core_type == CoreType::SingBox && !is_singbox_supported(target_node) {
+                let err_msg = SINGBOX_VLESS_ENC_ERR.to_string();
+                {
+                    let mut profiles = self.profiles.lock().await;
+                    if let Some(p) = profiles.iter_mut().find(|p| p.id == profile_id) {
+                        if let Some(n) = p.nodes.iter_mut().find(|n| n.id == node_id) {
+                            n.last_error = Some(err_msg.clone());
+                        }
+                        let _ = self.storage.save_profiles(&profiles);
+                    }
+                }
+                let core = self.default_core().await;
+                let mut guard = core.lock().await;
+                push_log(
+                    &mut guard,
+                    Some(&self.events),
+                    LogLevel::Warn,
+                    "test",
+                    format!("Speed test failed for node-{node_id}: {err_msg}"),
+                );
+                return Ok(SpeedTestNodeResult {
+                    download_mbps: None,
+                    upload_mbps: None,
+                    error: Some(err_msg),
+                });
             }
             profile.active_node_id = Some(node_id.clone());
         }
@@ -2109,7 +2322,17 @@ impl LuminaRuntime {
                 let mut node_error: Option<String> = None;
 
                 if let Some((_, _, eph_clash, eph_http)) = shared_ephemeral {
-                    if let Err(raw) = switch_active_proxy(eph_clash, &tag).await {
+                    let unsupported_for_singbox = {
+                        let profiles = profiles_arc.lock().await;
+                        profiles
+                            .iter()
+                            .find(|p| p.id == profile_id)
+                            .and_then(|p| p.nodes.iter().find(|n| &n.id == nid))
+                            .is_some_and(|n| !is_singbox_supported(n))
+                    };
+                    if unsupported_for_singbox {
+                        node_error = Some(SINGBOX_VLESS_ENC_ERR.to_string());
+                    } else if let Err(raw) = switch_active_proxy(eph_clash, &tag).await {
                         node_error = Some(classify_error(&raw));
                     } else {
                         let mut errs: Vec<String> = Vec::new();
@@ -2459,7 +2682,9 @@ impl LuminaRuntime {
                 let mut node_error: Option<String> = None;
 
                 if let Some((_, _, eph_clash, eph_http)) = shared_ephemeral {
-                    if let Err(raw) = switch_active_proxy(eph_clash, &tag).await {
+                    if !is_singbox_supported(node) {
+                        node_error = Some(SINGBOX_VLESS_ENC_ERR.to_string());
+                    } else if let Err(raw) = switch_active_proxy(eph_clash, &tag).await {
                         node_error = Some(classify_error(&raw));
                     } else {
                         let (d, u, errs) = measure_speed(

@@ -90,6 +90,18 @@ fn sanitize_url_path(path: &str) -> String {
     out
 }
 
+pub(crate) const SINGBOX_VLESS_ENC_ERR: &str =
+    "Uses VLESS encryption, which sing-box doesn't support. Switch the core to Xray or PattCore.";
+
+/// Returns whether sing-box supports the given node's protocol/encryption options.
+pub(crate) fn is_singbox_supported(node: &ProxyNode) -> bool {
+    !(node.protocol == ProxyProtocol::Vless
+        && node
+            .method
+            .as_deref()
+            .is_some_and(|m| !m.is_empty() && !m.eq_ignore_ascii_case("none")))
+}
+
 fn is_supported_singbox_utls_fp(fp: &str) -> bool {
     matches!(
         fp,
@@ -1591,5 +1603,17 @@ mod tests {
             .find(|o| o["tag"] == "auto")
             .expect("auto outbound");
         assert_eq!(auto["outbounds"], json!(["node-n2", "node-n1", "node-n3"]));
+    }
+
+    #[test]
+    fn singbox_support_rejects_vless_encryption() {
+        let mut node = sample_profile().nodes[0].clone();
+        assert!(is_singbox_supported(&node));
+
+        node.method = Some("none".into());
+        assert!(is_singbox_supported(&node));
+
+        node.method = Some("mlkem768x25519plus.native.0rtt.abc".into());
+        assert!(!is_singbox_supported(&node));
     }
 }
